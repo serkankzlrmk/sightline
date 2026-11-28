@@ -111,10 +111,22 @@ async function applyByokCatalog() {
     if (customWrap) customWrap.classList.toggle('locked', lockCustom);
   }
 
-  // If the selected model vanished from the catalog, fall back to flash
-  if (typeof chatState !== 'undefined' && chatState.selectedModel && !allowed.has(chatState.selectedModel)) {
-    const flash = document.querySelector('.model-option[data-model="flash"]');
-    if (flash && allowed.has('flash')) flash.click();
+  // If the selected model is no longer usable (the provider can't serve it,
+  // or a premium pick left over after disconnecting the key), fall back to
+  // the first still-usable option so the label never lies about the model.
+  if (typeof chatState !== 'undefined' && chatState.selectedModel) {
+    const sel = chatState.selectedModel;
+    const cfg = (data.models && data.models[sel]) || (data.custom && data.custom[sel]);
+    const stillUsable = allowed.has(sel) && cfg && cfg.allowed !== false;
+    if (!stillUsable) {
+      const flashEl = document.querySelector('.model-option[data-model="flash"]');
+      const flashUsable =
+        allowed.has('flash') && (!data.models || !data.models.flash || data.models.flash.allowed !== false);
+      const target = flashUsable
+        ? flashEl
+        : Array.from(menu.querySelectorAll('.model-option')).find((o) => o.style.display !== 'none');
+      if (target) target.click();
+    }
   }
 }
 
