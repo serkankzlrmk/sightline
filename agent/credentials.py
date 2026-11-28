@@ -322,6 +322,10 @@ def model_allowed_for_provider(model_id: str, provider: str) -> bool:
     spec = PROVIDERS.get(provider)
     if spec is None:
         return False
+    # ":free" variants exist only on OpenRouter (zero-cost tier); a direct
+    # Google/OpenAI key cannot serve them.
+    if ":free" in model_id and provider != "openrouter":
+        return False
     prefix = spec.get("model_prefix")
     if prefix is None:
         return True  # OpenRouter serves the whole catalog

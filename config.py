@@ -366,7 +366,16 @@ CHAT_MODELS: dict = {
 # Extra OpenRouter models selectable via the "Select" option — premium/admin only.
 # Chosen for strong quality at a reasonable price (verified live against
 # OpenRouter's /models endpoint; prices are per 1M tokens).
+# "gemma-free" is OpenRouter's zero-cost :free variant of the server default
+# model — usable with an empty credit balance (OpenRouter free tier, ~50
+# requests/day per account); premium=False so anyone can pick it.
 CUSTOM_MODELS: dict = {
+    "gemma-free": {
+        "name": "Gemma 4 31B (Free)",
+        "model": "google/gemma-4-31b-it:free",
+        "desc": "Free tier · $0 · needs standard OpenRouter data policy",
+        "premium": False,
+    },
     "deepseek-v3": {
         "name": "DeepSeek V3",
         "model": "deepseek/deepseek-chat",

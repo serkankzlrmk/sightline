@@ -90,6 +90,10 @@ def test_model_allowed_for_provider():
     # OpenRouter serves the whole OpenRouter-style catalog
     assert creds.model_allowed_for_provider("google/gemini-3.8-flash", "openrouter")
     assert creds.model_allowed_for_provider("openai/gpt-4o", "openrouter")
+    assert creds.model_allowed_for_provider("google/gemma-4-31b-it:free", "openrouter")
+    # ":free" variants are OpenRouter-only — never offered to direct keys
+    assert not creds.model_allowed_for_provider("google/gemma-4-31b-it:free", "google")
+    assert not creds.model_allowed_for_provider("google/gemma-4-31b-it:free", "openai")
     # Direct OpenAI: only openai/* ids
     assert creds.model_allowed_for_provider("openai/gpt-4o", "openai")
     assert not creds.model_allowed_for_provider("google/gemini-3.8-flash", "openai")

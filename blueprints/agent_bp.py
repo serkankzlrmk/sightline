@@ -361,6 +361,19 @@ def _byok_stream_error(exc: Exception, credential) -> tuple[str, str]:
             "Your provider account is out of credits. Top it up or disconnect your key.",
             "ERR-byok-quota",
         )
+    # OpenRouter 404: model endpoints unavailable on this account — usually
+    # the account's ZDR data policy excluding them (openrouter.ai/settings/privacy)
+    if "404" in text or "notfound" in name.lower():
+        if "guardrail" in text or "data policy" in text or "endpoints out of" in text:
+            return (
+                "This model's endpoints are excluded by your OpenRouter data policy "
+                "(ZDR). Change it at openrouter.ai/settings/privacy or pick another model.",
+                "ERR-byok-model",
+            )
+        return (
+            "The provider could not find this model on your account.",
+            "ERR-byok-model",
+        )
     return "", ""
 
 
