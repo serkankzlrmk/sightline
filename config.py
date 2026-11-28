@@ -643,8 +643,9 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 
 # ============================================================================
 # RATE LIMITING — daily message limit per user (role-aware)
+# Owner-approved defaults (2026-11-28): free 20/day, premium 100/day.
 # ============================================================================
-DAILY_MESSAGE_LIMIT: int = int(os.getenv("DAILY_MESSAGE_LIMIT", "10"))
+DAILY_MESSAGE_LIMIT: int = int(os.getenv("DAILY_MESSAGE_LIMIT", "20"))
 PREMIUM_MESSAGE_LIMIT: int = int(os.getenv("PREMIUM_MESSAGE_LIMIT", "100"))
 ADMIN_MESSAGE_LIMIT: int = 999  # effectively unlimited
 
