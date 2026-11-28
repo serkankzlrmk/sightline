@@ -205,8 +205,11 @@ class ACLEDClient:
             params["country"] = country
         if event_type:
             params["event_type"] = event_type
-        if date_from and date_to:
-            params["event_date"] = f"{date_from}|{date_to}"
+        # Handle each bound independently — the old `date_from and date_to`
+        # gate silently DROPPED a single-sided filter, returning unfiltered
+        # events while the caller believed they were date-constrained.
+        if date_from or date_to:
+            params["event_date"] = f"{date_from or ''}|{date_to or ''}"
 
         headers = {}
         if not self.api_key and self._access_token:

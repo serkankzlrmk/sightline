@@ -833,7 +833,15 @@ class HDXClient:
 
         # IDP özeti
         if overview["idps"].success and overview["idps"].data:
-            total_idps = sum(r.get("population", 0) for r in overview["idps"].data)
+            # Same double-count bug the refugees summary above already fixed:
+            # summing ALL rows counts every multi-year breakdown; use only
+            # the latest reference period. `or 0` guards against API nulls.
+            idp_rows = overview["idps"].data
+            latest_idp_period = max((r.get("reference_period_start") or "" for r in idp_rows), default="")
+            latest_idp_rows = [
+                r for r in idp_rows if (r.get("reference_period_start") or "") == latest_idp_period
+            ] or idp_rows
+            total_idps = sum(r.get("population") or 0 for r in latest_idp_rows)
             context["summary"]["idps_total"] = total_idps
             context["data_sources"]["idps"] = overview["idps"].to_sitrep_context()
 
