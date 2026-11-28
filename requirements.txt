@@ -65,6 +65,10 @@ cryptography>=42
 # MCP (Model Context Protocol) — for arxiv-mcp-server and future MCP tools
 langchain-mcp-adapters==0.3.2
 mcp>=1.0.0
+# arXiv MCP server — installed into the image so the agent's arXiv tools do
+# not depend on a runtime `uvx` PyPI download (fallback launcher in
+# mcp_integration.py::_resolve_arxiv_launch).
+arxiv-mcp-server>=0.8.0
 flask-compress
 flask-limiter>=3.5
 # SEO HTML surface — server-side sanitization of LLM-derived content

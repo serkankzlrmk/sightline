@@ -20,9 +20,11 @@ Usage in relief_agent.py:
 import asyncio
 import logging
 import os
+import shutil
 import threading
 import time
 from datetime import date
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +139,41 @@ def _load_custom_servers() -> dict:
     return servers
 
 
+def _resolve_arxiv_launch() -> tuple:
+    """Resolve how to launch the arxiv MCP server. Returns (command, args).
+
+    Order: MCP_ARXIV_COMMAND override → uvx on PATH → project-venv uvx →
+    arxiv-mcp-server console script (PATH or project venv). Local dev
+    machines often lack uv, so the venv fallback keeps arXiv tools working
+    outside Docker (pip install arxiv-mcp-server). Returns ("", []) when
+    nothing is available.
+    """
+    override = os.getenv("MCP_ARXIV_COMMAND", "").strip()
+    if override:
+        args = [a for a in os.getenv("MCP_ARXIV_ARGS", "").split() if a]
+        return override, args
+
+    if shutil.which("uvx"):
+        return "uvx", ["--no-cache", "arxiv-mcp-server"]
+
+    venv_bin = Path(__file__).resolve().parent / ".venv" / "bin"
+    venv_uvx = venv_bin / "uvx"
+    if venv_uvx.is_file():
+        return str(venv_uvx), ["--no-cache", "arxiv-mcp-server"]
+
+    console = shutil.which("arxiv-mcp-server") or ""
+    if not console and (venv_bin / "arxiv-mcp-server").is_file():
+        console = str(venv_bin / "arxiv-mcp-server")
+    if console:
+        return console, []
+
+    logger.warning(
+        "MCP: no uvx or arxiv-mcp-server found — arxiv server unavailable "
+        "(install uv, or `pip install arxiv-mcp-server` into the project venv)"
+    )
+    return "", []
+
+
 def _configure_servers():
     """Build MCP server config dict from environment variables."""
     import os
@@ -150,18 +187,20 @@ def _configure_servers():
 
     servers = {}
 
-    # arxiv-mcp-server (free, keyless — always add if available)
+    # arxiv-mcp-server (free, keyless — always add if a launcher is available)
     arxiv_enabled = os.getenv("MCP_ARXIV_ENABLED", "true").lower() == "true"
     if arxiv_enabled:
-        servers["arxiv"] = {
-            "command": "uvx",
-            "args": ["--no-cache", "arxiv-mcp-server"],
-            "env": {
-                "XDG_CACHE_HOME": "/tmp",
-                "HOME": "/tmp",
-            },
-            "transport": "stdio",
-        }
+        arxiv_cmd, arxiv_args = _resolve_arxiv_launch()
+        if arxiv_cmd:
+            servers["arxiv"] = {
+                "command": arxiv_cmd,
+                "args": arxiv_args,
+                "env": {
+                    "XDG_CACHE_HOME": "/tmp",
+                    "HOME": "/tmp",
+                },
+                "transport": "stdio",
+            }
 
     # sequential-thinking (needs Node.js — only add if enabled)
     seq_enabled = os.getenv("MCP_SEQUENTIAL_THINKING_ENABLED", "true").lower() == "true"

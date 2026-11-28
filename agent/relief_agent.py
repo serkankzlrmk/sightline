@@ -1108,7 +1108,9 @@ def build_agent(
             if fn is None:
                 results.append(
                     ToolMessage(
-                        content=f"Error: Unknown tool '{name}'.",
+                        content=f"Error: Unknown tool '{name}'. This tool is not "
+                        f"available in this session. Available tools: "
+                        f"{', '.join(sorted(tool_map.keys()))}. Use one of those instead.",
                         tool_call_id=call.get("id", ""),
                         name=name,
                     )
