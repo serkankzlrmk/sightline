@@ -54,6 +54,14 @@ def _int_arg(name: str, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(value, maximum))
 
 
+def _safe_int(value) -> int:
+    """Coerce untrusted client JSON to int without ever raising."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
 @error_bp.route("/api/client-errors", methods=["POST"])
 @optional_auth
 def api_client_errors():
@@ -93,7 +101,9 @@ def api_client_errors():
         context=context,
         release=release,
         source=str(data.get("source") or "")[:200],
-        lineno=int(data.get("lineno") or 0),
+        # Coerce defensively: client-supplied JSON must never crash the
+        # handler that exists to record it (record_error never-raises).
+        lineno=_safe_int(data.get("lineno")),
     )
     return jsonify({"ok": True}), 202
 

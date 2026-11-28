@@ -481,7 +481,8 @@ def add_security_headers(response):
 # ─────────────────────────────────────────────────────────────────────────────
 # Exempt: / (index), static files. The SITREP stream uses nonce auth + is
 # long-lived, so we exempt it too (it has its own auth gate).
-_API_RATE_EXEMPT_PATHS = {"/api/health", "/api/sitrep/stream"}  # stream is long-lived SSE
+# NOTE: the authoritative exemption list lives inline in _apply_api_rate_limit
+# below (health, sitrep streams, public/map/country, admin, client-errors).
 
 
 @app.before_request

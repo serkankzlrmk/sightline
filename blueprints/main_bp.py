@@ -126,12 +126,19 @@ def health():
     """Enhanced health check — verifies DB, vector store, and LLM config.
 
     Security: this endpoint is unauthenticated, so it returns only boolean
-    status flags — no model names, no release info, no dev_mode flag (which
-    would be a banner saying 'auth is disabled here').
+    status flags plus the deployed release SHA (accepted exposure: deploy
+    verification greps for it) and the app version from the VERSION file —
+    no model names, no dev_mode flag.
     """
+    from pathlib import Path as _Path
+
     from config import CHROMA_DIR
 
-    checks = {"status": "ok", "version": "1.3", "release": RELEASE_SHA}
+    try:
+        _version = (_Path(__file__).resolve().parent.parent / "VERSION").read_text().strip() or "dev"
+    except OSError:
+        _version = "dev"
+    checks = {"status": "ok", "version": _version, "release": RELEASE_SHA}
 
     # SQLite DB check
     db_ok = False

@@ -361,6 +361,17 @@ def optional_auth(f):
             }
             return f(*args, **kwargs)
 
+        # Legacy API-key mode: honor X-API-Key like require_auth does, so
+        # key-bearing clients are not silently treated as anonymous here.
+        api_key = _api_key()
+        if api_key:
+            provided = request.headers.get("X-API-Key", "")
+            if provided and hmac.compare_digest(provided, api_key):
+                g.current_user = {"uid": "api-key", "role": "admin", "admin": True}
+                return f(*args, **kwargs)
+            # No/invalid key: fall through as anonymous (this decorator's
+            # contract — require_auth rejects, optional_auth degrades).
+
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
             token = auth_header[len("Bearer ") :].strip()
@@ -454,8 +465,11 @@ def require_role(minimum: str):
         @require_role("premium")   # premium + admin can access
         @require_role("admin")     # admin only (same as @require_admin)
 
-    Role hierarchy: free < premium < admin
+    Role hierarchy: free < premium < admin. Unknown role names fail CLOSED
+    (ValueError at decoration time) instead of silently granting access.
     """
+    if minimum not in ROLE_HIERARCHY:
+        raise ValueError(f"require_role: unknown role {minimum!r} — valid roles: {ROLE_HIERARCHY}")
     min_rank = _role_rank(minimum)
 
     def decorator(f):
