@@ -683,22 +683,25 @@ def get_agent():
     return _relief_agent
 
 
-def generate_chat_title(chat_id: str, user_msg: str, ai_reply: str):
-    """Generate a short chat title using the LLM in a background thread."""
+def generate_chat_title(chat_id: str, user_msg: str, ai_reply: str, credential=None):
+    """Generate a short chat title using the LLM in a background thread.
+
+    ``credential`` (agent/credentials.py CredentialContext, BYOK) routes this
+    small call through the user's own key when their provider can serve the
+    title model; None keeps the legacy server-key behavior (cron, server tier).
+    """
 
     def _do():
         try:
-            from langchain_openai import ChatOpenAI
-
+            from agent.model import build_chat_model
             from config import config as _cfg
 
-            mini = ChatOpenAI(
-                model=_cfg.LLM_MODEL,
-                base_url=_cfg._LLM_BASE_URL,
-                api_key=_cfg._LLM_API_KEY,
+            mini = build_chat_model(
+                _cfg.LLM_MODEL,
                 temperature=0.3,
                 max_tokens=30,
                 timeout=30,
+                credential=credential,
             )
             prompt = (
                 "Generate a very short title (max 6 words, no quotes) "

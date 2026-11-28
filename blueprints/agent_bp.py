@@ -788,7 +788,14 @@ def api_agent_chat():
                 row = conn.execute("SELECT title FROM chats WHERE id = ?", (chat_id,)).fetchone()
                 conn.close()
                 if row and row["title"] == "New Chat" and not is_guest:
-                    _generate_chat_title(chat_id, user_message, full_response)
+                    # Title gen follows the BYOK credential when the user's
+                    # provider can serve the model (same policy as memory).
+                    _generate_chat_title(
+                        chat_id,
+                        user_message,
+                        full_response,
+                        credential=secondary_credential(credential),
+                    )
             else:
                 turn_status = "empty"
 

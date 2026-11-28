@@ -353,3 +353,49 @@ def test_chat_byok_model_fallback(chat_env, client, monkeypatch):
 
     resp = client.post("/api/agent/chat", json={"message": "hi", "model": "flash"})
     assert resp.status_code == 200  # fell back to an OpenAI-servable model
+
+
+def test_chat_title_uses_byok_credential(byok_env, monkeypatch):
+    """Title generation follows the BYOK credential (server cost stays ~0)."""
+    import time as _time
+
+    import agent.model as model_mod
+    import blueprints.helpers as helpers
+
+    captured = {}
+
+    class _FakeMini:
+        def invoke(self, prompt):
+            captured["prompt"] = prompt
+
+            class _Resp:
+                content = "BYOK Title Test"
+
+            return _Resp()
+
+    def fake_build(model_name=None, *, temperature=None, max_tokens=None, timeout=None, credential=None):
+        captured["credential"] = credential
+        return _FakeMini()
+
+    monkeypatch.setattr(model_mod, "build_chat_model", fake_build)
+
+    conn = helpers.chats_db()
+    with conn:
+        conn.execute("INSERT INTO chats (id, uid, title, created) VALUES ('c1', 'chat-title-user', 'New Chat', 0)")
+    conn.close()
+
+    ctx = _ctx()  # openrouter credential (serves the small-model catalog)
+    helpers.generate_chat_title("c1", "hello", "world", credential=ctx)
+
+    title = "New Chat"
+    for _ in range(50):  # background thread — poll briefly
+        conn = helpers.chats_db()
+        row = conn.execute("SELECT title FROM chats WHERE id = 'c1'").fetchone()
+        conn.close()
+        title = row["title"]
+        if title != "New Chat":
+            break
+        _time.sleep(0.1)
+
+    assert title == "BYOK Title Test"
+    assert captured["credential"] is ctx  # routed through the user's key
