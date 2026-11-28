@@ -57,6 +57,11 @@ langchain-community==0.4.2
 firebase-admin>=6.0
 google-auth>=2.0
 
+# BYOK credential encryption (AES-256-GCM for user API keys). Previously
+# satisfied transitively via firebase-admin/google-auth — declared directly
+# so the credential layer cannot break if those change their dependency sets.
+cryptography>=42
+
 # MCP (Model Context Protocol) — for arxiv-mcp-server and future MCP tools
 langchain-mcp-adapters==0.3.2
 mcp>=1.0.0
