@@ -40,13 +40,14 @@ SERVER_HOST=127.0.0.1 DESKTOP_MODE=true .venv/bin/python server.py
 # → http://127.0.0.1:5001/app
 
 # Production is CI-driven (push main → GitHub Actions → docker run).
-# docker-compose.yml is legacy and not runnable; see docs/SYSTEM_DESIGN.md.
+# docker-compose.yml is a runnable production+local-dev compose (app + proposal +
+# caddy + daily-ingest scheduler); CI deploys production via docker run (deploy.yml).
 ```
 
 ### Running Tests
 
 ```bash
-pytest tests/ -v   # 436 passed, 6 skipped (current suite)
+pytest tests/ -v   # 480 passed, 21 skipped (current suite)
 ```
 
 ### Linting
@@ -228,7 +229,7 @@ observability/             — obs.db, error tracking, calibration metrics
 templates/                 — SPA + SSR templates
 static/                    — SPA modules (esbuild bundle in static/dist)
 proposal/                  — Proposal Studio (separate repo, embedded)
-tests/                     — Pytest suite (436 collected)
+tests/                     — Pytest suite (501 collected)
 scripts/                   — Ingest, bulletin, eval, alerts, canary, load test
 ```
 

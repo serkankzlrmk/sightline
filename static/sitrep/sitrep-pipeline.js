@@ -134,6 +134,13 @@ function connectSSE(jobId, nonce) {
   es.onerror = () => {
     es.close();
     appendLog('[Connection lost]');
+    // Recover the UI or the tab is stuck: without this the Generate button
+    // stays disabled and activeJobId blocks the next run until reload.
+    setSitrepStepState(sitrepState.currentStep, 'error');
+    sitrepState.activeJobId = null;
+    const runBtn = document.getElementById('btn-run');
+    if (runBtn) runBtn.disabled = false;
+    appendLog('─── Connection lost — you can re-run the pipeline ───');
   };
 }
 

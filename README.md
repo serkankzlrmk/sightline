@@ -6,14 +6,14 @@
 
 **Humanitarian intelligence platform for crisis response teams.**
 
-Real-time data aggregation · 10-stage SITREP pipeline · LLM evaluation and observability · donor-compliant proposal generator.
+Real-time data aggregation · 10-stage SITREP pipeline · bring-your-own-key chat · LLM evaluation and observability · donor-compliant proposal generator.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Commercial License](https://img.shields.io/badge/Commercial-Dual_License-green.svg)](LICENSES/Commercial-LICENSE.md)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![Docker](https://img.shields.io/badge/docker-ready-2496ed.svg)](https://www.docker.com/)
-[![Tests](https://img.shields.io/badge/tests-445-brightgreen.svg)](tests/)
-[![Version](https://img.shields.io/badge/version-0.2.0-orange.svg)](VERSION)
+[![Tests](https://img.shields.io/badge/tests-480-brightgreen.svg)](tests/)
+[![Version](https://img.shields.io/badge/version-1.3-orange.svg)](VERSION)
 
 [Quick Start](#quick-start) · [Features](#features) · [Architecture](#architecture) · [Observability](#observability--evaluation) · [Docs](#documentation) · [Contributing](CONTRIBUTING.md)
 
@@ -31,7 +31,7 @@ donor-compliance-aware Proposal Studio.
 
 | What | How |
 |---|---|
-| **60-tool data agent** | 46 native tools (ReliefWeb, HDX, ACLED, FTS, UNHCR, FIRMS, GIEWS, OSM, GDACS, weather, World Bank, SQL) + 20 MCP tools (arXiv, sequential-thinking). Quantitative questions route to HDX/ACLED/FTS instead of defaulting to report search. |
+| **60-tool data agent** | 46 native tools defined (ReliefWeb, HDX, ACLED, FTS, UNHCR, FIRMS, GIEWS, OSM, GDACS, weather, World Bank, SQL; 40 active by default, key-gated) + 20 MCP tools (arXiv, sequential-thinking). Quantitative questions route to HDX/ACLED/FTS. The MCP set is runtime-extensible via `MCP_SERVERS_JSON` + `POST /api/admin/mcp/reload`. |
 | **10-stage SITREP pipeline** | UMAP + HDBSCAN clustering → question generation → filtering → pool-based RRF retrieval → citation post-processing → synthesis. Produces structured situation reports from the report corpus. |
 | **Donor-compliant Proposal Studio** | Separate repository embedded in the same Flask process: 5-step pipeline, 6 donor manifests, deterministic scoring, Typst PDF export. |
 | **Evaluation & observability** | G-Eval chat evaluation, human calibration (QWK), 👍/👎 user feedback, per-turn telemetry, error monitoring, audit log, alerts and synthetic canary. |
@@ -62,8 +62,9 @@ SERVER_HOST=127.0.0.1 DESKTOP_MODE=true SERVER_DEBUG=true .venv/bin/python serve
 
 The production image is built by CI and run with `docker run` (see
 [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) and `deploy/gunicorn.conf.py`).
-The repository's historical `docker-compose.yml` targets an old monorepo layout and is
-**not** the current deployment path.
+`docker-compose.yml` is a current, runnable production+local-dev compose (app +
+proposal + caddy + daily-ingest scheduler); production itself deploys via the CI
+`docker run` workflow.
 
 > **No API keys?** The app starts without them; `/api/health` reports `degraded`.
 > GDACS, Open-Meteo, FTS, Overpass, and World Bank are keyless. Add keys for ReliefWeb,
@@ -110,6 +111,28 @@ country summaries, daily digests, deep dives).
 - Country intelligence cards: ReliefWeb + HDX + GDACS + World Bank, deterministic narrative,
   map data for all countries, weekly freshness checks.
 - Daily digest + weekly deep-dives: SSR publication pages with structured JSON.
+- **Weekly newsletter email:** confirmed subscribers receive the latest bulletin every Monday
+  09:00 UTC (`scripts/send_weekly_bulletin.py`, installed by `deploy/setup-crons-docker.sh`;
+  Brevo transactional, double opt-in, one-click unsubscribe).
+
+### BYOK — bring your own AI key
+
+Registered users can connect a personal OpenRouter / OpenAI Platform / Google AI Studio key
+from the chat's `AI Key` menu. While connected, every model call for that user (main agent
+loop, cross-chat memory, title generation) runs on their key; premium models unlock and the
+daily quota no longer applies. Keys are validated against the provider, stored AES-256-GCM
+encrypted (`CREDENTIAL_MASTER_KEY` env; a 0600 key file is auto-generated if unset), and
+never returned by any API or written to logs. Mid-stream provider failures surface targeted
+errors (`ERR-byok-auth/limit/quota`) with an "Open AI Key settings" action.
+Full reference: [docs/BYOK.md](docs/BYOK.md).
+
+### Dynamic MCP
+
+MCP servers are configuration, not code: add a server via `MCP_SERVERS_JSON` (inline JSON or
+file path, `{"name": {"command", "args", "env", "transport"}}`) and apply it live with
+`POST /api/admin/mcp/reload` — the agent tool registry re-syncs (new servers' tools appear,
+removed servers' tools drop) without a restart. `GET /api/admin/mcp/status` reports servers,
+tools and readiness; the admin panel has an MCP tab with a reload button.
 
 ### Public / SEO surface
 
@@ -204,13 +227,17 @@ Key variables:
 | `DESKTOP_MODE`/`DEV_AUTH_BYPASS` | Optional | Local auth bypass (loopback only) |
 | `OBS_DB_PATH`, `ERRORS_DB_PATH`, `ERRORS_SALT` | Optional | Telemetry/error stores |
 | `ALERT_WEBHOOK_URL`, `ALERT_TELEGRAM_*` | Optional | Alert delivery |
-| `CHAT_MAX_CONCURRENT` | Optional | Chat SSE concurrency guard |
+| `CHAT_MAX_CONCURRENT` | Optional | Chat SSE concurrency guard (keep ≤ gunicorn threads; default 4) |
+| `CREDENTIAL_MASTER_KEY` | Recommended | AES-256-GCM master key for user BYOK keys (0600 key file auto-generated if unset) |
+| `MCP_SERVERS_JSON` | Optional | Custom MCP servers (inline JSON or file path); apply live via `POST /api/admin/mcp/reload` |
+| `GOOGLE_ADSENSE_CLIENT` / `GOOGLE_ADSENSE_SLOT_ID` / `GOOGLE_ADSENSE_CMP_READY` | Optional | AdSense verification snippet + slots (CMP flag required for serving) |
+| `DAILY_MESSAGE_LIMIT` / `PREMIUM_MESSAGE_LIMIT` | Optional | Chat quotas (free 20/day, premium 100/day) |
 | `RELEASE_SHA` | Optional | Release identifier in health/errors |
 
 **Chat models** (current): `flash` → `google/gemini-3.8-flash` (free),
 `deep_think` → `google/gemini-3.1-pro-preview` (premium, sequential reasoning),
 `vision` → `google/gemini-3.8-flash` (premium), plus 7 premium custom models.
-SITREP/bulletin default model is `google/gemma-4-31b-it` (configurable via `LLM_MODEL`).
+Synthesis pipelines (bulletin, digests, deep dives) follow `LLM_MODEL` and pass `reasoning_effort=low` with generous completion budgets — thinking models (gemini-3-flash-preview) burn completion tokens reasoning, which previously truncated JSON synthesis (verified live).
 
 ---
 
@@ -218,9 +245,12 @@ SITREP/bulletin default model is `google/gemma-4-31b-it` (configurable via `LLM_
 
 | Role | Chat | SITREP | Bulletin | Database | Admin |
 |---|---|---|---|---|---|
-| free | 10/day | ✗ | read | last 3 days | ✗ |
+| free (no personal key) | 20/day | ✗ | read | last 3 days | ✗ |
+| free + BYOK key | unlimited* | ✗ | read | last 3 days | ✗ |
 | premium | 100/day | ✓ | read | full | ✗ |
 | admin | unlimited | ✓ | generate | full | ✓ |
+
+*BYOK (bring your own key): connect an OpenRouter / OpenAI / Gemini API key in the chat UI (`AI Key`) and every model call — including premium models — runs on the user's own key (AES-256-GCM encrypted at rest, never echoed or logged); the daily quota no longer applies. See [docs/BYOK.md](docs/BYOK.md).
 
 Role resolution order: `ADMIN_UIDS` → `chats.db users.role` (source of truth) → Firebase
 custom claim → `free`. Decorators: `@require_auth`, `@require_admin`,
@@ -234,7 +264,7 @@ bulletin lists are publicly browsable, while SITREP generation remains premium.
 ## Development
 
 ```bash
-# Tests — 436 passed, 6 skipped (current suite)
+# Tests — 480 passed, 21 skipped (current suite)
 .venv/bin/python -m pytest tests/ -q
 
 # Lint/format (CI gate)
@@ -262,8 +292,9 @@ Pushing to `main` triggers GitHub Actions: test → ARM64 build → GHCR → SSH
 → health check → automatic rollback on failure. `RELEASE_SHA` is exposed in
 `/api/health` and error records.
 
-The historical `docker-compose.yml` is not production; use the CI workflow or the
-`docker run` command in `.github/workflows/deploy.yml`. See
+`docker-compose.yml` also works for production-like local runs; production deploys
+via `.github/workflows/deploy.yml` (test → ARM64 build → SSH docker run → health check →
+rollback restores both web and daily-ingest containers). See
 [docs/SRE_RUNBOOK.md](docs/SRE_RUNBOOK.md) for operations.
 
 ---
@@ -273,6 +304,7 @@ The historical `docker-compose.yml` is not production; use the CI workflow or th
 | Doc | Purpose |
 |---|---|
 | [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) | Current architecture, modules, data flows, storage, auth, deployment |
+| [docs/BYOK.md](docs/BYOK.md) | BYOK user keys, dynamic MCP reload, ops/deploy checklist |
 | [docs/EVALUATION.md](docs/EVALUATION.md) | Chat evaluation + retrieval evaluation process |
 | [docs/EVALUATION_RESULTS.md](docs/EVALUATION_RESULTS.md) | Preliminary measured results and pending evaluations |
 | [docs/CALIBRATION.md](docs/CALIBRATION.md) | Human calibration of the LLM judge (UI + CSV) |

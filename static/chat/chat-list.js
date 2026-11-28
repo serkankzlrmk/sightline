@@ -119,7 +119,9 @@ async function selectChat(chatId) {
         if (m.role === 'user') {
           addMsg('user', esc(m.content));
         } else {
-          const body = addMsg('assistant', md(m.content), { turnId: m.meta && m.meta.turn_id, rating: m.feedback && m.feedback.rating });
+          // sanitizeHtml matches the sibling render paths (loadChatList,
+          // executeDeleteChat) — md() passes raw HTML through.
+          const body = addMsg('assistant', sanitizeHtml(md(m.content)), { turnId: m.meta && m.meta.turn_id, rating: m.feedback && m.feedback.rating });
           if (m.meta) {
             const footer = renderTeleFooter(m.meta);
             if (footer) body.insertAdjacentHTML('beforeend', footer);

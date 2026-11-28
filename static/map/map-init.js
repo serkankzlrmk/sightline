@@ -150,7 +150,9 @@ document.addEventListener('DOMContentLoaded', () => {
   // Model selector
   const modelToggle = document.getElementById('model-selector-toggle');
   const modelMenu = document.getElementById('model-menu');
-  const isPremium = window.__userRole === 'premium' || window.__userRole === 'admin';
+  // NOTE: do NOT capture isPremium as a const here — window.__userRole is
+  // resolved asynchronously by auth.js after /api/auth/me; read the role LIVE
+  // inside each handler (byokPremiumAllowed() in byok.js does exactly that).
   if (modelToggle && modelMenu) {
     modelToggle.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -177,8 +179,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const key = opt.dataset.model;
         if (!key) return;
         const cfg = CHAT_MODELS[key];
-        // BYOK: a connected personal key unlocks premium models (their cost)
-        if (cfg && cfg.premium && !isPremium && !window.__byok) {
+        // BYOK or premium/admin: read the role LIVE (byokPremiumAllowed),
+        // never a const captured before auth resolved.
+        if (cfg && cfg.premium && typeof byokPremiumAllowed === 'function' && !byokPremiumAllowed()) {
           toast(`${cfg.name} requires a Premium account`, 'warning');
           return;
         }
@@ -198,21 +201,21 @@ document.addEventListener('DOMContentLoaded', () => {
         const key = customSelect.value;
         if (!key) return;
         const cfg = CUSTOM_MODELS[key];
-        if (cfg && cfg.premium && !isPremium && !window.__byok) {
+        if (cfg && cfg.premium && typeof byokPremiumAllowed === 'function' && !byokPremiumAllowed()) {
           toast('Premium account required', 'warning');
           customSelect.value = '';
           return;
         }
         selectModel(key, cfg.name);
       });
-      if (!isPremium && customWrap) {
+      if (typeof byokPremiumAllowed === 'function' && !byokPremiumAllowed() && customWrap) {
         customWrap.classList.add('locked');
         customSelect.disabled = true;
       }
     }
 
     // Lock premium models for non-premium users (Deep Think + Vision)
-    if (!isPremium) {
+    if (typeof byokPremiumAllowed === 'function' && !byokPremiumAllowed()) {
       modelMenu.querySelectorAll('.model-option-premium').forEach(opt => opt.classList.add('locked'));
     }
   }
@@ -508,6 +511,19 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         break;
       }
+      case 'open-country-sitrep': {
+        // Country-card SITREP links (map-core.js) — dataset-based, XSS-safe.
+        const sitrepCountry = target.dataset.country;
+        if (sitrepCountry) {
+          closeCrisisPanel();
+          switchTab('sitrep');
+          setTimeout(() => {
+            const sel = document.getElementById('inp-country');
+            if (sel) sel.value = sitrepCountry;
+          }, 100);
+        }
+        break;
+      }
       case 'switch-report-view':
         switchReportView(target.dataset.mode);
         break;
@@ -548,7 +564,7 @@ document.addEventListener('DOMContentLoaded', () => {
         openSitrepReport(target.dataset.file, target);
         break;
       case 'delete-sitrep-report':
-        event.stopPropagation();
+        e.stopPropagation();
         deleteSitrepReport(target.dataset.file, target.closest('.report-item'));
         break;
       case 'toggle-model-menu':

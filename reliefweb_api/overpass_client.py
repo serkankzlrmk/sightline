@@ -130,7 +130,8 @@ class OverpassClient:
                 last_error = str(e)
                 logger.warning("Overpass %s hatası: %s — sonraki mirror deneniyor", mirror, str(e)[:80])
         result = {"ok": False, "elements": [], "error": last_error or "Overpass erişilemedi"}
-        self._cache.set(cache_key, result)
+        # Do not cache the failure: both mirrors being transiently down
+        # should not poison the cache for the full TTL.
         return result
 
     def query_nearby(self, lat: float, lon: float, radius_m: int, amenity: str, limit: int = 10) -> dict:

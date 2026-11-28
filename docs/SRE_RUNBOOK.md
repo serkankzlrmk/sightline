@@ -44,13 +44,21 @@ environment.
 ## Rollback
 
 The deploy workflow stores the previous image tag and restores it when the health check
-fails. Manual rollback uses the previous image tag:
+fails (it recreates BOTH the web container and the `sightline-daily-ingest` scheduler).
+Manual rollback must do the same — restoring only the web container silently stops
+daily ingest/digest/enrichment:
 
 ```bash
 docker pull ghcr.io/<owner>/sightline:<previous-sha>
-docker rm -f sightline
-docker run ... ghcr.io/<owner>/sightline:<previous-sha>
+docker rm -f sightline sightline-daily-ingest
+docker run -d --name sightline ... ghcr.io/<owner>/sightline:<previous-sha>          # env/mounts per deploy.yml
+docker run -d --name sightline-daily-ingest \
+  --env-file /opt/reliefagent/data/.env -e DESKTOP_MODE=false \
+  --health-cmd 'grep -q daily_scheduler /proc/[0-9]*/cmdline 2>/dev/null || exit 1' \
+  ... --restart unless-stopped \
+  ghcr.io/<owner>/sightline:<previous-sha> sh /app/scripts/daily_scheduler.sh
 curl -sf http://127.0.0.1:5001/api/health
+docker ps --filter name=sightline-daily-ingest   # scheduler healthy (process check)
 ```
 
 ## Post-deploy checks

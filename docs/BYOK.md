@@ -71,7 +71,7 @@ never breaks because of BYOK.
 | Variable | Default | Notes |
 |---|---|---|
 | `CREDENTIAL_MASTER_KEY` | *(unset → key file)* | AES master key; set explicitly in production so deploys survive volume changes |
-| `DAILY_MESSAGE_LIMIT` | 10 | Free (no key) daily messages |
+| `DAILY_MESSAGE_LIMIT` | 20 | Free (no key) daily messages |
 | `PREMIUM_MESSAGE_LIMIT` | 100 | Premium-role daily messages |
 | `MCP_SERVERS_JSON` | *(unset)* | Custom MCP servers, inline JSON or file path (see §5) |
 

@@ -312,7 +312,7 @@ async function sendMessage() {
         retryEl.onclick = () => {
           retryEl.remove();
           chatInput.value = text;
-          sendChatMessage();
+          sendMessage();
         };
         chatState.currentAiEl.appendChild(retryEl);
       }

@@ -162,6 +162,7 @@ embeddings/memory, not live chunk search. This avoids ARM64 Chroma segfaults.
 | Country cards | daily cron | `output/country_summaries/*.json` |
 | Daily digest | daily enrichment script | `output/daily_digests/{date}/*.json` |
 | Deep dives | weekly script | `output/deep_dives/{week}/*.json` |
+| Weekly newsletter email | Mon 09:00 UTC cron (`scripts/send_weekly_bulletin.py`) | confirmed subscribers (Brevo transactional) |
 
 Cron entries live in `deploy/setup-crons-docker.sh`/host crontab; see SRE docs.
 
@@ -208,9 +209,9 @@ Cron entries live in `deploy/setup-crons-docker.sh`/host crontab; see SRE docs.
 
 - CI/CD: push `main` → GitHub Actions test → ARM64 image → GHCR → SSH `docker run` →
   health check → automatic rollback on failure. `RELEASE_SHA` is passed to the container.
-- Production: Hetzner ARM64, Caddy TLS, Docker volumes for DB/Chroma/output; 1 gunicorn
+- Production: Hetzner ARM64, Caddy TLS, Docker volumes; TWO containers — `sightline` (gunicorn web) and `sightline-daily-ingest` (daily_scheduler.sh: 06:00 UTC ingest → visual → enrichment → IndexNow; process-based healthcheck) for DB/Chroma/output; 1 gunicorn
   worker/4 threads; MCP cache volumes.
-- Historical `docker-compose.yml` is not the current deployment path.
+- `docker-compose.yml` is a current, runnable production+local-dev compose (app + proposal + caddy + daily-ingest scheduler); CI deploys production via `docker run` in `.github/workflows/deploy.yml`.
 - `/api/health` returns booleans + release; deploy uses it as liveness gate.
 
 ---
@@ -244,7 +245,7 @@ restart; no code changes. The previous provider stays configured for rollback.
 
 ## 14. Tests and quality gates
 
-- `pytest tests/` — **445 passed, 6 skipped** (local; 2026-11-10).
+- `pytest tests/` — **480 passed, 21 skipped** (local; 2026-11-29).
 - CI: `ruff check .`, `ruff format --check .` (ruff pinned), tests; deploy workflow runs
   tests separately then builds/deploys.
 - Frontend: `npm run lint`, `npm run build`, `node --check static/dist/app.js`.

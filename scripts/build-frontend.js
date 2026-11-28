@@ -9,7 +9,6 @@
 //
 // Output:
 //   static/dist/app.js          — shared+chat+database+sitrep-ui+admin+dashboard+map+bulletin+app (minified)
-//   static/dist/proposal.js     — proposal wizard (minified, separate: window.* contract)
 //   static/dist/landing3d.js    — landing page 3D globe (minified)
 //   static/dist/style.css       — css/*.css modules + proposal-logframe.css (minified)
 //   static/dist/version.json    — { "app": "<sha8>", "css": "<sha8>", "built": <ts> }

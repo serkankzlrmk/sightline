@@ -457,8 +457,11 @@ function renderCountryCard(bodyEl, data, color, sevLabels, isAuthed) {
 
   if (data.sitrep_reports && data.sitrep_reports.length > 0) {
     html += `<div class="country-card-section"><div class="country-card-section-title">SITREP Reports</div>`;
+    // Pass the country via dataset, never inside an inline onclick JS string —
+    // HTML attribute parsing decodes entities before JS runs, so an
+    // apostrophe ("Côte d'Ivoire") broke out of the single-quoted literal.
     data.sitrep_reports.forEach(f => {
-      html += `<div class="country-card-report"><a href="#" onclick="switchTab('sitrep');setTimeout(()=>{document.querySelectorAll('#sitrep-reports-list .report-item').forEach(i=>{if(i.textContent.includes('${esc(data.country)}'))i.click()})},300);return false;">${esc(f)}</a></div>`;
+      html += `<div class="country-card-report"><a href="#" data-action="open-country-sitrep" data-country="${esc(data.country)}">${esc(f)}</a></div>`;
     });
     html += `</div>`;
   }

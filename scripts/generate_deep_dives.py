@@ -49,7 +49,13 @@ MAX_TOKENS = 3000  # Reasoning-model headroom: thinking tokens count against
 # the completion budget, so 2000 truncated long-form dives on
 # gemini-3-flash-preview. EOS bounds the real output length.
 TEMPERATURE = 0.3
-MODEL = "google/gemini-3.8-flash"
+# Follow the deployed model instead of a hard-coded id — the old hard-code
+# ("google/gemini-3.8-flash") was written for an earlier OpenRouter setup and
+# truncated synthesis JSON on prod (thinking-model budget burn, the same bug
+# class fixed in daily_content_enrichment).
+from config import LLM_MODEL
+
+MODEL = LLM_MODEL
 MAX_SAMPLED_REPORTS = 30
 PROMPT_CHUNK_CHARS = 500
 PSEUDO_COUNTRIES = {"world", "global", "multiple countries", "not specified"}

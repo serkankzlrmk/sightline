@@ -107,7 +107,11 @@ class UNHCRClient:
                 result = {"ok": False, "error": f"UNHCR HTTP {resp.status_code}: {resp.text[:200]}"}
         except Exception as e:  # noqa: BLE001
             result = {"ok": False, "error": str(e)}
-        self._cache.set(cache_key, result)
+        # Only successful responses enter the full-TTL cache — caching an
+        # error (transient network/HTTP/auth) would poison every retry for
+        # the whole TTL window (up to 24h for UNHCR).
+        if result.get("ok"):
+            self._cache.set(cache_key, result)
         return result
 
     def get_population(self, country_code: str = "", year: int = 0) -> dict:

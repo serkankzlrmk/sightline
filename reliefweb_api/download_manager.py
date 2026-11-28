@@ -102,7 +102,10 @@ class DownloadManager:
             # Check size
             pdf_url = pdf_file.get("url", "")
             pdf_size = int(pdf_file.get("filesize", 0))
-            pdf_filename = pdf_file.get("filename", f"report_{report_id}.pdf")
+            # The filename comes from a remote API response — take only the
+            # final path component so '../' or absolute paths cannot escape
+            # the report directory.
+            pdf_filename = Path(pdf_file.get("filename", f"report_{report_id}.pdf")).name or f"report_{report_id}.pdf"
 
             if pdf_size > PDF_SIZE_LIMIT:
                 logger.warning(f"PDF too large: {pdf_size / 1_000_000:.2f}MB (max {PDF_SIZE_LIMIT_MB}MB)")

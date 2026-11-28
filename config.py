@@ -426,7 +426,10 @@ MODEL_MAX_TOKENS: int = int(os.getenv("MODEL_MAX_TOKENS", "2048"))
 # ROLE-BASED LLM SETTINGS — sitrep pipeline stages
 # ============================================================================
 LLM_TEMPERATURE: float = 0.0
-LLM_MAX_TOKENS_DEFAULT: int = 1024
+# Reasoning models (e.g. gemini-3-flash-preview) spend much of a small
+# completion budget thinking before emitting content; 1024 truncated
+# generic synthesis calls on prod. 2048 keeps headroom — EOS bounds output.
+LLM_MAX_TOKENS_DEFAULT: int = int(os.getenv("LLM_MAX_TOKENS_DEFAULT", "2048"))
 LLM_MAX_TOKENS_ANSWER: int = 4096
 LLM_MAX_TOKENS_SUMMARY: int = 4096
 # Reasoning models (gemini-3-flash-preview) spend most of a small completion

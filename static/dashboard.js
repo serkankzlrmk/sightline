@@ -100,8 +100,11 @@ async function loadDashboard() {
     el('dash-reports', d.report_count != null ? d.report_count.toLocaleString() : '—');
     el('dash-chunks', d.chunk_count != null ? d.chunk_count.toLocaleString() : '—');
     el('cc-stat-chunks', d.chunk_count != null ? d.chunk_count.toLocaleString() : '24,955');
-    if (Array.isArray(mapCountries) && mapCountries.length > 0) {
-      el('cc-stat-countries', mapCountries.length.toString());
+    // mapCountries is an OBJECT keyed by country, not an array — the old
+    // Array.isArray check was always false and the stat never rendered.
+    const countryCount = Object.keys(mapCountries).length;
+    if (countryCount > 0) {
+      el('cc-stat-countries', countryCount.toLocaleString());
     }
   } catch { /* ignore */ }
 
