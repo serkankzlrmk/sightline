@@ -28,6 +28,66 @@ admin_bp = Blueprint("admin", __name__, url_prefix="/api/admin")
 
 
 # =============================================================================
+# MCP registry management (dynamic MCP — BYOK_ROADMAP_TR.md Faz 4)
+# =============================================================================
+
+
+@admin_bp.route("/mcp/status", methods=["GET"])
+@require_admin
+def admin_mcp_status():
+    """Configured MCP servers + loaded tools (observability for reloads)."""
+    import mcp_integration
+
+    servers = mcp_integration._configure_servers()
+    return jsonify(
+        {
+            "servers": sorted(servers.keys()),
+            "tool_count": len(mcp_integration.MCP_TOOLS),
+            "ready": mcp_integration._mcp_ready_event.is_set(),
+            "ready_at": mcp_integration.MCP_READY_AT,
+            "tools": [
+                {"name": t.name, "server": mcp_integration.MCP_TOOL_SERVERS.get(t.name, "mcp")}
+                for t in mcp_integration.MCP_TOOLS
+            ],
+        }
+    )
+
+
+@admin_bp.route("/mcp/reload", methods=["POST"])
+@require_admin
+def admin_mcp_reload():
+    """Reload MCP servers from the current configuration (env/MCP_SERVERS_JSON).
+
+    Query params:
+      wait=<seconds>  block up to N s for the reload to finish and return the
+                      agent tool-registry diff (default: return immediately).
+    """
+    import mcp_integration
+
+    started = mcp_integration.reload_mcp_tools()
+    _log_audit(current_uid(), "mcp_reload", "mcp_servers", {"started": started})
+    if not started:
+        return jsonify({"status": "reload_failed_to_start"}), 500
+
+    wait_s = request.args.get("wait", type=int)
+    if not wait_s or wait_s <= 0:
+        return jsonify({"status": "reload_started"}), 202
+
+    mcp_integration._mcp_ready_event.wait(timeout=min(wait_s, 120))
+    if not mcp_integration._mcp_ready_event.is_set():
+        return jsonify({"status": "reload_timeout", "hint": "poll /api/admin/mcp/status"}), 202
+
+    diff = {}
+    try:
+        from agent.relief_agent import resync_mcp_tools
+
+        diff = resync_mcp_tools()
+    except Exception as e:
+        logger.warning("MCP reload agent resync failed: %s", e)
+    return jsonify({"status": "reload_complete", "diff": diff})
+
+
+# =============================================================================
 # Admin routes
 # =============================================================================
 

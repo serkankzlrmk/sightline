@@ -379,6 +379,78 @@ def get_tools_for_mode(mode: str = "analyst", role: str = "free") -> list:
 
 
 # Background MCP tool loader — when MCP tools finish loading, add them to the agent
+# Tool-registry sync (dynamic MCP): bookkeeping of which tool names came from
+# MCP servers, so a reload that drops a server also drops its tools.
+_mcp_tool_names: set = set()
+_tools_sync_lock = __import__("threading").Lock()
+
+
+def resync_mcp_tools() -> dict:
+    """Re-sync the agent tool registry with the current MCP tool set.
+
+    Called after every MCP (re)load (startup thread + mcp_integration reload
+    hooks): adds tools that appeared and removes tools whose MCP server went
+    away (e.g. after an admin MCP reload). Idempotent, thread-safe, and
+    best-effort — never raises.
+
+    Returns {"added": n, "removed": m, "total_mcp": k}.
+    """
+    global model_with_tools
+    with _tools_sync_lock:
+        try:
+            current = list(mcp_integration.MCP_TOOLS)
+            server_map = getattr(mcp_integration, "MCP_TOOL_SERVERS", {})
+            current_names = {t.name for t in current}
+            added = removed = 0
+
+            # Drop stale MCP tools (server removed or failed to reload)
+            for name in sorted(_mcp_tool_names):
+                if name in current_names:
+                    continue
+                stale = tools_by_name.pop(name, None)
+                if stale is not None and stale in all_tools:
+                    all_tools.remove(stale)
+                TOOL_GROUP_MAP.pop(name, None)
+                TOOL_SERVER_MAP.pop(name, None)
+                _mcp_tool_names.discard(name)
+                removed += 1
+                logger.info("MCP tool removed (server gone): %s", name)
+
+            # Add newly loaded MCP tools
+            for t in current:
+                if t.name in tools_by_name:
+                    continue
+                tools_by_name[t.name] = t
+                TOOL_GROUP_MAP[t.name] = "MCP"
+                TOOL_SERVER_MAP[t.name] = server_map.get(t.name, "mcp")
+                all_tools.append(t)
+                _mcp_tool_names.add(t.name)
+                added += 1
+                logger.info("✓ MCP tool registered: %s (%s)", t.name, TOOL_SERVER_MAP[t.name])
+
+            # Rebind tools to the model only when the set actually changed.
+            # No explicit _model_lock here: _get_model() does its own locking
+            # and the single global assignment below is atomic enough; taking
+            # _model_lock around _get_model() would deadlock on first init.
+            if added or removed:
+                _m = _get_model()
+                if _m is not None:
+                    try:
+                        model_with_tools = _m.bind_tools(all_tools)
+                        logger.info(
+                            "✓ Model re-bound with MCP tools (%d total tools, +%d/-%d MCP)",
+                            len(all_tools),
+                            added,
+                            removed,
+                        )
+                    except Exception as e:
+                        logger.warning("Failed to rebind MCP tools: %s", e)
+            return {"added": added, "removed": removed, "total_mcp": len(_mcp_tool_names)}
+        except Exception as e:
+            logger.warning("MCP resync failed (non-fatal): %s", e)
+            return {"added": 0, "removed": 0, "total_mcp": len(_mcp_tool_names)}
+
+
 def _register_mcp_tools_when_ready():
     """Wait for the MCP background init, then register its tools exactly once.
 
@@ -387,46 +459,31 @@ def _register_mcp_tools_when_ready():
     not exist and the wait was silently skipped → MCP tools could be missing
     for the whole process lifetime if the first npx/uvx download was slow).
     """
-    import time as _t
+    try:
+        _mcp_event = getattr(mcp_integration, "_mcp_ready_event", None)
+        if _mcp_event is not None:
+            _mcp_event.wait(timeout=300)
 
-    _mcp_event = getattr(mcp_integration, "_mcp_ready_event", None)
-    if _mcp_event is not None:
-        _mcp_event.wait(timeout=300)
-    else:
-        # Fallback for an older mcp_integration module without the event.
-        for _ in range(3):
-            if mcp_integration.MCP_TOOLS:
-                break
-            _t.sleep(10)
-
-    if not mcp_integration.MCP_TOOLS:
-        logger.info("MCP tools not available — agent runs without MCP tools")
-        return
-
-    server_map = getattr(mcp_integration, "MCP_TOOL_SERVERS", {})
-    new_count = 0
-    for t in mcp_integration.MCP_TOOLS:
-        if t.name not in tools_by_name:
-            tools_by_name[t.name] = t
-            TOOL_GROUP_MAP[t.name] = "MCP"
-            TOOL_SERVER_MAP[t.name] = server_map.get(t.name, "mcp")
-            all_tools.append(t)
-            new_count += 1
-            logger.info("✓ MCP tool registered: %s (%s)", t.name, TOOL_SERVER_MAP[t.name])
-    if new_count > 0:
-        # Rebind tools to model (thread-safe via _LazyModel)
-        try:
-            global model_with_tools
-            with _model_lock:
-                model_with_tools = _get_model().bind_tools(all_tools) if _get_model() else None
-            logger.info("✓ Model re-bound with MCP tools (%d total tools)", len(all_tools))
-        except Exception as e:
-            logger.warning("Failed to rebind MCP tools: %s", e)
+        if not mcp_integration.MCP_TOOLS:
+            logger.info("MCP tools not available — agent runs without MCP tools")
+            return
+        resync_mcp_tools()
+    finally:
+        # Settled signal: tests wait on this so a monkeypatched MCP_TOOLS is
+        # never raced by this startup thread.
+        mcp_startup_register_done.set()
 
 
 import threading as _threading2
 
+mcp_startup_register_done = _threading2.Event()
+
 _threading2.Thread(target=_register_mcp_tools_when_ready, daemon=True).start()
+
+# Dynamic MCP (Faz 4): every later reload re-syncs the tool registry through
+# this hook — new servers' tools appear, removed servers' tools disappear,
+# no process restart needed (see mcp_integration.reload_mcp_tools).
+mcp_integration.register_reload_hook(resync_mcp_tools)
 
 # ============================================================================
 # SYSTEM PROMPT

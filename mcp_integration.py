@@ -42,6 +42,29 @@ MCP_READY_AT: float | None = None
 _mcp_initialized = False
 _mcp_lock = threading.Lock()
 
+# Hooks fired after every MCP (re)load completes — the agent registers one to
+# re-sync its tool registry (dynamic MCP: servers come and go without a process
+# restart; see reload_mcp_tools / docs/BYOK_ROADMAP_TR.md Faz 4).
+_RELOAD_HOOKS: list = []
+
+
+def register_reload_hook(fn) -> None:
+    """Register a no-arg callable invoked after each MCP (re)load completes.
+
+    Hook failures are logged and swallowed — registration is best-effort.
+    """
+    if callable(fn) and fn not in _RELOAD_HOOKS:
+        _RELOAD_HOOKS.append(fn)
+
+
+def _fire_reload_hooks() -> None:
+    for fn in list(_RELOAD_HOOKS):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 — one broken hook must not break others
+            logger.warning("MCP reload hook %r failed: %s", getattr(fn, "__name__", fn), e)
+
+
 # Brave Search daily rate limiting (protect the $5/month free credit)
 _BRAVE_DAILY_LIMIT = int(os.getenv("BRAVE_DAILY_LIMIT", "30"))  # max 30 Brave calls/day
 _brave_call_count = {"date": "", "count": 0}
@@ -64,6 +87,54 @@ def _check_brave_rate_limit() -> tuple:
 
 # MCP server configurations — populated from config/env at init time
 _MCP_SERVERS = {}
+
+
+def _load_custom_servers() -> dict:
+    """Custom MCP servers from MCP_SERVERS_JSON (inline JSON or a file path).
+
+    Adding a server becomes a configuration change instead of a code change:
+    {"myserver": {"command": "npx", "args": ["-y", "my-mcp"],
+                  "env": {"MY_KEY": "..."}, "transport": "stdio"}}
+
+    Invalid entries are skipped with a warning — one bad server never
+    blocks the rest.
+    """
+    import json
+    import os
+
+    raw = os.getenv("MCP_SERVERS_JSON", "").strip()
+    if not raw:
+        return {}
+    if os.path.isfile(raw):
+        try:
+            with open(raw, encoding="utf-8") as fh:
+                raw = fh.read()
+        except OSError as e:
+            logger.warning("MCP: MCP_SERVERS_JSON file unreadable: %s", e)
+            return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        logger.warning("MCP: MCP_SERVERS_JSON is not valid JSON (%s) — ignoring", e)
+        return {}
+    if not isinstance(data, dict):
+        logger.warning("MCP: MCP_SERVERS_JSON must be an object of servers — ignoring")
+        return {}
+
+    servers = {}
+    for key, conf in data.items():
+        if not isinstance(conf, dict) or not str(conf.get("command") or "").strip():
+            logger.warning("MCP: custom server '%s' invalid (needs 'command') — skipping", key)
+            continue
+        servers[str(key)] = {
+            "command": str(conf["command"]),
+            "args": [str(a) for a in conf.get("args", []) or []],
+            "env": {str(k): str(v) for k, v in (conf.get("env") or {}).items()},
+            "transport": str(conf.get("transport", "stdio")),
+        }
+    if servers:
+        logger.info("MCP: %d custom server(s) from MCP_SERVERS_JSON: %s", len(servers), list(servers))
+    return servers
 
 
 def _configure_servers():
@@ -140,6 +211,11 @@ def _configure_servers():
         logger.info("MCP: Tavily enabled (API key present)")
     elif tavily_enabled and not tavily_key:
         logger.warning("MCP: Tavily enabled but TAVILY_API_KEY not set — skipping")
+
+    # Custom servers from MCP_SERVERS_JSON (dynamic registry — Faz 4).
+    # Custom entries override built-ins on key clashes.
+    for key, conf in _load_custom_servers().items():
+        servers[key] = conf
 
     return servers
 
@@ -232,11 +308,12 @@ def _wrap_mcp_tool_sync(mcp_tool):
     return sync_wrapper
 
 
-def init_mcp_tools() -> bool:
+def init_mcp_tools(force: bool = False) -> bool:
     """Initialize MCP server connections and load tools.
 
-    Called at startup (from relief_agent.py or server.py). Returns True if any
-    MCP tools were loaded. Safe to call multiple times — only initializes once.
+    Called at startup (from relief_agent.py or server.py). Returns True if
+    any MCP tools were loaded. Safe to call multiple times — only initializes
+    once unless ``force=True`` (used by reload_mcp_tools).
 
     The actual MCP server connection happens in a background thread to avoid
     blocking the agent startup (MCP subprocess startup can take 30-60s on
@@ -245,7 +322,7 @@ def init_mcp_tools() -> bool:
     global _mcp_initialized, MCP_TOOLS
 
     with _mcp_lock:
-        if _mcp_initialized:
+        if _mcp_initialized and not force:
             return len(MCP_TOOLS) > 0
         _mcp_initialized = True  # mark as initialized immediately to prevent re-entry
 
@@ -255,9 +332,12 @@ def init_mcp_tools() -> bool:
         try:
             logger.info("MCP: Background init starting — loading MCP tools...")
             mcp_tools_raw = asyncio.run(_load_mcp_tools_async_impl())
-            if mcp_tools_raw:
-                MCP_TOOLS = [_wrap_mcp_tool_sync(t) for t in mcp_tools_raw]
-                MCP_TOOL_SERVERS = {t.name: _RAW_TOOL_SERVERS.get(t.name, "mcp") for t in MCP_TOOLS}
+            # Always assign (even when empty) so a reload that yields no
+            # tools cleanly REPLACES the old set — the agent resync hook
+            # then removes the stale tools instead of keeping them.
+            MCP_TOOLS = [_wrap_mcp_tool_sync(t) for t in mcp_tools_raw]
+            MCP_TOOL_SERVERS = {t.name: _RAW_TOOL_SERVERS.get(t.name, "mcp") for t in MCP_TOOLS}
+            if MCP_TOOLS:
                 logger.info("MCP: %d tools loaded and ready (background init complete)", len(MCP_TOOLS))
             else:
                 logger.info("MCP: No tools loaded (servers may not be installed)")
@@ -271,6 +351,7 @@ def init_mcp_tools() -> bool:
             # otherwise the registration thread would block for 5 minutes.
             MCP_READY_AT = time.time()
             _mcp_ready_event.set()
+            _fire_reload_hooks()
 
     t = threading.Thread(target=_bg_init, daemon=True)
     t.start()
@@ -279,6 +360,27 @@ def init_mcp_tools() -> bool:
     # Return False — tools not ready yet, but will be added when ready
     # The agent will work without MCP tools until they're loaded
     return False
+
+
+def reload_mcp_tools() -> bool:
+    """Reload MCP tools from the current configuration (admin-triggered).
+
+    Re-runs the startup background loader with the registry re-read from the
+    environment (MCP_SERVERS_JSON + built-in env toggles). MCP_TOOLS and
+    MCP_TOOL_SERVERS are atomically replaced when the new set is ready, then
+    every registered reload hook fires (the agent re-syncs its tool registry,
+    adding new tools and dropping tools from removed servers). In-flight tool
+    calls are unaffected — each call uses its own subprocess handle.
+
+    Returns True when a reload was started.
+    """
+    global _mcp_initialized
+    with _mcp_lock:
+        _mcp_initialized = False
+        _RAW_TOOL_SERVERS.clear()
+        _mcp_ready_event.clear()
+    init_mcp_tools(force=True)
+    return True
 
 
 async def _load_mcp_tools_async_impl() -> list:
