@@ -41,7 +41,6 @@ from blueprints.helpers import (
     _db_rename_chat,
     _ensure_active_chat,
     _generate_chat_title,
-    _get_agent,
     _load_langchain_messages,
     _log_event,
     _new_chat_id,
@@ -59,7 +58,6 @@ from config import (
     GUEST_MAX_TOOL_CALLS,
     GUEST_MODEL,
     LLM_PROVIDER,
-    OLLAMA_MODEL,
     model_available_for_provider,
 )
 from observability import (
@@ -77,7 +75,19 @@ agent_bp = Blueprint("agent", __name__, url_prefix="/api/agent")
 
 # Bounded concurrent chat streams: each SSE holds a gunicorn thread for the whole
 # answer, so saturation must be rejected with 503 instead of piling up threads.
+# NOTE: keep CHAT_MAX_CONCURRENT <= gunicorn gthread `threads` (deploy/gunicorn.conf.py)
+# — slots beyond the thread pool queue invisibly and this guard never fires.
 _chat_sem = threading.BoundedSemaphore(max(1, int(CHAT_MAX_CONCURRENT)))
+
+# Semaphore-slot bookkeeping by TURN TOKEN (not uid — same-uid turns may
+# overlap after a stuck reset). The stuck-reset path releases leaked slots:
+# BoundedSemaphore has no timeout, so a turn whose generate() finally never
+# runs (client disconnect mid-stream) would otherwise permanently leak a slot.
+_chat_sem_holders: dict = {}  # turn_token -> uid
+# uid -> last epoch the turn yielded output (heartbeat). A turn that is still
+# streaming is never considered stuck — only a turn SILENT beyond the busy
+# timeout is treated as abandoned and its state recovered.
+_user_agent_last_yield: dict = {}
 
 
 def _content_to_text(content) -> str:
@@ -399,17 +409,9 @@ def api_agent_chat():
     guest_meta = None
     if not uid:
         guest_id, guest_is_new = guest_preview.get_guest_id()
-        guest_meta = guest_preview.consume(guest_id)
-        if not guest_meta.get("allowed"):
-            resp = jsonify(
-                {
-                    "error": "Guest preview limit reached. Sign in to continue.",
-                    "code": "ERR-guest-limit",
-                    "login_required": True,
-                    "guest": guest_meta,
-                }
-            )
-            return guest_preview.set_guest_cookie(resp, guest_id), 401
+        # Quota is consumed AFTER the preflight passes (see the busy-lock
+        # section) — burning it on 503/429 paths handed the visitor nothing.
+        # Only the ID is established here.
         uid = f"guest-{guest_id[:12]}"
         role = "guest"
 
@@ -487,28 +489,49 @@ def api_agent_chat():
 
     # ── Global stream concurrency guard ──────────────────────────────────
     # Reject instead of stacking long-lived SSE requests beyond capacity.
+    turn_token = uuid.uuid4().hex  # semaphore-slot identity for THIS turn
     if not _chat_sem.acquire(timeout=5):
-        return jsonify(
+        resp = jsonify(
             {
                 "error": "The assistant is at capacity right now. Please retry shortly.",
                 "retry_after": 10,
                 "code": "ERR-capacity",
             }
-        ), 503
-    # ── Busy flag + rate limit (atomic) ───────────────────────────────────
-    # Rate limit check + busy flag check must be atomic to prevent TOCTOU races
-    # where two concurrent requests for the same user both pass the checks.
+        )
+        if is_guest and guest_id:
+            resp = guest_preview.set_guest_cookie(resp, guest_id)
+        return resp, 503
     with _user_agent_busy_lock:
-        # Auto-unlock if stuck (client disconnected, finally didn't run)
+        _chat_sem_holders[turn_token] = uid
+        # Auto-unlock if the turn went silent beyond the deadline (client
+        # disconnected without running generate()'s finally). Recover BOTH the
+        # busy flag AND its semaphore slot — an unrecovered slot is a leak
+        # that would eventually drain all capacity.
         if _user_agent_busy.get(uid, False):
-            if (_time.time() - _user_agent_busy_since.get(uid, 0)) > _AGENT_BUSY_TIMEOUT:
-                logger.warning("Agent busy flag stuck for uid=%s >%ds, auto-resetting", uid, _AGENT_BUSY_TIMEOUT)
+            last_output = _user_agent_last_yield.get(uid, _user_agent_busy_since.get(uid, 0))
+            idle = _time.time() - last_output
+            if idle > _AGENT_BUSY_TIMEOUT:
+                logger.warning("Agent busy flag stuck for uid=%s (silent %ds), auto-resetting", uid, int(idle))
                 _user_agent_busy[uid] = False
+                leaked = [t for t, u in _chat_sem_holders.items() if u == uid]
+                for tok in leaked:
+                    del _chat_sem_holders[tok]
+                for _ in leaked:
+                    try:
+                        _chat_sem.release()
+                    except ValueError:  # would exceed initial value — impossible by design
+                        pass
+                if leaked:
+                    logger.warning("Recovered %d leaked chat-semaphore slot(s) for uid=%s", len(leaked), uid)
 
         if _user_agent_busy.get(uid, False):
             _log_event(uid, "rate_limit_hit", {"reason": "agent_busy"})
+            _chat_sem_holders.pop(turn_token, None)
             _chat_sem.release()
-            return jsonify({"error": "Agent is busy processing your previous message, please wait"}), 429
+            resp = jsonify({"error": "Agent is busy processing your previous message, please wait"})
+            if is_guest and guest_id:
+                resp = guest_preview.set_guest_cookie(resp, guest_id)
+            return resp, 429
 
         # Atomic rate-limit check + increment in a single DB transaction.
         # BYOK users skip the daily quota — the model cost is theirs; the
@@ -517,6 +540,7 @@ def api_agent_chat():
             rate = _check_and_increment_rate_limit(uid, role)
             if not rate["allowed"]:
                 _log_event(uid, "rate_limit_hit", {"reason": "daily_limit", "limit": rate["limit"]})
+                _chat_sem_holders.pop(turn_token, None)
                 _chat_sem.release()
                 return jsonify(
                     {
@@ -529,6 +553,23 @@ def api_agent_chat():
         # Mark busy NOW (under the lock) so a concurrent request sees it
         _user_agent_busy[uid] = True
         _user_agent_busy_since[uid] = _time.time()
+        # Guest quota is consumed only AFTER the preflight passed — burning it
+        # on 503/429 paths (capacity, busy) handed the visitor nothing.
+        if is_guest:
+            guest_meta = guest_preview.consume(guest_id)
+            if not guest_meta.get("allowed"):
+                _chat_sem_holders.pop(turn_token, None)
+                _chat_sem.release()
+                resp = jsonify(
+                    {
+                        "error": "Guest preview limit reached. Sign in to continue.",
+                        "code": "ERR-guest-limit",
+                        "login_required": True,
+                        "guest": guest_meta,
+                    }
+                )
+                resp = guest_preview.set_guest_cookie(resp, guest_id)
+                return resp, 401
 
     # ── Post-busy setup (wrapped in try/finally — clears busy on failure) ──
     chat_id = None
@@ -548,9 +589,13 @@ def api_agent_chat():
         # If setup fails before generate() starts, free the busy flag
         with _user_agent_busy_lock:
             _user_agent_busy[uid] = False
+            _chat_sem_holders.pop(turn_token, None)
         _chat_sem.release()
         logger.exception("Agent chat pre-stream setup failed for uid=%s", uid)
-        return jsonify({"error": "Failed to start chat session"}), 500
+        resp = jsonify({"error": "Failed to start chat session"})
+        if is_guest and guest_id:
+            resp = guest_preview.set_guest_cookie(resp, guest_id)
+        return resp, 500
 
     def generate():
         # busy flag was already set under _user_agent_busy_lock before this generator starts
@@ -567,6 +612,9 @@ def api_agent_chat():
         turn_error = ""
         last_finish_reason = ""
         last_out_tokens = 0
+        # Bound in the finally block even if the turn fails before the model
+        # selection fallback runs below.
+        selected_model_name = model_config["model"]
         try:
             # Save user message to DB and load full history
             _db_add_message(chat_id, "user", user_message)
@@ -585,7 +633,6 @@ def api_agent_chat():
             # Use selected model or default agent. The server-side provider
             # check only applies to the server key; BYOK availability was
             # validated during model selection above.
-            selected_model_name = model_config["model"]
             if credential is None and not model_available_for_provider(selected_model_name, LLM_PROVIDER):
                 logger.warning(
                     "Model %s is not available on provider %s; falling back to flash",
@@ -593,31 +640,29 @@ def api_agent_chat():
                     LLM_PROVIDER,
                 )
                 selected_model_name = CHAT_MODELS["flash"]["model"]
-            if selected_model_name != OLLAMA_MODEL or credential is not None:
-                logger.debug("agent path: per-request model=%s", selected_model_name)
-                # Build a per-request agent with the selected model (single factory)
-                from agent.model import build_chat_model
-                from agent.relief_agent import build_agent
+            # Always build the per-request agent: it honors agent_mode,
+            # sequential reasoning, vision, attachments and memory context.
+            # (The old singleton-agent branch only matched OLLAMA_MODEL, which
+            # matches no catalog id, and silently dropped those options.)
+            from agent.model import build_chat_model
+            from agent.relief_agent import build_agent
 
-                temp_llm = build_chat_model(
-                    selected_model_name,
-                    max_tokens=GUEST_MAX_TOKENS if is_guest else None,
-                    credential=credential,
-                )
-                agent = build_agent(
-                    temp_llm,
-                    mode=agent_mode,
-                    role=role,
-                    use_sequential=use_sequential,
-                    vision=model_config.get("vision", False),
-                    attachment=attachment,
-                    memory_context=memory_context,
-                    guest=is_guest,
-                    max_tool_calls=GUEST_MAX_TOOL_CALLS if is_guest else None,
-                )
-            else:
-                logger.debug("agent path: singleton model=%s", selected_model_name)
-                agent = _get_agent()
+            temp_llm = build_chat_model(
+                selected_model_name,
+                max_tokens=GUEST_MAX_TOKENS if is_guest else None,
+                credential=credential,
+            )
+            agent = build_agent(
+                temp_llm,
+                mode=agent_mode,
+                role=role,
+                use_sequential=use_sequential,
+                vision=model_config.get("vision", False),
+                attachment=attachment,
+                memory_context=memory_context,
+                guest=is_guest,
+                max_tool_calls=GUEST_MAX_TOOL_CALLS if is_guest else None,
+            )
             full_response = ""
             tools_used = []  # [{tool, output, status, summary, duration_ms, result_chars}]
             usage_in = 0
@@ -642,6 +687,9 @@ def api_agent_chat():
                 config=stream_config,
                 stream_mode="messages",
             ):
+                # Heartbeat: a turn that is still producing output is never
+                # "stuck" — the busy auto-reset only fires after silence.
+                _user_agent_last_yield[uid] = _time.time()
                 node = metadata.get("langgraph_node", "")
 
                 if node == "llm_call":
@@ -737,7 +785,9 @@ def api_agent_chat():
                 prev_node = node
 
             latency_ms = int((_time.time() - turn_start) * 1000)
-            model_id = model_config.get("model", selected_model_name)
+            # Cost/telemetry use the model that ACTUALLY served the turn
+            # (after the server-key fallback above), so the two stores agree.
+            model_id = selected_model_name
             cost = compute_cost(usage_in, usage_out, model_id, LLM_PROVIDER)
             # Group summary: which data sources the agent touched this turn
             sources = {}
@@ -765,6 +815,9 @@ def api_agent_chat():
                 "latency_ms": latency_ms,
                 "total_ms": int((_time.time() - turn_wall_start) * 1000),
                 "model": model_config.get("name", model_key),
+                # The id that ACTUALLY served the turn (may differ from the
+                # requested entry after the server-key provider fallback).
+                "effective_model": selected_model_name,
                 "credential": credential.label if credential is not None else "server",
             }
 
@@ -811,6 +864,20 @@ def api_agent_chat():
                     )
             else:
                 turn_status = "empty"
+                # Zero tokens streamed: tell the client instead of a silent
+                # blank answer, so the UI can prompt a retry.
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {
+                            "type": "error",
+                            "text": "The model returned no content — please try again.",
+                            "code": "ERR-empty",
+                            "request_id": request_id,
+                        }
+                    )
+                    + "\n\n"
+                )
 
             signals = answer_signals(full_response)
             total_ms = int((_time.time() - turn_wall_start) * 1000)

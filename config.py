@@ -95,7 +95,23 @@ OBS_RETENTION_DAYS: int = int(os.getenv("OBS_RETENTION_DAYS", "90"))
 ERRORS_DB_PATH = Path(os.getenv("ERRORS_DB_PATH", "").strip() or str(CHATS_DB_PATH.parent / "errors.db"))
 ERRORS_ENABLED: bool = os.getenv("ERRORS_ENABLED", "true").lower() == "true"
 ERRORS_RETENTION_DAYS: int = int(os.getenv("ERRORS_RETENTION_DAYS", "90"))
-ERRORS_SALT: str = os.getenv("ERRORS_SALT", "sightline-local-salt")
+# Error-log uid pseudonymization salt. The public default is dev-only; in
+# production without an explicit ERRORS_SALT we derive from SECRET_KEY (unique
+# per deployment, not in the repo) instead of hashing with a public constant.
+_ERRORS_SALT_ENV: str = os.getenv("ERRORS_SALT", "")
+if _ERRORS_SALT_ENV:
+    ERRORS_SALT: str = _ERRORS_SALT_ENV
+elif os.getenv("SERVER_DEBUG", "").lower() == "true":
+    ERRORS_SALT: str = "sightline-local-salt"
+else:
+    import hashlib as _hashlib
+    import logging as _logging
+
+    ERRORS_SALT: str = _hashlib.sha256(f"errors-salt:{os.getenv('SECRET_KEY', '')}".encode()).hexdigest()
+    _logging.getLogger(__name__).warning(
+        "ERRORS_SALT not set — derived from SECRET_KEY (uid hashes in error logs "
+        "changed vs. the public default). Set ERRORS_SALT explicitly for stable attribution."
+    )
 RELEASE_SHA: str = os.getenv("RELEASE_SHA", "dev")
 
 # Max concurrent agent chat streams (thread pool is 4; leave headroom for other APIs)
