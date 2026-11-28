@@ -104,7 +104,13 @@ def _key_file_path() -> str:
 
 
 def _load_master_key() -> bytes:
-    """32-byte AES key: CREDENTIAL_MASTER_KEY env, else a generated key file."""
+    """32-byte AES key: CREDENTIAL_MASTER_KEY env, else a generated key file.
+
+    The file is only ever CREATED when it does not exist. An unreadable or
+    corrupt key file must NEVER be regenerated in place — that would silently
+    destroy the decryptability of every stored user key; we raise instead and
+    BYOK degrades to the server key until an operator intervenes.
+    """
     global _master_key_cache
     if _master_key_cache is not None:
         return _master_key_cache
@@ -123,10 +129,13 @@ def _load_master_key() -> bytes:
                 _master_key_cache = fh.read()
                 if len(_master_key_cache) >= 32:
                     return _master_key_cache[:32]
+            raise RuntimeError(
+                f"Credential master key file is corrupt (<32 bytes): {path} — "
+                "stored user keys cannot be decrypted safely. Restore the file "
+                "from backup or delete it knowingly (users must re-enter keys)."
+            )
         except FileNotFoundError:
             pass
-        except OSError as exc:
-            logger.warning("credential master key file unreadable (%s); regenerating", exc)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         _master_key_cache = secrets.token_bytes(32)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

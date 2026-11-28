@@ -106,8 +106,18 @@ def _small_llm(max_tokens: int = 600, credential=None):
 
     ``credential`` (BYOK) routes these cheap calls through the user's own key
     when their provider can serve the small model; None uses the server key.
+    The cache is keyed per CREDENTIAL IDENTITY — BYOK labels like
+    "byok:openrouter" are identical across users, so keying on the label alone
+    would silently reuse the first user's key for everyone on that provider.
     """
-    cache_key = (max_tokens, credential.label if credential is not None else "server")
+
+    def _cred_key(cred) -> str:
+        if cred is None:
+            return "server"
+        # Stable per-process identity of the actual key material.
+        return f"byok:{cred.provider}:{hash(cred.api_key)}"
+
+    cache_key = (max_tokens, _cred_key(credential))
     if cache_key in _small_llm_cache:
         return _small_llm_cache[cache_key]
     with _small_llm_lock:

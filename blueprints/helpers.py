@@ -20,6 +20,7 @@ import time
 import uuid
 
 from config import (
+    ADMIN_MESSAGE_LIMIT,
     CHATS_DB_PATH,
     DAILY_MESSAGE_LIMIT,
     DB_PATH,
@@ -249,7 +250,7 @@ def check_rate_limit(uid: str, role: str = "free") -> dict:
     finally:
         conn.close()
     if role == "admin":
-        limit = 999
+        limit = ADMIN_MESSAGE_LIMIT  # effectively unlimited, env-overridable
     elif role == "premium":
         limit = PREMIUM_MESSAGE_LIMIT
     else:
@@ -267,7 +268,7 @@ def check_and_increment_rate_limit(uid: str, role: str = "free") -> dict:
 
     today = date.today().isoformat()
     if role == "admin":
-        limit = 999
+        limit = ADMIN_MESSAGE_LIMIT  # effectively unlimited, env-overridable
     elif role == "premium":
         limit = PREMIUM_MESSAGE_LIMIT
     else:
@@ -807,22 +808,35 @@ def run_job(job_id: str, cmd: list, base_dir: str = None):
             _jobs[job_id]["proc"] = proc
 
         deadline = time.time() + SITREP_JOB_TIMEOUT
+        # Deadline-aware read loop: select() wakes on output OR every <=5s so
+        # a silent-but-stalled subprocess (open pipe, no bytes) still hits the
+        # deadline — a blocking readline() would hang the job thread forever.
+        import select as _select
+
         while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                q.put(f"[SERVER TIMEOUT] SITREP job exceeded {SITREP_JOB_TIMEOUT}s, terminating.")
+                logger.warning("SITREP job %s exceeded %ds timeout, terminating", job_id, SITREP_JOB_TIMEOUT)
+                try:
+                    proc.terminate()
+                    time.sleep(5)
+                    if proc.poll() is None:
+                        proc.kill()
+                except Exception:
+                    pass
+                break
+            ready, _r, _w = _select.select([proc.stdout], [], [], min(remaining, 5.0))
+            if not ready:
+                # No output in the window; process still running — keep waiting
+                # until the deadline above fires.
+                continue
             raw_line = proc.stdout.readline()
             if not raw_line:
                 if proc.poll() is not None:
                     break
-                if time.time() > deadline:
-                    q.put(f"[SERVER TIMEOUT] SITREP job exceeded {SITREP_JOB_TIMEOUT}s, terminating.")
-                    logger.warning("SITREP job %s exceeded %ds timeout, terminating", job_id, SITREP_JOB_TIMEOUT)
-                    try:
-                        proc.terminate()
-                        time.sleep(5)
-                        if proc.poll() is None:
-                            proc.kill()
-                    except Exception:
-                        pass
-                    break
+                # EOF while the process is still alive: brief backoff, the
+                # deadline check above still bounds the wait.
                 time.sleep(0.1)
                 continue
             line = strip_ansi(raw_line.rstrip())

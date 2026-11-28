@@ -346,11 +346,38 @@ for _grp, _lbl in zip(_tool_groups, _tool_labels, strict=False):
         _nm = getattr(_t, "name", "") or ""
         if _nm:
             TOOL_GROUP_MAP[_nm] = _gname
-try:
-    model_with_tools = model.bind_tools(all_tools)
-    logger.info(f"✓ Model tools bound successfully ({len(all_tools)} tools: {' + '.join(_tool_labels)})")
-except Exception as e:
-    logger.critical(f"Failed to bind tools to model: {e}")
+
+
+class _LazyBoundModel:
+    """Binds tools on first use instead of at import time.
+
+    The import-time bind forced the _LazyModel chain to run blocking
+    connectivity checks (3 retries, 10s timeout each) during every gunicorn
+    worker boot — a slow or down provider stalled imports for ~36s and could
+    trip the deploy health check. Binding is now deferred to the first
+    llm_call, and MCP resyncs rebind via .rebind().
+    """
+
+    def __init__(self):
+        self._bound = None
+
+    def rebind(self):
+        """Bind (or re-bind after a tool-set change) against the live model."""
+        _m = _get_model()
+        if _m is None:
+            return None
+        self._bound = _m.bind_tools(all_tools)
+        return self._bound
+
+    def invoke(self, messages):
+        if self._bound is None:
+            if self.rebind() is None:
+                raise RuntimeError("Model not initialized — LLM unavailable")
+        return self._bound.invoke(messages)
+
+
+model_with_tools = _LazyBoundModel()
+logger.info("Model tool binding deferred to first use (lazy)")
 
 
 def get_tools_for_mode(mode: str = "analyst", role: str = "free") -> list:
@@ -358,7 +385,9 @@ def get_tools_for_mode(mode: str = "analyst", role: str = "free") -> list:
 
     Modes:
     - analyst: All humanitarian data tools (default)
-    - me_reviewer: All humanitarian data tools (read-only)
+    - me_reviewer: the same tool set — the read-only discipline is enforced by
+      the me_reviewer system prompt, not by tool removal (mode is prompt-level
+      only; write tools remain available to the model).
 
     Roles:
     - free: Excludes SQL tool.
@@ -393,7 +422,6 @@ def resync_mcp_tools() -> dict:
     away (e.g. after an admin MCP reload). Idempotent, thread-safe, and
     best-effort — never raises.
 
-    Returns {"added": n, "removed": m, "total_mcp": k}.
     """
     global model_with_tools
     with _tools_sync_lock:
@@ -429,22 +457,19 @@ def resync_mcp_tools() -> dict:
                 logger.info("✓ MCP tool registered: %s (%s)", t.name, TOOL_SERVER_MAP[t.name])
 
             # Rebind tools to the model only when the set actually changed.
-            # No explicit _model_lock here: _get_model() does its own locking
-            # and the single global assignment below is atomic enough; taking
-            # _model_lock around _get_model() would deadlock on first init.
+            # model_with_tools is a _LazyBoundModel — rebind mutates the holder
+            # so the next invoke uses the fresh tool set.
             if added or removed:
-                _m = _get_model()
-                if _m is not None:
-                    try:
-                        model_with_tools = _m.bind_tools(all_tools)
+                try:
+                    if model_with_tools.rebind() is not None:
                         logger.info(
                             "✓ Model re-bound with MCP tools (%d total tools, +%d/-%d MCP)",
                             len(all_tools),
                             added,
                             removed,
                         )
-                    except Exception as e:
-                        logger.warning("Failed to rebind MCP tools: %s", e)
+                except Exception as e:
+                    logger.warning("Failed to rebind MCP tools: %s", e)
             return {"added": added, "removed": removed, "total_mcp": len(_mcp_tool_names)}
         except Exception as e:
             logger.warning("MCP resync failed (non-fatal): %s", e)
@@ -993,11 +1018,10 @@ When Brave Search tools are available, use them for **broader web research** bey
 
 When answering questions using data from reports, knowledge base, or news sources, you MUST:
 
-1. **Embed clickable markdown links directly inline** in the body text right after the claim, using the report title as the link text.
-2. **Do NOT use numbered citations** like [1], [2], [3]. Instead, embed the source link directly where the claim is made.
-3. **End EVERY analytical response** with a **Sources:** section listing all sources used.
-4. **Each source MUST be a clickable markdown link** using the `url` field returned by your tools.
-5. **Every factual claim must have at least one inline source link.**
+1. **Embed clickable markdown links directly inline** in the body text right after the claim, using the numbered link format `[[1]](url)` — the number is a short label, the link is clickable.
+2. **Every factual claim must have at least one inline source link.** Bare bracket references without a URL (like `[1]`) are not citations.
+3. **Each source MUST be a clickable markdown link** using the `url` field returned by your tools.
+4. **Do NOT add a separate Sources section at the end.** All source links are already embedded inline as clickable numbered references.
 
 ### CITATION FORMAT EXAMPLE:
 

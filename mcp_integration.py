@@ -259,29 +259,6 @@ def _configure_servers():
     return servers
 
 
-def _load_mcp_tools_async() -> list:
-    """Async: connect to MCP servers and load tools. Returns list of LangChain BaseTool."""
-    from langchain_mcp_adapters.client import MultiServerMCPClient
-
-    servers = _configure_servers()
-    if not servers:
-        logger.info("MCP: No servers configured. Skipping MCP integration.")
-        return []
-
-    logger.info("MCP: Connecting to %d server(s): %s", len(servers), list(servers.keys()))
-
-    client = MultiServerMCPClient(servers)
-
-    # get_tools() is async — we're inside an async function
-    tools = asyncio.get_event_loop().run_until_complete(client.get_tools())
-
-    logger.info("MCP: Loaded %d tools from MCP servers", len(tools))
-    for t in tools:
-        logger.info("MCP:   - %s: %s", t.name, t.description[:80] if t.description else "")
-
-    return tools
-
-
 def _wrap_mcp_tool_sync(mcp_tool):
     """Wrap an async MCP LangChain BaseTool in a sync @tool function.
 

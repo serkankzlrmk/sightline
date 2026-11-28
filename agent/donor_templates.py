@@ -119,7 +119,7 @@ Follow USAID/BHA format strictly:
             {"key": "background", "label": "Context Overview", "max_words": 1000},
             {"key": "needs_assessment", "label": "Needs & Prioritization", "max_words": 1500},
             {"key": "toc", "label": "Project Logic", "max_words": None},
-            {"key": "logframe", "label": " Logical Framework", "max_words": None},
+            {"key": "logframe", "label": "Logical Framework", "max_words": None},
             {"key": "methodology", "label": "Implementation Approach", "max_words": 2000},
             {"key": "budget", "label": "Budget Summary", "max_words": None},
             {"key": "mne_framework", "label": "Monitoring Plan", "max_words": 1000},

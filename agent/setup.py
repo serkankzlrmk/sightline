@@ -13,7 +13,7 @@ for _p in (_AGENT_DIR, _ROOT_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from model import check_model_available, check_ollama_connectivity
+from model import check_llm_connectivity, check_model_available
 
 from config import config
 
@@ -71,14 +71,14 @@ def verify_directories():
     return True
 
 
-def verify_ollama():
-    """Verify Ollama is running and model is available."""
-    if not check_ollama_connectivity():
-        logger.error("✗ Ollama is not running")
-        logger.info("Start Ollama with: ollama serve")
+def verify_llm():
+    """Verify the configured LLM provider is reachable and the model is available."""
+    if not check_llm_connectivity():
+        logger.error("✗ LLM provider (%s) is not reachable", config.LLM_PROVIDER)
+        logger.info("Check LLM_PROVIDER / API keys in your .env")
         return False
 
-    logger.info("✓ Ollama is running")
+    logger.info("✓ LLM provider (%s) is reachable", config.LLM_PROVIDER)
 
     if not check_model_available(config.OLLAMA_MODEL):
         logger.warning(f"✗ Model {config.OLLAMA_MODEL} is not available")
@@ -98,7 +98,7 @@ def run_setup():
     checks = [
         ("Dependencies", verify_dependencies),
         ("Directories", verify_directories),
-        ("Ollama", verify_ollama),
+        ("LLM provider", verify_llm),
     ]
 
     results = {}

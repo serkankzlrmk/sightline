@@ -177,7 +177,7 @@ def check_llm_connectivity(max_retries: int = 3, retry_delay: int = 2) -> bool:
         return False
     else:
         # Ollama: check /api/tags endpoint
-        base_url = config.OLLAMA_BASE_URL.rstrip("/v1")
+        base_url = config.OLLAMA_BASE_URL.removesuffix("/v1")
         health_url = f"{base_url}/api/tags"
 
         for attempt in range(max_retries):
@@ -217,7 +217,7 @@ def check_model_available(model_name: str) -> bool:
         return True
 
     # Ollama: check local model list
-    base_url = config.OLLAMA_BASE_URL.rstrip("/v1")
+    base_url = config.OLLAMA_BASE_URL.removesuffix("/v1")
     tags_url = f"{base_url}/api/tags"
 
     try:
