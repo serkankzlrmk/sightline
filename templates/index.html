@@ -609,6 +609,7 @@
         <button class="btn btn-xs admin-subtab" data-admin-tab="analytics">Analytics</button>
         <button class="btn btn-xs admin-subtab" data-admin-tab="obs">Observability</button>
         <button class="btn btn-xs admin-subtab" data-admin-tab="errors">Errors</button>
+        <button class="btn btn-xs admin-subtab" data-admin-tab="mcp">MCP</button>
       </div>
 
       <!-- Users sub-section -->
@@ -867,6 +868,24 @@
             <tbody><tr><td colspan="6">Loading…</td></tr></tbody>
           </table>
         </div>
+      </div>
+
+      <!-- MCP servers sub-section (dynamic MCP registry) -->
+      <div class="admin-section" id="admin-mcp" style="display:none;">
+        <h2>MCP Servers</h2>
+        <p class="admin-hint">Connected MCP servers and their tools. Add a server via <code>MCP_SERVERS_JSON</code> in the environment, then reload here — no restart, no code change.</p>
+        <div class="admin-mcp-bar">
+          <div id="admin-mcp-status" class="admin-hint">Loading status…</div>
+          <button class="btn btn-xs" id="admin-mcp-reload-btn" type="button">Reload servers</button>
+        </div>
+        <table class="admin-user-table" id="admin-mcp-table">
+          <thead>
+            <tr><th>Tool</th><th>MCP Server</th></tr>
+          </thead>
+          <tbody id="admin-mcp-tbody">
+            <tr><td colspan="2" class="admin-loading">Loading…</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </div>

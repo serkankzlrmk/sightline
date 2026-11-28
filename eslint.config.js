@@ -216,6 +216,8 @@ export default [
         loadBulletinList: 'readonly',
         loadAnalytics: 'readonly',
         loadAdminUsers: 'readonly',
+        loadAdminMcp: 'readonly',
+        reloadAdminMcp: 'readonly',
         loadObservability: 'readonly',
         loadErrors: 'readonly',
         reportClientError: 'readonly',

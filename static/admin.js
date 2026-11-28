@@ -57,6 +57,70 @@ window.loadAdminUsers = loadAdminUsers;
 window.setUserRole = setUserRole;
 
 // ─────────────────────────────────────────────────────────────────────────────
+// ADMIN PANEL — MCP servers (dynamic registry: status + hot reload)
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function loadAdminMcp() {
+  const statusEl = document.getElementById('admin-mcp-status');
+  const tbody = document.getElementById('admin-mcp-tbody');
+  const reloadBtn = document.getElementById('admin-mcp-reload-btn');
+  if (!statusEl || !tbody) return;
+  try {
+    const resp = await api('/api/admin/mcp/status');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    statusEl.textContent =
+      `${data.servers.length} server(s): ${data.servers.join(', ')} · ` +
+      `${data.tool_count} tool(s) loaded · ` +
+      (data.ready ? 'ready' : 'loading…');
+    const tools = data.tools || [];
+    tbody.innerHTML = tools.length
+      ? tools.map(t => `<tr>
+          <td>${esc(t.name)}</td>
+          <td><span class="admin-role-badge role-free">${esc(t.server)}</span></td>
+        </tr>`).join('')
+      : '<tr><td colspan="2" class="admin-loading">No MCP tools loaded</td></tr>';
+  } catch {
+    statusEl.textContent = 'Failed to load MCP status';
+    tbody.innerHTML = '<tr><td colspan="2" class="admin-loading">Unavailable</td></tr>';
+  }
+  if (reloadBtn && !reloadBtn.dataset.bound) {
+    reloadBtn.dataset.bound = '1';
+    reloadBtn.addEventListener('click', reloadAdminMcp);
+  }
+}
+
+async function reloadAdminMcp() {
+  const statusEl = document.getElementById('admin-mcp-status');
+  const reloadBtn = document.getElementById('admin-mcp-reload-btn');
+  if (!reloadBtn) return;
+  if (!confirm('Reload MCP servers from the current configuration?')) return;
+  reloadBtn.disabled = true;
+  try {
+    // wait up to 60s so the response carries the agent tool-registry diff
+    const resp = await api('/api/admin/mcp/reload?wait=60', { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 202 && data.status === 'reload_timeout') {
+      toast('Reload still running — status will update shortly', 'info');
+    } else if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    } else if (data.status === 'reload_complete') {
+      const d = data.diff || {};
+      toast(`MCP reloaded (+${d.added || 0} / -${d.removed || 0} tools)`, 'success');
+    } else {
+      toast('MCP reload started', 'info');
+    }
+    await loadAdminMcp();
+  } catch {
+    toast('MCP reload failed', 'error');
+  } finally {
+    reloadBtn.disabled = false;
+  }
+}
+window.loadAdminMcp = loadAdminMcp;
+window.reloadAdminMcp = reloadAdminMcp;
+
+// ─────────────────────────────────────────────────────────────────────────────
 // ANALYTICS DASHBOARD
 // ─────────────────────────────────────────────────────────────────────────────
 

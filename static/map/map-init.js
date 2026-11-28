@@ -571,6 +571,7 @@ document.addEventListener('DOMContentLoaded', () => {
         analytics: document.getElementById('admin-analytics'),
         obs: document.getElementById('admin-obs'),
         errors: document.getElementById('admin-errors'),
+        mcp: document.getElementById('admin-mcp'),
       };
       Object.entries(sections).forEach(([key, section]) => {
         if (section) section.style.display = key === tab ? '' : 'none';
@@ -578,6 +579,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (tab === 'analytics') loadAnalytics();
       if (tab === 'obs' && typeof loadObservability === 'function') loadObservability();
       if (tab === 'errors' && typeof loadErrors === 'function') loadErrors();
+      if (tab === 'mcp' && typeof loadAdminMcp === 'function') loadAdminMcp();
     });
   });
 
