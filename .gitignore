@@ -203,3 +203,9 @@ data/calibration/
 # ========================================
 TASKS.md
 docs/LOCAL_TASKS/
+
+# ========================================
+# BYOK credential encryption master key
+# (auto-generated per-host; NEVER commit)
+# ========================================
+data/credential_master.key
