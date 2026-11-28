@@ -583,13 +583,43 @@ class TestJsonLd:
 
 
 class TestAdSense:
-    """With GOOGLE_ADSENSE_CLIENT empty (default), zero ad code renders."""
+    """With GOOGLE_ADSENSE_CLIENT empty, zero ad code renders.
 
-    def test_ads_txt_404_without_client(self, client):
+    The ads-off state is enforced via monkeypatch: config.py loads the repo
+    .env with override=True, so local checkouts with a configured .env must
+    not leak real ad settings into these "ads off" expectations.
+    """
+
+    @pytest.fixture()
+    def _ads_off(self, monkeypatch):
+        import config as _cfg
+
+        monkeypatch.setattr(_cfg, "GOOGLE_ADSENSE_CLIENT", "")
+        monkeypatch.setattr(_cfg, "GOOGLE_ADSENSE_SLOT_ID", "")
+        monkeypatch.setattr(_cfg, "GOOGLE_ADSENSE_CMP_READY", False)
+
+    def test_ads_txt_404_without_client(self, client, _ads_off):
         resp = client.get("/ads.txt")
         assert resp.status_code == 404
 
-    def test_no_ads_markup_on_crisis(self, client):
+    def test_snippet_renders_client_only_before_slot_and_cmp(self, client, monkeypatch):
+        """Verification snippet renders with just the publisher ID — no ad
+        slots and no serving until slot + CMP are configured."""
+        import config as _cfg
+
+        monkeypatch.setattr(_cfg, "GOOGLE_ADSENSE_CLIENT", "ca-pub-1234567890")
+        monkeypatch.setattr(_cfg, "GOOGLE_ADSENSE_SLOT_ID", "")
+        monkeypatch.setattr(_cfg, "GOOGLE_ADSENSE_CMP_READY", False)
+
+        for path in ("/", "/crisis"):
+            html = client.get(path).get_data(as_text=True)
+            assert "adsbygoogle.js?client=ca-pub-1234567890" in html  # crawler-visible snippet
+            assert 'ins class="adsbygoogle"' not in html  # no slots without CMP + slot
+        ads = client.get("/ads.txt")
+        assert ads.status_code == 200
+        assert "pub-1234567890" in ads.get_data(as_text=True)
+
+    def test_no_ads_markup_on_crisis(self, client, _ads_off):
         resp = client.get("/crisis/sudan")
         if resp.status_code == 404:
             pytest.skip("no populated data in this checkout")
@@ -597,13 +627,13 @@ class TestAdSense:
         assert "adsbygoogle" not in html
         assert "crisis-ad" not in html
 
-    def test_no_ads_markup_on_seo_detail(self, client):
+    def test_no_ads_markup_on_seo_detail(self, client, _ads_off):
         resp = client.get("/crisis")
         assert resp.status_code == 200
         html = resp.get_data(as_text=True)
         assert "adsbygoogle" not in html
 
-    def test_no_ads_markup_on_sitrep(self, client):
+    def test_no_ads_markup_on_sitrep(self, client, _ads_off):
         resp = client.get("/sitrep/colombia")
         if resp.status_code == 404:
             pytest.skip("no sitrep in this checkout")

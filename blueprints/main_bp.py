@@ -52,12 +52,14 @@ def _frontend_version() -> str:
 
 @main_bp.route("/")
 def landing():
+    from blueprints.seo_bp import _adsense_head_client
     from config import GOOGLE_ANALYTICS_ID
 
     return render_template(
         "landing.html",
         v=_frontend_version(),
         analytics_id=GOOGLE_ANALYTICS_ID,
+        adsense_head_client=_adsense_head_client(),
         site_url=SITE_URL,
     )
 

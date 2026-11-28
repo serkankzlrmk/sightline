@@ -241,6 +241,19 @@ def _active_adsense_config() -> tuple[str, str]:
     return GOOGLE_ADSENSE_CLIENT, GOOGLE_ADSENSE_SLOT_ID
 
 
+def _adsense_head_client() -> str:
+    """Normalized client ID for the verification snippet — format-checked only.
+
+    The snippet renders with the client ID alone (before a slot exists or a
+    CMP is configured — it shows no ads by itself), so the AdSense site
+    crawler can verify ownership. Slot markup keeps the full client+slot+CMP
+    gate via _active_adsense_config().
+    """
+    from config import GOOGLE_ADSENSE_CLIENT
+
+    return GOOGLE_ADSENSE_CLIENT if re.fullmatch(r"ca-pub-\d+", GOOGLE_ADSENSE_CLIENT) else ""
+
+
 def _render_detail(
     title: str,
     description: str,
@@ -266,6 +279,7 @@ def _render_detail(
         analytics_id=GOOGLE_ANALYTICS_ID,
         adsense_client=adsense_client,
         adsense_slot=adsense_slot,
+        adsense_head_client=_adsense_head_client(),
         active_section=_publication_section(path),
         content_kind=_publication_kind(path),
     )
@@ -286,6 +300,7 @@ def _render_list(title: str, description: str, items: list[dict], path: str) -> 
         analytics_id=GOOGLE_ANALYTICS_ID,
         adsense_client=adsense_client,
         adsense_slot=adsense_slot,
+        adsense_head_client=_adsense_head_client(),
         active_section=_publication_section(path),
     )
 
@@ -1399,8 +1414,10 @@ def _crisis_page(slug: str, allow_noindex: bool = False):
     from config import GOOGLE_ANALYTICS_ID
 
     adsense_client, adsense_slot = _active_adsense_config()
+    head_client = _adsense_head_client()
     if noindex:
         adsense_client, adsense_slot = "", ""
+        head_client = ""
 
     html = render_template(
         "crisis_detail.html",
@@ -1420,6 +1437,7 @@ def _crisis_page(slug: str, allow_noindex: bool = False):
         analytics_id=GOOGLE_ANALYTICS_ID,
         adsense_client=adsense_client,
         adsense_slot=adsense_slot,
+        adsense_head_client=head_client,
         robots="noindex,follow" if noindex else "index,follow,max-image-preview:large",
     )
     return html

@@ -32,6 +32,13 @@
       hideAdSlots();
       return;
     }
+    // The snippet is server-rendered (verification-friendly); only inject it
+    // ourselves if it is missing, then initialize the slots either way.
+    var existing = document.querySelector('script[src*="adsbygoogle.js?client="]');
+    if (existing) {
+      initializeAdSlots();
+      return;
+    }
     var loader = document.createElement('script');
     loader.async = true;
     loader.crossOrigin = 'anonymous';
