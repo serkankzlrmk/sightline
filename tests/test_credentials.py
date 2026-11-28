@@ -122,6 +122,8 @@ def test_validate_key_status_mapping(byok_env, monkeypatch):
     ok, err = creds.validate_key("openrouter", "sk-or-abc")
     assert ok and err == ""
     assert "sk-or-abc" in calls["auth"]  # sent to the provider only
+    # OpenRouter /models is public — validation must hit the authed key endpoint
+    assert calls["url"].endswith("/api/v1/key")
 
     monkeypatch.setattr(creds.requests, "get", lambda *a, **k: _FakeResp(401))
     assert creds.validate_key("openrouter", "k") == (False, "invalid_key")

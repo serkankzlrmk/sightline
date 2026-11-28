@@ -45,13 +45,17 @@ PROVIDERS: dict[str, dict] = {
     "openrouter": {
         "label": "OpenRouter",
         "base_url": "https://openrouter.ai/api/v1",
+        # /models is PUBLIC on OpenRouter (accepts any bearer) — validate
+        # against the authed key-info endpoint instead, so fake keys fail.
         "models_url": "https://openrouter.ai/api/v1/models",
+        "validate_url": "https://openrouter.ai/api/v1/key",
         "model_prefix": None,  # serves the whole OpenRouter catalog
     },
     "openai": {
         "label": "OpenAI Platform",
         "base_url": "https://api.openai.com/v1",
         "models_url": "https://api.openai.com/v1/models",
+        "validate_url": "https://api.openai.com/v1/models",
         "model_prefix": "openai/",
     },
     "google": {
@@ -59,6 +63,7 @@ PROVIDERS: dict[str, dict] = {
         # OpenAI-compatible Gemini endpoint (same one config.GOOGLE_BASE_URL uses)
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "models_url": "https://generativelanguage.googleapis.com/v1beta/openai/models",
+        "validate_url": "https://generativelanguage.googleapis.com/v1beta/openai/models",
         "model_prefix": "google/",
     },
     # NOTE (roadmap Faz 1b): "anthropic" needs the native SDK (no stable
@@ -244,13 +249,19 @@ def touch_validated(uid: str) -> None:
 
 
 def validate_key(provider: str, api_key: str, timeout: int = 10) -> tuple[bool, str]:
-    """Cheap GET /models against the provider. Returns (ok, error_code)."""
+    """Cheap authenticated GET against the provider. Returns (ok, error_code).
+
+    Uses the authed ``validate_url`` (key-info endpoint on OpenRouter,
+    /models elsewhere — all Bearer-authenticated there) so fake keys fail
+    instead of passing on public catalog endpoints.
+    """
     spec = PROVIDERS.get(provider)
     if not spec:
         return False, "unsupported_provider"
+    url = spec.get("validate_url") or spec["models_url"]
     try:
         resp = requests.get(
-            spec["models_url"],
+            url,
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=timeout,
         )
