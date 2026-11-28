@@ -201,6 +201,9 @@ def _synthesize(prompt: str) -> dict:
         max_tokens=MAX_TOKENS,
         temperature=TEMPERATURE,
         model=MODEL,
+        # Thinking models burn the completion budget reasoning first
+        # (verified live on prod): effort=low keeps the JSON complete.
+        reasoning_effort="low",
     )
     result = json.loads(_strip_code_fences(response))
     if not isinstance(result, dict):

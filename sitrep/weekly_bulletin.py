@@ -416,6 +416,9 @@ def generate_crisis_summary(
             # failures). 1500 gives verified headroom; EOS still bounds output.
             max_tokens=1500,
             temperature=0.3,
+            # And cap the thinking itself (verified live): no-effort truncates
+            # mid-JSON on prod prompts, effort=low returns complete JSON.
+            reasoning_effort="low",
         )
         # Parse JSON response
         response = response.strip()
@@ -467,6 +470,7 @@ def generate_global_overview(
             # on thinking models; 2000 verified comfortable for a full overview.
             max_tokens=2000,
             temperature=0.3,
+            reasoning_effort="low",
         )
     except Exception as exc:
         logger.warning("Failed to generate global overview: %s", exc)

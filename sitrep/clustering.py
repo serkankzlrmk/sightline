@@ -129,6 +129,7 @@ def _llm_coherence_score(paragraphs: list[str]) -> float:
             # Reasoning models burn the whole budget thinking; 32 tokens left
             # no visible output on gemini-3-flash-preview. 300 verified safe.
             max_tokens=300,
+            reasoning_effort="low",
         )
         numbers = re.findall(r"[0-9]+\.?[0-9]*", response)
         if len(numbers) >= 2:

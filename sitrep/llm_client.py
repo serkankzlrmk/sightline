@@ -48,15 +48,21 @@ def chat(
     model: str = LLM_MODEL,
     temperature: float = LLM_TEMPERATURE,
     max_tokens: int = LLM_MAX_TOKENS_DEFAULT,
+    reasoning_effort: str | None = None,
 ) -> str:
     """
-    Calls the Ollama /chat/completions endpoint.
+    Calls the provider /chat/completions endpoint.
 
     Args:
         messages : [{"role": "system"|"user"|"assistant", "content": str}, ...]
         model    : Model ID
         temperature: 0.0 = deterministic
         max_tokens : Max tokens for the response
+        reasoning_effort : Cap a thinking model's reasoning burn ("low"/"none").
+            Thinking models (gemini-3-flash-preview) spend the completion
+            budget reasoning first — on synthesis prompts they burned nearly
+            all of it and emitted truncated JSON. Verified live: effort=low
+            returns complete JSON where no-effort truncates. None = unchanged.
 
     Returns:
         The model's response text (string).
@@ -74,6 +80,12 @@ def chat(
     }
     if LLM_PROVIDER == "ollama":
         payload["think"] = False
+    if reasoning_effort:
+        if LLM_PROVIDER == "openrouter":
+            payload["reasoning"] = {"effort": reasoning_effort}
+        else:
+            # Google's OpenAI-compat endpoint takes the OpenAI-style param.
+            payload["reasoning_effort"] = reasoning_effort
 
     last_error: Exception | None = None
 

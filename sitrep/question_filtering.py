@@ -86,6 +86,8 @@ def _evaluate_question(question: str) -> dict | None:
             max_tokens=1200,
             model=LLM_MODEL_FILTER,
             temperature=LLM_TEMPERATURE_FILTER,
+            # Verified live: effort=low keeps filter JSON complete.
+            reasoning_effort="low",
         )
         # Clean markdown code block
         raw = re.sub(r"```(?:json)?", "", raw).strip().strip("`").strip()

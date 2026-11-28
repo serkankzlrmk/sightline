@@ -53,7 +53,12 @@ MAX_TOKENS = 2000  # Reasoning models (gemini-3-flash-preview) burn most of a
 # small completion budget thinking; 800 truncated synthesis JSON on prod
 # (0/10 countries published). 2000 gives verified headroom — EOS bounds it.
 TEMPERATURE = 0.3
-MODEL = "google/gemini-3.8-flash"  # EXPLICIT per-job model (config default is gemma-4-31b-it)
+# Follow the deployed model instead of a hard-coded id — the old hard-code
+# ("google/gemini-3.8-flash", written for an earlier OpenRouter setup)
+# truncated on prod. Verified live with the prod model + effort control.
+from config import LLM_MODEL
+
+MODEL = LLM_MODEL
 PSEUDO_COUNTRIES = {"world", "global", "multiple countries", "not specified"}
 
 _SYSTEM_PROMPT = """You are a humanitarian analyst writing a daily country digest for Sightline, \
@@ -188,6 +193,9 @@ def _synthesize(country: str, prompt: str) -> dict:
         max_tokens=MAX_TOKENS,
         temperature=TEMPERATURE,
         model=MODEL,
+        # Thinking models burn the completion budget reasoning first (verified
+        # live: no-effort truncates mid-JSON, effort=low returns complete JSON).
+        reasoning_effort="low",
     )
     cleaned = _strip_code_fences(response)
     import json as _json

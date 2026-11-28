@@ -53,6 +53,8 @@ def _generate_subqueries(question: str, n: int = RRF_NUM_SUBQUERIES) -> list[str
             # Reasoning-model headroom: 256 truncated sub-query lists on
             # gemini-3-flash-preview; EOS bounds the real output.
             max_tokens=1200,
+            # Verified live: effort=low keeps sub-query lists complete.
+            reasoning_effort="low",
         )
         queries = [q.strip() for q in raw.strip().splitlines() if q.strip()]
         # Also include the original question
