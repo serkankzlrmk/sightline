@@ -138,6 +138,8 @@ jobs:
               ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
 
             # Run previous-day ingest at 06:00 UTC outside the request worker.
+            # The image HEALTHCHECK curls :5001 but this container runs a
+            # scheduler, not a web server — check the scheduler process instead.
             docker run -d --name sightline-daily-ingest \
               --network current_default \
               --env-file /opt/reliefagent/data/.env \
@@ -146,6 +148,8 @@ jobs:
               -e CHROMA_DIR=/app/reliefweb_chroma \
               -e CONTAINER_MODE=true \
               -e DESKTOP_MODE=false \
+              --health-cmd 'grep -q daily_scheduler /proc/[0-9]*/cmdline 2>/dev/null || exit 1' \
+              --health-interval 5m \
               -v reliefweb_db:/app/data \
               -v chroma_data:/app/reliefweb_chroma \
               -v output_data:/app/output \
@@ -181,13 +185,35 @@ jobs:
                     -v chroma_data:/app/reliefweb_chroma \
                     -v output_data:/app/output \
                     -v mcp_cache:/tmp/uv-cache \
-                     -v npm_cache:/tmp/npm-cache \
-                     -v /opt/reliefagent/data/firebase-service-account.json:/app/firebase-service-account.json:ro \
-                     -v /opt/reliefagent/current/static/firebase-config.js:/app/static/firebase-config.js:ro \
-                     --restart unless-stopped \
+                    -v npm_cache:/tmp/npm-cache \
+                    -v /opt/reliefagent/data/firebase-service-account.json:/app/firebase-service-account.json:ro \
+                    -v /opt/reliefagent/current/static/firebase-config.js:/app/static/firebase-config.js:ro \
+                    -v /opt/reliefagent/current/proposal:/app/proposal:ro \
+                    --restart unless-stopped \
                     -p 127.0.0.1:5001:5001 \
                     "$PREV_TAG"
-                  echo "Rollback to $PREV_TAG complete"
+                  # Rollback must also restore the daily ingest scheduler —
+                  # otherwise digests silently stop until the next deploy.
+                  docker run -d --name sightline-daily-ingest \
+                    --network current_default \
+                    --env-file /opt/reliefagent/data/.env \
+                    -e DB_PATH=/app/data/reliefweb.db \
+                    -e CHATS_DB_PATH=/app/data/chats.db \
+                    -e CHROMA_DIR=/app/reliefweb_chroma \
+                    -e CONTAINER_MODE=true \
+                    -e DESKTOP_MODE=false \
+                    --health-cmd 'grep -q daily_scheduler /proc/[0-9]*/cmdline 2>/dev/null || exit 1' \
+                    --health-interval 5m \
+                    -v reliefweb_db:/app/data \
+                    -v chroma_data:/app/reliefweb_chroma \
+                    -v output_data:/app/output \
+                    -v mcp_cache:/tmp/uv-cache \
+                    -v npm_cache:/tmp/npm-cache \
+                    -v /opt/reliefagent/data/firebase-service-account.json:/app/firebase-service-account.json:ro \
+                    --restart unless-stopped \
+                    "$PREV_TAG" \
+                    sh /app/scripts/daily_scheduler.sh
+                  echo "Rollback to $PREV_TAG complete (web + daily ingest)"
                 fi
                 exit 1
               }

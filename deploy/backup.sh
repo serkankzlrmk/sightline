@@ -1,48 +1,83 @@
 #!/bin/bash
 # ============================================================
-# backup.sh — Daily SQLite backup for Sightline
-# Add to crontab: 0 3 * * * /opt/reliefagent/deploy/backup.sh
+# backup.sh — Daily backup for Sightline (Docker deployment)
+#
+# The live databases live in Docker VOLUMES (deploy.yml mounts
+# reliefweb_db -> /app/data, chroma_data -> /app/reliefweb_chroma,
+# output_data -> /app/output), NOT under /opt/reliefagent/data —
+# that path only holds stale copies from an old layout and must
+# never be treated as the source of truth.
+#
+# SQLite files are copied with the .backup API (consistent even
+# under WAL). Host sqlite3 is expected; if absent we fall back to
+# a plain copy taken during the low-traffic 03:00 window.
+#
+# Crontab (installed by setup-crons-docker.sh):
+#   0 3 * * * /opt/reliefagent/current/deploy/backup.sh
 # ============================================================
 
 set -euo pipefail
 umask 077  # Restrictive permissions for backup files (contain user PII)
 
-APP_DIR="/opt/reliefagent"
+VOL_ROOT="/var/lib/docker/volumes"
+DATA_DIR="$VOL_ROOT/reliefweb_db/_data"        # reliefweb.db, chats.db, growth.db, errors.db
+CHROMA_DIR="$VOL_ROOT/chroma_data/_data"       # vector store
+OUTPUT_DIR="$VOL_ROOT/output_data/_data"       # bulletins, digests, deep dives
 BACKUP_DIR="/opt/reliefagent/backups"
 DATE=$(date +%Y%m%d_%H%M)
 MAX_BACKUPS=14  # Keep 2 weeks of backups
 
 mkdir -p "$BACKUP_DIR"
 
-# SQLite backup (safe — uses .backup command)
-echo "[$DATE] Backing up SQLite databases..."
-sqlite3 "$APP_DIR/data/reliefweb.db" ".backup $BACKUP_DIR/reliefweb_$DATE.db" 2>/dev/null || \
-    cp "$APP_DIR/data/reliefweb.db" "$BACKUP_DIR/reliefweb_$DATE.db"
-sqlite3 "$APP_DIR/data/chats.db" ".backup $BACKUP_DIR/chats_$DATE.db" 2>/dev/null || \
-    cp "$APP_DIR/data/chats.db" "$BACKUP_DIR/chats_$DATE.db"
-if [ -f "$APP_DIR/data/growth.db" ]; then
-    sqlite3 "$APP_DIR/data/growth.db" ".backup $BACKUP_DIR/growth_$DATE.db" 2>/dev/null || \
-        cp "$APP_DIR/data/growth.db" "$BACKUP_DIR/growth_$DATE.db"
+backup_db() {
+    # backup_db <source file> <backup name> — consistent .backup copy
+    local src="$1"
+    local name="$2"
+    local dst="$BACKUP_DIR/${name}_$DATE.db"
+    [ -f "$src" ] || { echo "[$DATE] WARN: $src missing — skipping"; return 0; }
+    if command -v sqlite3 >/dev/null 2>&1; then
+        sqlite3 "$src" ".backup '$dst'" || cp "$src" "$dst"
+    else
+        cp "$src" "$dst"
+    fi
+    echo "[$DATE] backed up $name <- $src"
+}
+
+echo "[$DATE] Backing up live databases from Docker volumes..."
+backup_db "$DATA_DIR/reliefweb.db" reliefweb
+backup_db "$DATA_DIR/chats.db"      chats
+backup_db "$DATA_DIR/growth.db"     growth
+backup_db "$DATA_DIR/errors.db"     errors 2>/dev/null || true
+
+# ChromaDB + output (bulletins/digests/deep-dives) — directory snapshots
+if [ -d "$CHROMA_DIR" ]; then
+    echo "[$DATE] Backing up ChromaDB..."
+    cp -r "$CHROMA_DIR" "$BACKUP_DIR/reliefweb_chroma_$DATE"
+fi
+if [ -d "$OUTPUT_DIR" ]; then
+    echo "[$DATE] Backing up output (bulletins/digests)..."
+    tar -czf "$BACKUP_DIR/output_$DATE.tar.gz" -C "$OUTPUT_DIR" .
 fi
 
-# ChromaDB backup (directory copy)
-echo "[$DATE] Backing up ChromaDB..."
-cp -r "$APP_DIR/data/reliefweb_chroma" "$BACKUP_DIR/reliefweb_chroma_$DATE"
+# The production .env (API keys) — restrictive perms, no chmod relaxation
+if [ -f /opt/reliefagent/data/.env ]; then
+    cp /opt/reliefagent/data/.env "$BACKUP_DIR/env_$DATE"
+    chmod 600 "$BACKUP_DIR/env_$DATE"
+fi
 
 # Compress old backups
-echo "[$DATE] Compressing backups..."
+echo "[$DATE] Compressing old backups..."
 find "$BACKUP_DIR" -name "*.db" -mtime +1 -exec gzip -f {} \;
 find "$BACKUP_DIR" -name "reliefweb_chroma_*" -type d -mtime +1 -exec tar -czf {}.tar.gz -C {} . \; -exec rm -rf {} \;
 
-# Restrict permissions on backup files (contain user chat history + PII)
+# Retention: keep the newest MAX_BACKUPS per family
+for prefix in reliefweb_ chats_ growth_ errors_ output_; do
+    ls -1t "$BACKUP_DIR"/${prefix}* 2>/dev/null | tail -n +$((MAX_BACKUPS + 1)) | while read -r f; do
+        rm -f "$f"
+    done
+done
+
 chmod 600 "$BACKUP_DIR"/* 2>/dev/null || true
-# TODO: Encrypt backup with gpg --symmetric --cipher-algo AES256 before offsite transfer
-# TODO: Push offsite via rclone/rsync to S3/B2 with lifecycle policy
-
-# Clean up old backups
-echo "[$DATE] Cleaning up old backups..."
-find "$BACKUP_DIR" -name "*.gz" -mtime +$MAX_BACKUPS -delete
-
 echo "[$DATE] Backup complete!"
-echo "  Files: $(ls -1 $BACKUP_DIR | wc -l)"
-echo "  Size:  $(du -sh $BACKUP_DIR | cut -f1)"
+# TODO: Encrypt backups with gpg --symmetric --cipher-algo AES256 before offsite transfer
+# TODO: Push offsite via rclone/rsync to S3/B2 with lifecycle policy
