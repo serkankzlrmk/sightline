@@ -131,6 +131,11 @@ def test_validate_key_status_mapping(byok_env, monkeypatch):
     monkeypatch.setattr(creds.requests, "get", lambda *a, **k: _FakeResp(429))
     assert creds.validate_key("openai", "k") == (False, "rate_limited")
 
+    # Gemini answers bad keys with 400 (not 401) — map it to invalid_key
+    monkeypatch.setattr(creds.requests, "get", lambda *a, **k: _FakeResp(400))
+    assert creds.validate_key("google", "k") == (False, "invalid_key")
+    assert creds.validate_key("openai", "k") == (False, "http_400")
+
     def _boom(*a, **k):
         raise creds.requests.ConnectionError()
 

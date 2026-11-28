@@ -271,6 +271,9 @@ def validate_key(provider: str, api_key: str, timeout: int = 10) -> tuple[bool, 
         return True, ""
     if resp.status_code in (401, 403):
         return False, "invalid_key"
+    if resp.status_code == 400 and provider == "google":
+        # Gemini answers invalid/malformed API keys with 400, not 401.
+        return False, "invalid_key"
     if resp.status_code == 429:
         return False, "rate_limited"
     return False, f"http_{resp.status_code}"
