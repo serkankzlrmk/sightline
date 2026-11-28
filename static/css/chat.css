@@ -935,3 +935,109 @@ body.guest-mode .msg-feedback { display: none !important; }
   /* The bottom sheet carries the only action; hide the disabled input behind it. */
   body.guest-limit-open .chat-footer { visibility: hidden; opacity: 0; pointer-events: none; }
 }
+
+/* ── BYOK (bring your own key) menu row + modal ─────────────────────────── */
+
+.byok-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 4px 10px;
+}
+.byok-status { min-width: 0; }
+.byok-status-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text, inherit);
+}
+.byok-status-desc {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-muted, #64748b);
+  margin-top: 2px;
+  white-space: normal;
+}
+.byok-manage-btn {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: var(--blue, #0284c7);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+.byok-manage-btn:hover { background: var(--bg-hover, #f0f9ff); }
+.model-option.byok-unlocked .lock-icon { display: none; }
+
+/* Modal bits (reuses .modal-overlay/.modal/.modal-hdr/.modal-ftr) */
+.byok-modal { max-width: 420px; }
+.byok-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted, #64748b);
+  margin: 0 0 12px 0;
+}
+.byok-current {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs, 6px);
+  padding: 8px 10px;
+  margin-bottom: 12px;
+}
+.byok-current-text { font-size: 12px; }
+.byok-disconnect-btn {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: #dc2626;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.byok-disconnect-btn:hover { background: #fef2f2; }
+.byok-form { display: flex; flex-direction: column; gap: 6px; }
+.byok-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted, #64748b);
+  margin-top: 6px;
+}
+.byok-key-input {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs, 6px);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 12px;
+}
+.byok-error {
+  color: #dc2626;
+  font-size: 11.5px;
+  line-height: 1.4;
+  margin-top: 4px;
+}
+
+.msg-error-action {
+  margin-top: 8px;
+  margin-left: 0;
+  display: inline-block;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: var(--blue, #0284c7);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+.msg-error-action:hover { background: var(--bg-hover, #f0f9ff); }

@@ -177,7 +177,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const key = opt.dataset.model;
         if (!key) return;
         const cfg = CHAT_MODELS[key];
-        if (cfg && cfg.premium && !isPremium) {
+        // BYOK: a connected personal key unlocks premium models (their cost)
+        if (cfg && cfg.premium && !isPremium && !window.__byok) {
           toast(`${cfg.name} requires a Premium account`, 'warning');
           return;
         }
@@ -197,7 +198,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const key = customSelect.value;
         if (!key) return;
         const cfg = CUSTOM_MODELS[key];
-        if (cfg && cfg.premium && !isPremium) {
+        if (cfg && cfg.premium && !isPremium && !window.__byok) {
           toast('Premium account required', 'warning');
           customSelect.value = '';
           return;

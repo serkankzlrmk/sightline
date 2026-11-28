@@ -26,13 +26,16 @@
   <main>
     <nav aria-label="Legal pages"><a href="/">Sightline</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
     <h1>{{ page_title }}</h1>
-    <p class="updated">Last updated: 5 September 2026</p>
+    <p class="updated">Last updated: 28 November 2026</p>
 
     {% if document == 'privacy' %}
       <p>This policy explains what Sightline processes when you browse public crisis information or use authenticated product features.</p>
 
       <h2>Information you provide</h2>
       <p>When you sign in, Firebase Authentication processes your Google account identifier, email address, display name and profile image. Sightline stores the account identifier, role and service activity needed to provide chats, reports, proposals and rate limits.</p>
+
+      <h2>Your own AI key</h2>
+      <p>If you connect a personal AI provider key (OpenRouter, OpenAI or Google AI Studio), Sightline stores it encrypted (AES-256-GCM) and uses it solely to send your chat and memory requests to the provider you selected. The key is validated with a minimal provider request when you save it, is never displayed back in full, and is deleted when you disconnect it. Usage under your key is billed by your provider under your own account and follows that provider's terms; as with any chat request, your message content is transmitted to the provider to generate responses.</p>
 
       <h2>Service and security data</h2>
       <p>The service may process request timestamps, IP-based rate-limit counters, authentication events and technical logs to operate the platform, prevent abuse and investigate failures.</p>
@@ -70,6 +73,9 @@
 
       <h2>Acceptable use</h2>
       <p>Do not misuse the service, bypass access controls, overload infrastructure, introduce malicious content, or present generated material as official guidance without appropriate review.</p>
+
+      <h2>Connected AI keys</h2>
+      <p>You may optionally connect a personal API key from a supported AI provider so that chat runs on your own account. You are responsible for that key, its usage costs, and your compliance with the provider's terms. Only connect keys you are authorized to use, and disconnect a key if it may have been exposed. Sightline may validate connected keys and may pause key-based routing when a provider rejects a key.</p>
 
       <h2>Availability and liability</h2>
       <p>The service is provided on an “as available” basis. Data coverage, external services and generated outputs can change or be unavailable. To the extent permitted by applicable law, Sightline does not guarantee completeness, fitness for a particular purpose or uninterrupted operation.</p>

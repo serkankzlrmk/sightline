@@ -170,6 +170,7 @@ def _handle_uncaught_exception(exc):
 # ── Register Blueprints ──────────────────────────────────────────────────────
 from blueprints.admin_bp import admin_bp
 from blueprints.agent_bp import agent_bp
+from blueprints.credentials_bp import credentials_bp
 from blueprints.db_bp import db_bp
 from blueprints.error_bp import error_bp
 from blueprints.hdx_bp import hdx_bp
@@ -184,6 +185,7 @@ app.register_blueprint(obs_bp)
 app.register_blueprint(error_bp)
 app.register_blueprint(sitrep_bp)
 app.register_blueprint(agent_bp)
+app.register_blueprint(credentials_bp)
 app.register_blueprint(public_bp)
 app.register_blueprint(hdx_bp)
 app.register_blueprint(news_bp)

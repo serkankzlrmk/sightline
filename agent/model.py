@@ -15,6 +15,23 @@ from config import config
 logger = logging.getLogger(__name__)
 
 
+def _byok_model_name(name: str, provider: str) -> str:
+    """Map a catalog id to the model id a BYOK provider expects.
+
+    Catalog ids are stored OpenRouter-style (``openai/gpt-4o``,
+    ``google/gemini-3.8-flash``). OpenRouter serves them as-is; OpenAI wants
+    the bare id; Google goes through config.provider_model_name's mapping.
+    """
+    name = str(name)
+    if provider == "openrouter":
+        return name
+    if provider == "openai":
+        return name[len("openai/") :] if name.startswith("openai/") else name
+    if provider == "google":
+        return config.provider_model_name(name, "google")
+    return name
+
+
 class ModelInitializationError(Exception):
     """Model initialization failed."""
 
@@ -27,18 +44,47 @@ def build_chat_model(
     temperature: float | None = None,
     max_tokens: int | None = None,
     timeout: int | None = None,
+    credential=None,
 ) -> BaseChatModel:
     """Build the chat model for the active provider.
 
     Google uses the native SDK because Gemini 3 function calls carry a
     ``thought_signature`` that the OpenAI-compatible endpoint does not round-trip
     through LangChain; OpenRouter/Ollama keep their existing OpenAI client.
+
+    ``credential`` (agent/credentials.py CredentialContext) overrides the
+    server key/base_url when present (BYOK). ``None`` keeps the legacy
+    config-driven behavior used by cron pipelines and tests.
     """
     provider = config.LLM_PROVIDER
     name = model_name or config.OLLAMA_MODEL
     temperature = config.MODEL_TEMPERATURE if temperature is None else temperature
     max_tokens = config.MODEL_MAX_TOKENS if max_tokens is None else max_tokens
     timeout = config._LLM_TIMEOUT if timeout is None else timeout
+    if credential is not None and credential.source == "byok":
+        # BYOK: the user's key decides the endpoint. Google keys go through
+        # the native SDK path with the user's key; everything else through
+        # the provider's OpenAI-compatible endpoint.
+        if credential.provider == "google":
+            from langchain_google_genai import ChatGoogleGenerativeAI
+
+            return ChatGoogleGenerativeAI(
+                model=_byok_model_name(name, "google"),
+                google_api_key=credential.api_key,
+                api_version=config.GOOGLE_API_VERSION,
+                temperature=temperature,
+                max_output_tokens=max_tokens,
+                timeout=timeout,
+            )
+        return ChatOpenAI(
+            model=_byok_model_name(name, credential.provider),
+            base_url=credential.base_url,
+            api_key=credential.api_key,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            stream_usage=True,
+        )
     if provider == "google":
         from langchain_google_genai import ChatGoogleGenerativeAI
 

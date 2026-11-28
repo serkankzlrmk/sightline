@@ -455,6 +455,14 @@
                   <div class="model-custom-label">Select model <svg class="lock-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
                   <select class="custom-model-select" id="custom-model-select"></select>
                 </div>
+                <div class="model-menu-divider"></div>
+                <div class="byok-row" id="byok-row" title="Bring your own API key">
+                  <div class="byok-status">
+                    <div class="byok-status-name">AI Key</div>
+                    <div class="byok-status-desc" id="byok-status-desc">Use your own AI key — unlimited chat, all models unlocked</div>
+                  </div>
+                  <button type="button" class="byok-manage-btn" id="byok-manage-btn">Connect</button>
+                </div>
               </div>
             </div>
             <button class="send-btn" id="send-btn" title="Send" aria-label="Send message">
@@ -895,6 +903,36 @@
     <div class="modal-ftr">
       <button class="btn btn-secondary" id="btn-ask-about">Ask About This</button>
       <a class="btn btn-primary" id="m-link" href="#" target="_blank">↗ Open on ReliefWeb</a>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════
+     BYOK MODAL (connect your own AI key)
+     ═══════════════════════════════════════════════ -->
+<div class="modal-overlay" id="byok-modal">
+  <div class="modal byok-modal">
+    <div class="modal-hdr">
+      <div class="modal-title">Connect your AI key</div>
+      <button class="modal-close" id="byok-modal-close-btn" aria-label="Close"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-bdy">
+      <p class="byok-note">Chat runs on your own account — unlimited messages and all models unlocked, on your key. The key is validated once, stored AES-256 encrypted, and never shown to anyone again.</p>
+      <div class="byok-current" id="byok-current" hidden>
+        <div class="byok-current-text">Connected: <strong id="byok-current-provider">—</strong> ···<span id="byok-current-last4"></span></div>
+        <button type="button" class="byok-disconnect-btn" id="byok-disconnect-btn">Disconnect</button>
+      </div>
+      <div class="byok-form">
+        <label class="byok-label" for="byok-provider">Provider</label>
+        <select id="byok-provider" class="custom-model-select"></select>
+        <label class="byok-label" for="byok-key">API key</label>
+        <input type="password" id="byok-key" class="byok-key-input" placeholder="sk-or-v1-…" autocomplete="off" spellcheck="false">
+        <div class="byok-error" id="byok-error" hidden></div>
+      </div>
+    </div>
+    <div class="modal-ftr">
+      <button class="btn btn-secondary" id="byok-cancel-btn">Cancel</button>
+      <button class="btn btn-primary" id="byok-save-btn">Validate &amp; save</button>
     </div>
   </div>
 </div>

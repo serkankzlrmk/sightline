@@ -33,6 +33,7 @@ const APP_BUNDLE = [
   'chat/chat-core.js',
   'chat/chat-obs.js',
   'chat/chat-list.js',
+  'chat/byok.js',
   'database.js',
   'sitrep/sitrep-pipeline.js',
   'sitrep/sitrep-reports.js',

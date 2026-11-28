@@ -52,6 +52,7 @@ export default [
       'static/chat/chat-core.js',
       'static/chat/chat-obs.js',
       'static/chat/chat-list.js',
+      'static/chat/byok.js',
       'static/database.js',
       'static/sitrep/sitrep-pipeline.js',
       'static/sitrep/sitrep-reports.js',
@@ -151,6 +152,8 @@ export default [
         leafletResizeFrame: 'writable',
         leafletResizeObserver: 'writable',
         // Module functions called across files
+        byokModal: 'readonly',
+        loadByokStatus: 'readonly',
         toggleChatSidebar: 'readonly',
         toggleObsPanel: 'readonly',
         setObsOpen: 'readonly',

@@ -384,6 +384,15 @@ def init_chats_db():
             last_seen      REAL NOT NULL,
             signup_source  TEXT NOT NULL DEFAULT 'web'
         );
+        CREATE TABLE IF NOT EXISTS user_llm_credentials (
+            uid               TEXT PRIMARY KEY,
+            provider          TEXT NOT NULL,
+            key_ciphertext    TEXT NOT NULL,
+            key_last4         TEXT NOT NULL DEFAULT '',
+            status            TEXT NOT NULL DEFAULT 'active',
+            created_at        REAL NOT NULL,
+            last_validated_at REAL NOT NULL DEFAULT 0
+        );
         CREATE INDEX IF NOT EXISTS idx_chats_uid ON chats(uid);
     """)
     # Migration: add uid column if missing

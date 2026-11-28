@@ -354,6 +354,15 @@ async function sendMessage() {
         } else if (evt.type === 'error') {
           const errCode = evt.code ? ` (${esc(evt.code)})` : '';
           chatState.currentAiEl.innerHTML = `<span class="msg-error">Error: ${esc(evt.text)}${errCode}</span>`;
+          // BYOK errors carry a fix-it action: open the AI Key modal
+          if (evt.open_byok && typeof byokModal === 'function') {
+            const action = document.createElement('button');
+            action.type = 'button';
+            action.className = 'msg-error-action';
+            action.textContent = 'Open AI Key settings';
+            action.addEventListener('click', () => byokModal(true));
+            chatState.currentAiEl.appendChild(action);
+          }
           clearToolInds();
           obsTraceError(evt.text);
         } else if (evt.type === 'done') {

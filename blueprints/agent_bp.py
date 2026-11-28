@@ -15,6 +15,13 @@ import uuid
 
 from flask import Blueprint, Response, g, jsonify, request
 
+from agent.credentials import (
+    default_model_for,
+    get_user_credential_row,
+    model_allowed_for_provider,
+    resolve_credential,
+    secondary_credential,
+)
 from agent.memory import gated_recall, maybe_consolidate, remember_turn
 from agent.pricing import compute_cost
 from agent.relief_agent import TOOL_GROUP_MAP, TOOL_SERVER_MAP
@@ -324,6 +331,39 @@ def api_agent_guest_status():
     return resp
 
 
+def _byok_stream_error(exc: Exception, credential) -> tuple[str, str]:
+    """Map a mid-stream provider exception to (user message, error code).
+
+    Only meaningful for BYOK turns — on the server key these are ops issues,
+    not something the user can fix from the AI Key menu. Class-name matching
+    (instead of importing openai exception types) keeps this provider-agnostic.
+    """
+    if credential is None:
+        return "", ""
+    name = type(exc).__name__
+    text = str(exc or "").lower()
+    if (
+        name in ("AuthenticationError", "PermissionDeniedError")
+        or "invalid api key" in text
+        or "incorrect api key" in text
+    ):
+        return (
+            "Your connected AI key was rejected by the provider. Reconnect it from the AI Key menu.",
+            "ERR-byok-auth",
+        )
+    if name == "RateLimitError" or "rate limit" in text:
+        return (
+            "Your provider rate-limited this request. Wait a moment or pick a cheaper model.",
+            "ERR-byok-limit",
+        )
+    if "quota" in text or "credit" in text or "insufficient" in text or "402" in text:
+        return (
+            "Your provider account is out of credits. Top it up or disconnect your key.",
+            "ERR-byok-quota",
+        )
+    return "", ""
+
+
 @agent_bp.route("/chat", methods=["POST"])
 @optional_auth
 def api_agent_chat():
@@ -369,8 +409,19 @@ def api_agent_chat():
     if agent_mode not in ("analyst", "me_reviewer"):
         agent_mode = "analyst"
 
-    # Model selection for chat. Guests always use the cheap preview model.
+    # ── BYOK credential resolution (BYOK roadmap Faz 1) ──────────────────
+    # A stored personal key moves every model call to the user's account;
+    # the daily message quota no longer applies (the cost is theirs) while
+    # capacity/concurrency guards stay. Any failure degrades to the server key.
+    credential = None
     is_guest = role == "guest"
+    if not is_guest and uid:
+        try:
+            credential = resolve_credential(uid)
+        except Exception:
+            logger.warning("BYOK credential resolution failed for uid=%s; using server key", uid)
+
+    # Model selection for chat. Guests always use the cheap preview model.
     if is_guest:
         model_key = "guest"
         model_config = {
@@ -390,8 +441,32 @@ def api_agent_chat():
         else:
             model_key = "flash"
             model_config = CHAT_MODELS["flash"]
-    # Premium model check — done before busy lock so we don't lock out on 403
-    if model_config["premium"] and role not in ("premium", "admin"):
+        # BYOK: the user's provider must be able to serve the requested
+        # model; fall back to a provider-appropriate default rather than a
+        # silent server-key call the user did not sign up for.
+        if credential is not None and not model_allowed_for_provider(model_config["model"], credential.provider):
+            fallback_key = default_model_for(credential.provider)
+            fallback_cfg = CHAT_MODELS.get(fallback_key) or CUSTOM_MODELS.get(fallback_key)
+            if fallback_cfg is not None and model_allowed_for_provider(fallback_cfg["model"], credential.provider):
+                logger.info(
+                    "BYOK model %s not on provider %s; falling back to %s",
+                    model_config["model"],
+                    credential.provider,
+                    fallback_key,
+                )
+                model_key = fallback_key
+                model_config = fallback_cfg
+            else:
+                return jsonify(
+                    {
+                        "error": "This model is not available on your connected AI key.",
+                        "code": "ERR-byok-model",
+                        "byok_provider": credential.provider,
+                    }
+                ), 400
+    # Premium model check — done before busy lock so we don't lock out on 403.
+    # BYOK users run premium models on their own key, so the gate is bypassed.
+    if model_config["premium"] and role not in ("premium", "admin") and credential is None:
         return jsonify({"error": "Premium model requires a premium account", "premium_required": True}), 403
 
     # Deep Think: sequential reasoning flag
@@ -422,8 +497,10 @@ def api_agent_chat():
             _chat_sem.release()
             return jsonify({"error": "Agent is busy processing your previous message, please wait"}), 429
 
-        # Atomic rate-limit check + increment in a single DB transaction
-        if role not in ("admin", "guest"):
+        # Atomic rate-limit check + increment in a single DB transaction.
+        # BYOK users skip the daily quota — the model cost is theirs; the
+        # busy flag + semaphore below still cap server concurrency.
+        if role not in ("admin", "guest") and credential is None:
             rate = _check_and_increment_rate_limit(uid, role)
             if not rate["allowed"]:
                 _log_event(uid, "rate_limit_hit", {"reason": "daily_limit", "limit": rate["limit"]})
@@ -443,7 +520,16 @@ def api_agent_chat():
     # ── Post-busy setup (wrapped in try/finally — clears busy on failure) ──
     chat_id = None
     try:
-        _log_event(uid, "chat_message_sent", {"role": role, "model": data.get("model", "flash"), "mode": agent_mode})
+        _log_event(
+            uid,
+            "chat_message_sent",
+            {
+                "role": role,
+                "model": data.get("model", "flash"),
+                "mode": agent_mode,
+                "credential": credential.label if credential is not None else "server",
+            },
+        )
         chat_id = _ensure_active_chat(uid)
     except Exception:
         # If setup fails before generate() starts, free the busy flag
@@ -474,24 +560,27 @@ def api_agent_chat():
             messages_snapshot = _load_langchain_messages(chat_id)
 
             # ── Cross-chat memory recall (gated + best-effort — never breaks chat) ──
+            # Secondary (cheap) calls follow the BYOK credential when the
+            # user's provider can serve the small model; otherwise the server key.
             memory_context = ""
             if not is_guest:
                 try:
-                    memory_context = gated_recall(uid, user_message)
+                    memory_context = gated_recall(uid, user_message, credential=secondary_credential(credential))
                 except Exception:
                     pass
 
-            # Use selected model or default agent. Google can only serve Gemini
-            # models, so fall back to Flash if a non-Google custom model is requested.
+            # Use selected model or default agent. The server-side provider
+            # check only applies to the server key; BYOK availability was
+            # validated during model selection above.
             selected_model_name = model_config["model"]
-            if not model_available_for_provider(selected_model_name, LLM_PROVIDER):
+            if credential is None and not model_available_for_provider(selected_model_name, LLM_PROVIDER):
                 logger.warning(
                     "Model %s is not available on provider %s; falling back to flash",
                     selected_model_name,
                     LLM_PROVIDER,
                 )
                 selected_model_name = CHAT_MODELS["flash"]["model"]
-            if selected_model_name != OLLAMA_MODEL:
+            if selected_model_name != OLLAMA_MODEL or credential is not None:
                 logger.debug("agent path: per-request model=%s", selected_model_name)
                 # Build a per-request agent with the selected model (single factory)
                 from agent.model import build_chat_model
@@ -500,6 +589,7 @@ def api_agent_chat():
                 temp_llm = build_chat_model(
                     selected_model_name,
                     max_tokens=GUEST_MAX_TOKENS if is_guest else None,
+                    credential=credential,
                 )
                 agent = build_agent(
                     temp_llm,
@@ -662,6 +752,7 @@ def api_agent_chat():
                 "latency_ms": latency_ms,
                 "total_ms": int((_time.time() - turn_wall_start) * 1000),
                 "model": model_config.get("name", model_key),
+                "credential": credential.label if credential is not None else "server",
             }
 
             if full_response:
@@ -688,7 +779,7 @@ def api_agent_chat():
                 # Consolidate unconsolidated turns into durable facts (best-effort)
                 if not is_guest:
                     try:
-                        maybe_consolidate(uid)
+                        maybe_consolidate(uid, credential=secondary_credential(credential))
                     except Exception:
                         pass
 
@@ -709,7 +800,7 @@ def api_agent_chat():
                 guest_done["truncated"] = reason in ("max_tokens", "length") or (
                     last_out_tokens > 0 and last_out_tokens >= max(1, GUEST_MAX_TOKENS - 5)
                 )
-            yield f"data: {json.dumps({'type': 'done', 'turn_id': turn_id, 'tools': [{'tool': t['tool'], 'group': t.get('group', 'Other'), 'server': t.get('server', 'native'), 'status': t['status'], 'error_class': t.get('error_class', ''), 'summary': t['summary'], 'duration_ms': t['duration_ms']} for t in tools_used], 'sources': sources, 'usage': {'in': usage_in, 'out': usage_out}, 'cost': cost, 'iterations': iterations, 'latency_ms': latency_ms, 'total_ms': total_ms, 'model': model_config.get('name', model_key), 'citations': signals['citations'], 'no_answer': signals['no_answer'], 'guest': guest_done})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'turn_id': turn_id, 'tools': [{'tool': t['tool'], 'group': t.get('group', 'Other'), 'server': t.get('server', 'native'), 'status': t['status'], 'error_class': t.get('error_class', ''), 'summary': t['summary'], 'duration_ms': t['duration_ms']} for t in tools_used], 'sources': sources, 'usage': {'in': usage_in, 'out': usage_out}, 'cost': cost, 'iterations': iterations, 'latency_ms': latency_ms, 'total_ms': total_ms, 'model': model_config.get('name', model_key), 'credential': credential.label if credential is not None else 'server', 'citations': signals['citations'], 'no_answer': signals['no_answer'], 'guest': guest_done})}\n\n"
 
         except GeneratorExit:
             turn_status = "cancelled"
@@ -732,7 +823,25 @@ def api_agent_chat():
                 context={"model": model_key, "mode": agent_mode},
             )
             code = f"ERR-{request_id[:8]}" if request_id else ""
-            yield f"data: {json.dumps({'type': 'error', 'text': 'An internal error occurred. Please try again.', 'code': code, 'request_id': request_id})}\n\n"
+            # BYOK: provider auth/limit/credit failures get a specific
+            # message + open_byok so the UI can point at the AI Key menu.
+            byok_text, byok_code = _byok_stream_error(e, credential)
+            if byok_text:
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {
+                            "type": "error",
+                            "text": byok_text,
+                            "code": byok_code,
+                            "request_id": request_id,
+                            "open_byok": True,
+                        }
+                    )
+                    + "\n\n"
+                )
+            else:
+                yield f"data: {json.dumps({'type': 'error', 'text': 'An internal error occurred. Please try again.', 'code': code, 'request_id': request_id})}\n\n"
         finally:
             # Persist turn telemetry — best-effort, never break the chat turn.
             try:
@@ -759,7 +868,11 @@ def api_agent_chat():
                             for g in {t.get("group", "Other") for t in tools_used}
                         },
                         "answer": full_response,
-                        "meta": {"model": model_config.get("name", model_key), "mode": agent_mode},
+                        "meta": {
+                            "model": model_config.get("name", model_key),
+                            "mode": agent_mode,
+                            "credential": credential.label if credential is not None else "server",
+                        },
                     },
                     tools=[
                         {
@@ -853,20 +966,43 @@ def api_agent_chat_status():
 @require_auth
 def api_chat_models():
     role = current_role()
+    uid = current_uid()
+
+    # BYOK: filter the catalog to models the user's provider can serve and
+    # unlock premium models (their key, their cost). Degrades silently.
+    credential = None
+    try:
+        credential = resolve_credential(uid)
+    except Exception:
+        logger.warning("BYOK credential resolution failed for uid=%s in /api/chat/models", uid)
 
     def _ser(v):
         return {
             "name": v["name"],
             "desc": v["desc"],
             "premium": v["premium"],
-            "allowed": not v["premium"] or role in ("premium", "admin"),
+            "allowed": not v["premium"] or role in ("premium", "admin") or credential is not None,
+        }
+
+    def _catalog(catalog):
+        if credential is None:
+            return {k: _ser(v) for k, v in catalog.items()}
+        return {k: _ser(v) for k, v in catalog.items() if model_allowed_for_provider(v["model"], credential.provider)}
+
+    cred_info = None
+    if credential is not None:
+        row = get_user_credential_row(uid)
+        cred_info = {
+            "provider": credential.provider,
+            "key_last4": credential.key_last4 or (row["key_last4"] if row else ""),
         }
 
     return jsonify(
         {
-            "models": {k: _ser(v) for k, v in CHAT_MODELS.items()},
-            "custom": {k: _ser(v) for k, v in CUSTOM_MODELS.items()},
+            "models": _catalog(CHAT_MODELS),
+            "custom": _catalog(CUSTOM_MODELS),
             "default": "flash",
+            "credential": cred_info,
         }
     )
 

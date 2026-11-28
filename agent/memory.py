@@ -101,29 +101,35 @@ def _get_facts_collection():
         return _facts_collection
 
 
-def _small_llm(max_tokens: int = 600):
-    """A cheap flash model for gate + consolidation decisions (lazy, cached)."""
-    if max_tokens in _small_llm_cache:
-        return _small_llm_cache[max_tokens]
+def _small_llm(max_tokens: int = 600, credential=None):
+    """A cheap flash model for gate + consolidation decisions (lazy, cached).
+
+    ``credential`` (BYOK) routes these cheap calls through the user's own key
+    when their provider can serve the small model; None uses the server key.
+    """
+    cache_key = (max_tokens, credential.label if credential is not None else "server")
+    if cache_key in _small_llm_cache:
+        return _small_llm_cache[cache_key]
     with _small_llm_lock:
-        if max_tokens in _small_llm_cache:
-            return _small_llm_cache[max_tokens]
+        if cache_key in _small_llm_cache:
+            return _small_llm_cache[cache_key]
         from agent.model import build_chat_model
 
-        _small_llm_cache[max_tokens] = build_chat_model(
+        _small_llm_cache[cache_key] = build_chat_model(
             _SMALL_MODEL,
             temperature=0,
             max_tokens=max_tokens,
+            credential=credential,
         )
-        return _small_llm_cache[max_tokens]
+        return _small_llm_cache[cache_key]
 
 
-def _llm_json(prompt: str, max_tokens: int = 600) -> str | None:
+def _llm_json(prompt: str, max_tokens: int = 600, credential=None) -> str | None:
     """Run one small-model call and return its text, or None on any failure."""
     try:
         from langchain_core.messages import HumanMessage
 
-        resp = _small_llm(max_tokens=max_tokens).invoke([HumanMessage(content=prompt)])
+        resp = _small_llm(max_tokens=max_tokens, credential=credential).invoke([HumanMessage(content=prompt)])
         text = resp.content if isinstance(resp.content, str) else str(resp.content)
         return text
     except Exception as e:
@@ -216,10 +222,10 @@ Anything referencing earlier conversations, the user's ongoing work, or their pr
 User message: {message}"""
 
 
-def should_retrieve(message: str) -> tuple[bool, str, str]:
+def should_retrieve(message: str, credential=None) -> tuple[bool, str, str]:
     """Returns (retrieve?, search_query, reason). Fails open — a stale memory
     beats a lost one, so any gate error retrieves."""
-    text = _llm_json(GATE_PROMPT.format(message=message))
+    text = _llm_json(GATE_PROMPT.format(message=message), credential=credential)
     if not text:
         return True, message, "gate failed open"
     decision = _extract_json(text)
@@ -232,14 +238,14 @@ def should_retrieve(message: str) -> tuple[bool, str, str]:
     )
 
 
-def gated_recall(uid: str, message: str, n: int = 3) -> str:
+def gated_recall(uid: str, message: str, n: int = 3, credential=None) -> str:
     """Gate + episodic + semantic → a compact memory block for the system prompt.
 
     Returns "" when the gate decides no memory is needed (no retrieval, no
     noise) or when nothing relevant is found.
     """
     try:
-        retrieve, query, reason = should_retrieve(message)
+        retrieve, query, reason = should_retrieve(message, credential=credential)
         if not retrieve:
             return ""
         snippets = recall(uid, query, n) + recall_facts(uid, query, 5)
@@ -265,9 +271,9 @@ Exchanges:
 {log}"""
 
 
-def _distill_facts(log: str) -> list[dict]:
+def _distill_facts(log: str, credential=None) -> list[dict]:
     """Run the summarizer over a batch of turns; return [{subject, content}]."""
-    text = _llm_json(SUMMARIZER_PROMPT.format(log=log), max_tokens=4096)
+    text = _llm_json(SUMMARIZER_PROMPT.format(log=log), max_tokens=4096, credential=credential)
     if not text:
         return []
     data = _extract_json(text)
@@ -276,7 +282,7 @@ def _distill_facts(log: str) -> list[dict]:
     return data.get("facts", [])
 
 
-def maybe_consolidate(uid: str, every_n: int = 5) -> int:
+def maybe_consolidate(uid: str, every_n: int = 5, credential=None) -> int:
     """Distill unconsolidated turns into durable facts (best-effort).
 
     Runs only when the user has >= `every_n` unconsolidated turns. Returns the
@@ -303,7 +309,7 @@ def maybe_consolidate(uid: str, every_n: int = 5) -> int:
 
     batch = unconsolidated[-every_n:]  # most recent N unconsolidated turns
     log = "\n".join(f"- {doc}" for _, doc in batch)
-    facts = _distill_facts(log)
+    facts = _distill_facts(log, credential=credential)
     if not facts:
         return 0
 
