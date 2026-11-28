@@ -45,7 +45,9 @@ log = logging.getLogger("deep_dives")
 
 DEEP_DIVES_DIR = Path(os.getenv("DEEP_DIVES_DIR", "output/deep_dives"))
 TOP_N = 5  # crises per week
-MAX_TOKENS = 2000  # 300-500 words needs real headroom
+MAX_TOKENS = 3000  # Reasoning-model headroom: thinking tokens count against
+# the completion budget, so 2000 truncated long-form dives on
+# gemini-3-flash-preview. EOS bounds the real output length.
 TEMPERATURE = 0.3
 MODEL = "google/gemini-3.8-flash"
 MAX_SAMPLED_REPORTS = 30

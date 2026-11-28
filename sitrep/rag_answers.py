@@ -50,7 +50,9 @@ def _generate_subqueries(question: str, n: int = RRF_NUM_SUBQUERIES) -> list[str
         raw = llm_client.chat_simple(
             user_prompt=prompt,
             system_prompt=_SUBQUERY_SYSTEM,
-            max_tokens=256,
+            # Reasoning-model headroom: 256 truncated sub-query lists on
+            # gemini-3-flash-preview; EOS bounds the real output.
+            max_tokens=1200,
         )
         queries = [q.strip() for q in raw.strip().splitlines() if q.strip()]
         # Also include the original question

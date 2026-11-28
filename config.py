@@ -413,7 +413,9 @@ LLM_TEMPERATURE: float = 0.0
 LLM_MAX_TOKENS_DEFAULT: int = 1024
 LLM_MAX_TOKENS_ANSWER: int = 4096
 LLM_MAX_TOKENS_SUMMARY: int = 4096
-LLM_MAX_TOKENS_HEADLINE: int = 64
+# Reasoning models (gemini-3-flash-preview) spend most of a small completion
+# budget thinking before emitting content — headline budgets need headroom.
+LLM_MAX_TOKENS_HEADLINE: int = 300
 LLM_TIMEOUT: int = int(os.getenv("LLM_TIMEOUT", "180"))
 LLM_MAX_RETRIES: int = int(os.getenv("LLM_MAX_RETRIES", "3"))
 

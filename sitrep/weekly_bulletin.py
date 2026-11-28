@@ -410,7 +410,11 @@ def generate_crisis_summary(
         response = chat_simple(
             user_prompt=prompt,
             system_prompt=_CRISIS_SUMMARY_SYSTEM,
-            max_tokens=300,
+            # Reasoning models (e.g. gemini-3-flash-preview) spend much of the
+            # completion budget thinking before emitting content; 300 tokens
+            # left ~50 visible chars and truncated JSON (char 13-16 parse
+            # failures). 1500 gives verified headroom; EOS still bounds output.
+            max_tokens=1500,
             temperature=0.3,
         )
         # Parse JSON response
@@ -459,7 +463,9 @@ def generate_global_overview(
         return chat_simple(
             user_prompt=prompt,
             system_prompt=_GLOBAL_OVERVIEW_SYSTEM,
-            max_tokens=500,
+            # Reasoning-model headroom (see crisis-summary note): 500 truncated
+            # on thinking models; 2000 verified comfortable for a full overview.
+            max_tokens=2000,
             temperature=0.3,
         )
     except Exception as exc:

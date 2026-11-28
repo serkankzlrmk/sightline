@@ -81,7 +81,9 @@ def _evaluate_question(question: str) -> dict | None:
     try:
         raw = llm_client.chat_simple(
             user_prompt=prompt,
-            max_tokens=256,
+            # Reasoning models spend the budget thinking first; 256 truncated
+            # the JSON on gemini-3-flash-preview. EOS bounds the real output.
+            max_tokens=1200,
             model=LLM_MODEL_FILTER,
             temperature=LLM_TEMPERATURE_FILTER,
         )

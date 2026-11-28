@@ -49,7 +49,9 @@ CHUNK_WINDOW_DAYS = 7  # look-back window for chunks
 CHUNKS_PER_COUNTRY = 50  # upper bound fetched, sampled down
 MAX_SAMPLED_REPORTS = 20  # distinct reports in the prompt
 PROMPT_CHUNK_CHARS = 500  # per-chunk text excerpt
-MAX_TOKENS = 800  # D9: thinking model budget headroom
+MAX_TOKENS = 2000  # Reasoning models (gemini-3-flash-preview) burn most of a
+# small completion budget thinking; 800 truncated synthesis JSON on prod
+# (0/10 countries published). 2000 gives verified headroom — EOS bounds it.
 TEMPERATURE = 0.3
 MODEL = "google/gemini-3.8-flash"  # EXPLICIT per-job model (config default is gemma-4-31b-it)
 PSEUDO_COUNTRIES = {"world", "global", "multiple countries", "not specified"}
