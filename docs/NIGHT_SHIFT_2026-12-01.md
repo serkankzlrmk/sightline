@@ -90,7 +90,8 @@ GSC/IndexNow scripts and their crons were removed from `main`:
 
 ## Production rollout (2026-12-01 23:20 local)
 
-Release **82557bd** is live. Post-deploy verifier: **24/24 checks passed**
+Final release **3f89952** is live (reproducible pipeline: Caddyfile + WAL mounts
+fixed inside the deploy). Post-deploy verifier: **24/24 checks passed**
 (`scripts/post_deploy_verify.py`), MCP container healthy alongside web and
 daily-ingest, Caddy serving the new routes.
 
