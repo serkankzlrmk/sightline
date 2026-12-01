@@ -1,0 +1,425 @@
+"""
+Tests for the MCP read layer (T1): FTS5 evidence search, report metadata,
+SITREP artifacts, tier-aware indicators, country briefs and response shaping.
+
+Everything runs on fixture databases — no network, no production data.
+"""
+
+import json
+import sqlite3
+
+import pytest
+
+from sightline_read import briefs, corpus, indicators, reports, response
+
+SCHEMA = """
+CREATE TABLE reports (
+    report_id INTEGER PRIMARY KEY, title TEXT NOT NULL, date TEXT, source TEXT, url TEXT,
+    countries TEXT, themes TEXT, format_type TEXT, language TEXT,
+    has_pdf INTEGER DEFAULT 0, has_content INTEGER DEFAULT 0, pdf_pages INTEGER DEFAULT 0,
+    total_chunks INTEGER DEFAULT 0, ingested_at TEXT NOT NULL
+);
+CREATE TABLE chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER NOT NULL, chunk_index INTEGER NOT NULL,
+    source_type TEXT NOT NULL, content TEXT NOT NULL, char_count INTEGER,
+    UNIQUE (report_id, chunk_index)
+);
+"""
+
+
+@pytest.fixture()
+def corpus_db(tmp_path, monkeypatch):
+    """A tiny, realistic corpus with an FTS index built."""
+    path = tmp_path / "reliefweb.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    rows = [
+        (
+            1,
+            "Sudan cholera outbreak spreads",
+            "2026-11-20",
+            "OCHA",
+            "https://rw.test/1",
+            '["Sudan"]',
+            '["Health"]',
+            "HTML",
+            "English",
+            0,
+            1,
+            0,
+            2,
+            "2026-11-21T06:10:00",
+        ),
+        (
+            2,
+            "Sudan displacement update",
+            "2026-11-10",
+            "UNHCR",
+            "https://rw.test/2",
+            '["Sudan"]',
+            '["Displacement"]',
+            "PDF",
+            "English",
+            1,
+            1,
+            12,
+            1,
+            "2026-11-11T06:10:00",
+        ),
+        (
+            3,
+            "Yemen food insecurity deepens",
+            "2026-10-05",
+            "ACAPS",
+            "javascript:alert(1)",
+            '["Yemen"]',
+            '["Food Security"]',
+            "HTML",
+            "English",
+            0,
+            1,
+            0,
+            1,
+            "2026-10-06T06:10:00",
+        ),
+    ]
+    conn.executemany(
+        "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        rows,
+    )
+    conn.executemany(
+        "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) VALUES (?,?,?,?,?)",
+        [
+            (1, 0, "html", "Cholera cases rose sharply in Khartoum and Blue Nile states.", 60),
+            (1, 1, "html", "WHO and partners scaled up oral cholera vaccination campaigns.", 60),
+            (2, 0, "pdf", "Over 3.1 million people remain displaced across Sudan.", 50),
+            (3, 0, "html", "IPC phase 4 conditions reported in several Yemeni governorates.", 60),
+        ],
+    )
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    monkeypatch.setenv("MCP_CORPUS_DB_PATH", str(path))
+    return path
+
+
+# ── Search ─────────────────────────────────────────────────────────────────
+
+
+def test_search_returns_cited_passages(corpus_db):
+    result = corpus.search("cholera")
+    assert result["mode"] == "fts"
+    assert result["items"], "expected matches"
+    item = result["items"][0]
+    for field in ("source_name", "url", "published_at", "retrieved_at", "snippet"):
+        assert field in item
+    assert item["source_name"] == "OCHA"
+    assert item["url"].startswith("https://")
+    assert item["report_id"] == 1
+    assert len(item["snippet"]) <= 400
+
+
+def test_search_snippet_is_capped(corpus_db):
+    long_text = "cholera " * 300
+    conn = sqlite3.connect(str(corpus_db))
+    conn.execute(
+        "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) VALUES (2,5,'pdf',?,?)",
+        (long_text, len(long_text)),
+    )
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    items = corpus.search("cholera", max_snippet=120)["items"]
+    assert items and all(len(i["snippet"]) <= 120 for i in items)
+
+
+def test_search_country_filter(corpus_db):
+    sudan = corpus.search("cholera OR IPC OR displaced", filters=corpus.SearchFilters(countries=["Sudan"]))
+    assert sudan["items"]
+    assert all("Sudan" in i["countries"] or i["report_id"] in (1, 2) for i in sudan["items"])
+
+
+def test_search_publisher_filter(corpus_db):
+    result = corpus.search("displaced", filters=corpus.SearchFilters(sources=["UNHCR"]))
+    assert [i["source_name"] for i in result["items"]] == ["UNHCR"]
+
+
+def test_search_date_filter(corpus_db):
+    result = corpus.search(
+        "cholera OR displaced OR IPC",
+        filters=corpus.SearchFilters(date_from="2026-11-01"),
+    )
+    assert result["items"]
+    assert all(i["published_at"] >= "2026-11-01" for i in result["items"])
+
+
+def test_search_like_fallback_when_no_fts(tmp_path, monkeypatch):
+    path = tmp_path / "plain.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    conn.execute(
+        "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+        "VALUES (1,'x','2026-11-01','OCHA','https://rw.test/1','[\"Sudan\"]','[]','HTML','English',0,1,0,1,'2026-11-01T00:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) "
+        "VALUES (1,0,'html','flooding affected thousands in Sudan',42)"
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("MCP_CORPUS_DB_PATH", str(path))
+    result = corpus.search("flooding")
+    assert result["mode"] == "like"
+    assert len(result["items"]) == 1
+
+
+def test_search_empty_query_and_missing_db(tmp_path, monkeypatch):
+    assert corpus.search("")["items"] == []
+    monkeypatch.setenv("MCP_CORPUS_DB_PATH", str(tmp_path / "missing.db"))
+    assert corpus.search("anything")["items"] == []
+
+
+def test_index_status_reports_mismatch(tmp_path, monkeypatch):
+    path = tmp_path / "reliefweb.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    conn.execute(
+        "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+        "VALUES (1,'t','2026-01-01','OCHA','https://x','[\"Sudan\"]','[]','HTML','English',0,1,0,1,'2026-01-01T00:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO chunks (report_id,chunk_index,source_type,content,char_count) VALUES (1,0,'html','text',4)"
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("MCP_CORPUS_DB_PATH", str(path))
+    conn = corpus.connect(readonly=True)
+    status = corpus.index_status(conn)
+    conn.close()
+    assert status == {"available": False, "chunks": 1, "indexed": 0}
+
+
+def test_rebuild_is_idempotent(corpus_db):
+    conn = sqlite3.connect(str(corpus_db))
+    first = corpus.rebuild(conn)
+    second = corpus.rebuild(conn)
+    conn.close()
+    assert first == second
+
+
+# ── Reports ────────────────────────────────────────────────────────────────
+
+
+def test_list_reports_and_get_report(corpus_db):
+    listed = reports.list_reports(limit=10)
+    assert listed["total"] == 3
+    assert listed["items"][0]["published_at"] == "2026-11-20"  # newest first
+    item = reports.get_report(2)
+    assert item["publisher"] == "UNHCR"
+    assert item["countries"] == ["Sudan"]
+    assert reports.get_report(9999) is None
+
+
+def test_list_reports_strips_unsafe_urls(corpus_db):
+    yemen = reports.list_reports(country="Yemen")["items"]
+    assert yemen and yemen[0]["url"] == ""  # javascript: scheme stripped
+
+
+# ── SITREP artifacts ───────────────────────────────────────────────────────
+
+
+def test_sitrep_artifacts(tmp_path, monkeypatch):
+    out = tmp_path / "output"
+    sitreps = out / "reports"
+    sitreps.mkdir(parents=True)
+    (sitreps / "sudan-2026.json").write_text(
+        json.dumps(
+            {
+                "title": "Sudan SITREP",
+                "country": "Sudan",
+                "generated_at": "2026-11-30T06:00:00",
+                "sections": [{"title": "Overview", "body": "Cholera spread."}],
+                "citations": [{"url": "https://rw.test/1"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MCP_OUTPUT_DIR", str(out))
+    listed = reports.list_sitreps()
+    assert listed["total"] == 1 and listed["items"][0]["sitrep_id"] == "sudan-2026"
+    full = reports.get_sitrep("sudan-2026")
+    assert full["sections"][0]["title"] == "Overview"
+    assert reports.get_sitrep("../etc/passwd") is None
+
+
+def test_sitrep_list_empty_when_missing_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("MCP_OUTPUT_DIR", str(tmp_path / "nope"))
+    assert reports.list_sitreps()["items"] == []
+
+
+# ── Indicators ─────────────────────────────────────────────────────────────
+
+
+@pytest.fixture()
+def indicator_store(tmp_path, monkeypatch):
+    from datasources import indicators as store
+
+    db = tmp_path / "indicators.db"
+    monkeypatch.setattr(store, "db_path", lambda: str(db), raising=False)
+    store.reset_schema_cache()
+    store.store_points(
+        [
+            store.IndicatorPoint(
+                source="iom_dtm",
+                indicator="dtm_idp_caseload",
+                country_iso3="SDN",
+                value=3061922,
+                unit="individuals",
+                measure_type="stock",
+                source_tier="tier_1_core",
+                as_of_date="2026-01-31",
+                round="3",
+            ),
+            store.IndicatorPoint(
+                source="fts",
+                indicator="fts_requirements_revised",
+                country_iso3="SDN",
+                value=2.87e9,
+                unit="USD",
+                measure_type="flow",
+                source_tier="tier_1_core",
+                as_of_date="2026-12-31",
+            ),
+            store.IndicatorPoint(
+                source="gdelt",
+                indicator="news_tone",
+                country_iso3="SDN",
+                value=-3.1,
+                unit="",
+                measure_type="signal",
+                source_tier="tier_3_telemetry",
+                as_of_date="2026-11-30",
+            ),
+        ]
+    )
+    yield store
+    store.reset_schema_cache()
+
+
+def test_series_is_tier_labelled(indicator_store):
+    result = indicators.series(indicators.SeriesQuery(country_iso3="SDN"))
+    assert len(result["points"]) == 3
+    assert result["mixed_tiers"] is True
+    assert {p["tier"] for p in result["points"]} == {
+        "tier_1_core",
+        "tier_3_telemetry",
+    }
+    assert "never mix" in result["tier_note"]
+
+
+def test_series_tier_filter(indicator_store):
+    result = indicators.series(indicators.SeriesQuery(country_iso3="SDN", tier="tier_1_core"))
+    assert {p["tier"] for p in result["points"]} == {"tier_1_core"}
+    assert result["mixed_tiers"] is False
+
+
+def test_series_indicator_filter(indicator_store):
+    result = indicators.series(indicators.SeriesQuery(country_iso3="SDN", indicators=("dtm_idp_caseload",)))
+    assert [p["indicator"] for p in result["points"]] == ["dtm_idp_caseload"]
+
+
+def test_available_reports_volumes(indicator_store):
+    data = indicators.available()
+    assert data["points"] == 3
+    assert data["by_tier"]["tier_1_core"] == 2
+
+
+# ── Country brief ──────────────────────────────────────────────────────────
+
+
+def test_country_brief_wraps_generator(monkeypatch):
+    import sys
+    import types
+
+    module = types.ModuleType("sitrep.country_summary")
+    calls = {"n": 0}
+
+    def generate_country_summary(iso3):
+        calls["n"] += 1
+        return {"country": iso3, "summary": "ok"}
+
+    module.generate_country_summary = generate_country_summary
+    monkeypatch.setitem(sys.modules, "sitrep.country_summary", module)
+    briefs._CACHE.clear()
+
+    first = briefs.country_brief("SDN")
+    second = briefs.country_brief("SDN")
+    assert first["ok"] is True and first["cache_hit"] is False
+    assert second["cache_hit"] is True
+    assert calls["n"] == 1  # cached
+
+
+def test_country_brief_validates_iso3():
+    assert briefs.country_brief("Sudan")["ok"] is False
+    assert "ISO3" in briefs.country_brief("Sudan")["error"]
+
+
+def test_country_brief_failure_is_structured(monkeypatch):
+    import sys
+    import types
+
+    module = types.ModuleType("sitrep.country_summary")
+
+    def boom(_iso3):
+        raise RuntimeError("network down")
+
+    module.generate_country_summary = boom
+    monkeypatch.setitem(sys.modules, "sitrep.country_summary", module)
+    briefs._CACHE.clear()
+    result = briefs.country_brief("YEM")
+    assert result["ok"] is False
+    assert "unavailable" in result["error"]
+
+
+# ── Response shaping ───────────────────────────────────────────────────────
+
+
+def test_envelope_wraps_untrusted_note_and_caps():
+    items = [{"id": i, "text": "x" * 100} for i in range(50)]
+    payload = response.envelope(items, max_chars=1000)
+    assert payload["data"]
+    assert "untrusted source material" in payload["note"]
+    assert payload["truncated"] is True
+    assert response.decode_cursor(payload["next_cursor"]) == len(payload["data"])
+
+
+def test_envelope_without_truncation_has_no_cursor():
+    payload = response.envelope([{"id": 1}])
+    assert "next_cursor" not in payload
+    assert "truncated" not in payload
+
+
+def test_snippet_and_url_hygiene():
+    assert len(response.snippet("y " * 900, 50)) <= 50
+    assert response.clean_url("javascript:alert(1)") == ""
+    assert response.clean_url("https://ok.test/x") == "https://ok.test/x"
+    assert (
+        response.citation(
+            source_name="OCHA",
+            url="ftp://x",
+            published_at="2026-11-20T00:00:00",
+            retrieved_at="2026-11-21T06:00:00",
+            text="hi",
+        )["url"]
+        == ""
+    )
+
+
+def test_cursor_roundtrip_and_garbage():
+    assert response.decode_cursor(response.encode_cursor(42)) == 42
+    assert response.decode_cursor("not-base64") == 0
+    assert response.decode_cursor(None) == 0

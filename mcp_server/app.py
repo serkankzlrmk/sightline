@@ -143,6 +143,15 @@ def create_app(settings: Settings | None = None) -> FastMCP:
     """Build the FastMCP instance with OAuth routes and transport protection."""
     settings = settings or Settings()
 
+    # The read layer resolves the corpus path from the environment; keep it in
+    # sync with this service's settings so both point at the read-only mount.
+    import os as _os
+
+    if settings.corpus_db_path:
+        _os.environ.setdefault("MCP_CORPUS_DB_PATH", settings.corpus_db_path)
+    if settings.indicators_db_path:
+        _os.environ.setdefault("MCP_INDICATORS_DB_PATH", settings.indicators_db_path)
+
     missing = settings.ensure_data_paths()
     if missing:
         logger.warning("MCP: data files not found (tools will return empty results): %s", missing)

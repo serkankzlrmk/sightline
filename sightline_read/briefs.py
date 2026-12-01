@@ -1,0 +1,73 @@
+"""
+sightline_read.briefs — country intelligence card for the MCP surface.
+
+Wraps the existing product generator (`sitrep.country_summary`) with a small
+TTL cache. The paused country-summary cron is irrelevant here: the card is built
+on demand from live sources when the cache is cold.
+
+Network access happens inside the wrapped function; failures are returned as a
+structured error so an LLM can explain them instead of seeing a stack trace.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+
+logger = logging.getLogger(__name__)
+
+_CACHE: dict[str, tuple[float, dict]] = {}
+_LOCK = threading.Lock()
+_TTL_S = float(__import__("os").getenv("MCP_BRIEF_CACHE_TTL", "3600"))
+
+
+def _cache_get(key: str):
+    import time
+
+    with _LOCK:
+        hit = _CACHE.get(key)
+        if hit and (time.time() - hit[0]) < _TTL_S:
+            return hit[1]
+        _CACHE.pop(key, None)
+        return None
+
+
+def _cache_set(key: str, value: dict) -> None:
+    import time
+
+    with _LOCK:
+        _CACHE[key] = (time.time(), value)
+
+
+def country_brief(country: str) -> dict:
+    """Return {"ok": bool, "country":..., "brief": {...}|None, "error": str}."""
+    iso = (country or "").strip().upper()
+    if len(iso) != 3:
+        return {"ok": False, "country": iso, "brief": None, "error": "country must be an ISO3 code"}
+    cached = _cache_get(iso)
+    if cached is not None:
+        return {**cached, "cache_hit": True}
+    try:
+        from sitrep.country_summary import generate_country_summary
+
+        brief = generate_country_summary(iso)
+        if not isinstance(brief, dict):
+            raise TypeError("country summary returned an unexpected shape")
+        payload = {"ok": True, "country": iso, "brief": brief, "error": ""}
+    except ImportError:
+        return {
+            "ok": False,
+            "country": iso,
+            "brief": None,
+            "error": "country brief generator is not available in this deployment",
+        }
+    except Exception as exc:  # noqa: BLE001 — upstream/network failures are data, not crashes
+        logger.warning("country brief failed for %s: %s", iso, exc)
+        return {
+            "ok": False,
+            "country": iso,
+            "brief": None,
+            "error": f"country brief unavailable right now ({type(exc).__name__})",
+        }
+    _cache_set(iso, payload)
+    return {**payload, "cache_hit": False}

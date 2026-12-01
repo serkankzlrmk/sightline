@@ -128,5 +128,19 @@ checks and resources/prompts).
   all 14 steps (register → authorize → consent → code+PKCE → token → initialize
   → tools/list → 401 challenge → refresh rotation → old-refresh rejection →
   revoke → revoked-token rejection).
-- Next: T1 read layer + T4 tools (the catalogue that makes MCP useful), then
-  T2 deployment wiring (container + Caddy) once auth is ready to expose.
+- 2026-12-01 — **T1 read layer shipped** (`sightline_read/`): FTS5 index over
+  `chunks` with sync triggers + LIKE fallback, ranked cited search with
+  country/publisher/date filters, report metadata, SITREP artifacts,
+  tier-labelled indicator series, cached country briefs, and shared response
+  shaping (untrusted-data envelope, 400-char snippets, size cap + cursor,
+  URL-scheme hygiene).
+- 2026-12-01 — **T4 catalogue shipped**: `search_evidence`, `list_reports`,
+  `get_report`, `get_funding_and_displacement`, `list_sitreps`, `get_sitrep`,
+  `get_country_brief`, `get_index_status` (+ `get_quota_status`) with
+  LLM-facing descriptions and strict argument validation.
+  **Live proof:** with a fixture corpus served over real HTTP, `search_evidence`
+  returned a cited passage (source, URL, dates, snippet) in FTS mode with the
+  untrusted-data note and index status.
+  Index build tool: `scripts/build_fts_index.py` (`--check` for CI/ops).
+- Next: T5 quotas/audit (so the catalogue is safe to expose), then T2
+  deployment wiring (container + Caddy route), then T6/T7/T8.

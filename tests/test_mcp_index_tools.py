@@ -1,0 +1,157 @@
+"""
+Tests for the MCP index tool catalogue (T4) — schemas, citations, caps.
+
+Tools are exercised through the FastMCP app, exactly like a client would call
+them, against fixture databases.
+"""
+
+import asyncio
+import json
+import sqlite3
+
+import pytest
+
+from mcp_server.app import create_app
+from mcp_server.settings import Settings
+
+CORPUS_SCHEMA = """
+CREATE TABLE reports (
+    report_id INTEGER PRIMARY KEY, title TEXT NOT NULL, date TEXT, source TEXT, url TEXT,
+    countries TEXT, themes TEXT, format_type TEXT, language TEXT,
+    has_pdf INTEGER DEFAULT 0, has_content INTEGER DEFAULT 0, pdf_pages INTEGER DEFAULT 0,
+    total_chunks INTEGER DEFAULT 0, ingested_at TEXT NOT NULL
+);
+CREATE TABLE chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER NOT NULL, chunk_index INTEGER NOT NULL,
+    source_type TEXT NOT NULL, content TEXT NOT NULL, char_count INTEGER,
+    UNIQUE (report_id, chunk_index)
+);
+"""
+
+
+@pytest.fixture()
+def corpus_db(tmp_path, monkeypatch):
+    path = tmp_path / "reliefweb.db"
+    from sightline_read import corpus
+
+    conn = sqlite3.connect(path)
+    conn.executescript(CORPUS_SCHEMA)
+    conn.execute(
+        "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+        "VALUES (1,'Sudan cholera update','2026-11-20','OCHA','https://rw.test/1',"
+        "'[\"Sudan\"]','[\"Health\"]','HTML','English',0,1,0,1,'2026-11-21T06:10:00')"
+    )
+    conn.execute(
+        "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) "
+        "VALUES (1,0,'html','Cholera cases rose sharply in Khartoum.',40)"
+    )
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    monkeypatch.setenv("MCP_CORPUS_DB_PATH", str(path))
+    return path
+
+
+@pytest.fixture()
+def app_with_corpus(corpus_db):
+    return create_app(Settings(dev_mode=True, corpus_db_path=str(corpus_db)))
+
+
+def _call(app, name, args=None):
+    async def go():
+        return await app.call_tool(name, args or {})
+
+    result = asyncio.run(go())
+    # FastMCP returns (list[TextContent], metadata_dict) for tool calls.
+    if isinstance(result, tuple):
+        result = result[0]
+    if not isinstance(result, list):
+        result = [result]
+    text = "".join(getattr(block, "text", "") or "" for block in result)
+    return json.loads(text) if text.strip().startswith("{") else text
+
+
+def test_tool_catalogue_complete(app_with_corpus):
+    async def go():
+        return await app_with_corpus.list_tools()
+
+    names = {t.name for t in asyncio.run(go())}
+    expected = {
+        "search_evidence",
+        "list_reports",
+        "get_report",
+        "get_funding_and_displacement",
+        "list_sitreps",
+        "get_sitrep",
+        "get_country_brief",
+        "get_index_status",
+        "get_quota_status",
+    }
+    assert expected <= names
+
+
+def test_search_evidence_returns_citations(app_with_corpus):
+    payload = _call(app_with_corpus, "search_evidence", {"query": "cholera"})
+    assert payload["data"], payload
+    item = payload["data"][0]
+    assert item["source_name"] == "OCHA"
+    assert item["url"] == "https://rw.test/1"
+    assert item["published_at"] == "2026-11-20"
+    assert "untrusted source material" in payload["note"]
+    assert payload["mode"] == "fts"
+
+
+def test_search_evidence_country_filter(app_with_corpus):
+    payload = _call(app_with_corpus, "search_evidence", {"query": "cholera", "countries": "Yemen"})
+    assert payload["data"] == []
+
+
+def test_list_reports_and_get_report(app_with_corpus):
+    listed = _call(app_with_corpus, "list_reports", {"limit": 5})
+    assert listed["total"] == 1
+    item = _call(app_with_corpus, "get_report", {"report_id": 1})
+    assert item["data"][0]["report_id"] == 1
+    missing = _call(app_with_corpus, "get_report", {"report_id": 424242})
+    assert missing["ok"] is False
+
+
+def test_unknown_tool_inputs_are_rejected(app_with_corpus):
+    """Bad arguments must surface an actionable error, never a silent success."""
+    try:
+        result = _call(app_with_corpus, "get_report", {"nonexistent": 1})
+    except Exception as exc:  # noqa: BLE001 — either style is acceptable, see below
+        assert "nonexistent" in str(exc).lower() or "error" in str(exc).lower()
+        return
+    # FastMCP may return the validation error as content instead of raising.
+    text = json.dumps(result) if not isinstance(result, str) else result
+    assert "error" in text.lower() or "unexpected" in text.lower()
+
+
+def test_funding_tool_returns_tier_note(app_with_corpus):
+    payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
+    assert "tier_note" in payload
+    assert payload["country_iso3"] == "SDN"
+    assert isinstance(payload["data"], list)
+
+
+def test_index_status_tool(app_with_corpus):
+    payload = _call(app_with_corpus, "get_index_status")
+    assert payload["ok"] is True
+    assert payload["corpus"]["reports"] >= 1
+    assert "search_index" in payload and "tier_note" in json.dumps(payload["indicators"])
+
+
+def test_sitrep_tools_graceful_without_artifacts(app_with_corpus, tmp_path, monkeypatch):
+    monkeypatch.setenv("MCP_OUTPUT_DIR", str(tmp_path / "no-output"))
+    listed = _call(app_with_corpus, "list_sitreps", {})
+    assert listed["data"] == []
+    missing = _call(app_with_corpus, "get_sitrep", {"sitrep_id": "nope"})
+    assert missing["ok"] is False
+
+
+def test_country_brief_error_is_actionable(app_with_corpus):
+    payload = _call(app_with_corpus, "get_country_brief", {"country": "SDN"})
+    assert payload["ok"] is True or "error" in payload
+    if not payload.get("ok"):
+        assert isinstance(payload["error"], str) and payload["error"]
