@@ -72,6 +72,22 @@ docker exec sightline python scripts/prepare_corpus.py --index-only
 Run after ingest changes or before exposing a new consumer. Consumers read the
 `v_*` views and the read layer, never raw tables (docs/DATA_MODEL.md).
 
+## Backups
+
+`deploy/backup.sh` runs nightly at 03:00 UTC from the host and must stay in sync
+with the release (it reads the live Docker volumes, so it cannot run inside the
+container). The deploy copies the release's `deploy/backup.sh` onto
+`/opt/reliefagent/current/deploy/backup.sh` and the next run picks it up.
+
+Backed up: `reliefweb`, `chats`, `growth`, `errors`, `indicators` (from the data
+volume), `mcp_oauth` + `mcp_events` (from `mcp_state`), the Chroma directory, the
+output directory and the production `.env`. Verify with:
+
+```bash
+sudo bash /opt/reliefagent/current/deploy/backup.sh
+ls -t /opt/reliefagent/backups | head -8    # expect indicators_*, mcp_*_*.db
+```
+
 ## Data quality gates
 
 Run after every ingest or before a deploy that touches data paths:

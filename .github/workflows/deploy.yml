@@ -202,6 +202,11 @@ jobs:
             # Caddy so the mount picks up the new file.
             docker create --name caddyfile-src ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest >/dev/null 2>&1 || true
             docker cp caddyfile-src:/app/Caddyfile /opt/reliefagent/current/Caddyfile 2>/dev/null || true
+            # The nightly backup cron runs /opt/reliefagent/current/deploy/backup.sh
+            # (host-side, because it reads Docker volumes). Refresh it from the
+            # release so new stores (indicators, mcp_state) are actually backed up.
+            docker cp caddyfile-src:/app/deploy/backup.sh /opt/reliefagent/current/deploy/backup.sh 2>/dev/null || true
+            chmod +x /opt/reliefagent/current/deploy/backup.sh 2>/dev/null || true
             docker rm -f caddyfile-src >/dev/null 2>&1 || true
             docker restart sightline-caddy || true
 
