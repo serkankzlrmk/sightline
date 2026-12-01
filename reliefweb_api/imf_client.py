@@ -63,7 +63,7 @@ class IMFClient:
         self.timeout = timeout or IMF_TIMEOUT
         self._cache = _TTLCache(ttl=cache_ttl or IMF_CACHE_TTL)
         self._client = requests.Session()
-        self._client.headers.update({"User-Agent": "Sightline/1.3 (humanitarian intelligence)"})
+        self._client.headers.update({"User-Agent": "SightlineBot/1.3 (+https://sightlinehumanitarian.com)"})
 
     def indicator_series(self, indicator: str, iso3: str) -> dict:
         indicator = (indicator or "NGDP_RPCH").upper()

@@ -56,7 +56,7 @@ class FrankfurterClient:
         self.timeout = timeout or FRANKFURTER_TIMEOUT
         self._cache = _TTLCache(ttl=cache_ttl or FRANKFURTER_CACHE_TTL)
         self._client = requests.Session()
-        self._client.headers.update({"User-Agent": "Sightline/1.3 (humanitarian intelligence)"})
+        self._client.headers.update({"User-Agent": "SightlineBot/1.3 (+https://sightlinehumanitarian.com)"})
 
     def _cached_get(self, path: str, params: dict | None = None) -> dict:
         key = f"{path}:{sorted((params or {}).items())}"
@@ -83,20 +83,52 @@ class FrankfurterClient:
 
     def rate(self, base: str, quote: str) -> dict:
         result = self.latest(base, [quote])
-        if not result.get("ok"):
-            return result
-        rates = (result["data"] or {}).get("rates") or {}
+        rates = (result.get("data") or {}).get("rates") or {} if result.get("ok") else {}
         value = rates.get((quote or "").upper())
+        if value is not None:
+            return {
+                "ok": True,
+                "base": (base or "").upper(),
+                "quote": (quote or "").upper(),
+                "rate": float(value),
+                "date": result["data"].get("date", ""),
+                "source": "Frankfurter (ECB reference)",
+                "tier": "tier_1_core",
+            }
+        # ECB reference covers ~30 currencies; humanitarian currencies (SDG, SOS,
+        # AFN, …) are not in it. Fall back to a keyless aggregated feed and label
+        # the result honestly (it is reference-grade, not ECB).
+        return self._fallback_rate(base, quote)
+
+    def _fallback_rate(self, base: str, quote: str) -> dict:
+        base = (base or "USD").upper()
+        quote = (quote or "").upper()
+        key = f"fallback:{base}:{quote}"
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        try:
+            resp = self._client.get(f"https://open.er-api.com/v6/latest/{base}", timeout=self.timeout)
+            if resp.status_code != 200:
+                return {"ok": False, "error": f"no ECB rate for {base}->{quote} and fallback HTTP {resp.status_code}"}
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"no ECB rate for {base}->{quote}; fallback failed: {exc}"}
+        value = (data.get("rates") or {}).get(quote)
         if value is None:
             return {"ok": False, "error": f"no rate for {base}->{quote}"}
-        return {
+        payload = {
             "ok": True,
-            "base": (base or "").upper(),
-            "quote": (quote or "").upper(),
+            "base": base,
+            "quote": quote,
             "rate": float(value),
-            "date": result["data"].get("date", ""),
-            "source": "Frankfurter (ECB reference)",
+            "date": (data.get("time_last_update_utc") or "")[:16],
+            "source": "open.er-api (aggregated reference; ECB does not cover this currency)",
+            "tier": "tier_2_context",
+            "note": "Aggregated reference rate — prefer ECB values where available and state the source when quoting.",
         }
+        self._cache.set(key, payload)
+        return payload
 
 
 _client: FrankfurterClient | None = None

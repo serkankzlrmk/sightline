@@ -62,7 +62,7 @@ class EONETClient:
         self.timeout = timeout or EONET_TIMEOUT
         self._cache = _TTLCache(ttl=cache_ttl or EONET_CACHE_TTL)
         self._client = requests.Session()
-        self._client.headers.update({"User-Agent": "Sightline/1.3 (humanitarian intelligence)"})
+        self._client.headers.update({"User-Agent": "SightlineBot/1.3 (+https://sightlinehumanitarian.com)"})
 
     def _get(self, path: str, params: dict | None = None) -> dict:
         key = f"{path}:{sorted((params or {}).items())}"

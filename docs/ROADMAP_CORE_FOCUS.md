@@ -78,8 +78,10 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
       indicators; three keyless additions are wired into the agent —
       **Frankfurter FX** (tier_1 rate), **NASA EONET** (tier_3 telemetry) and
       **IMF DataMapper** (tier_2 index; projections separated from observed
-      years). 12 hermetic tests; live calls verified (USD→TRY 50.833 on
-      2026-12-01, EONET wildfire event, IMF SDN growth 7.0 for 2026).
+      years). 14 hermetic tests; live calls verified (USD→TRY 50.833 on
+      2026-12-01; SDG via aggregated fallback 454.36 labelled tier_2; EONET
+      wildfire event; IMF SDN growth 7.0 for 2026). IMF's WAF rejects plain
+      'Sightline/1.3' agents — a contact-URL bot UA is required and now used.
 - **Done:** IOM DTM (remote MCP) + OCHA FTS are ingesting tier_1 points into
   `indicators.db`; the agent has tier-aware read tools (`query_indicators`).
 - Keyless/machine-readable first (OCHA 3W, INFORM, IPC/FSIN, DTM…), licensed second.

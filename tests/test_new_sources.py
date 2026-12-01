@@ -34,6 +34,22 @@ class FakeSession:
         return self._response
 
 
+class RoutingSession:
+    """Returns a different response per URL substring (for fallback tests)."""
+
+    def __init__(self, routes: dict):
+        self.routes = routes
+        self.headers = {}
+        self.calls = []
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append(url)
+        for needle, response in self.routes.items():
+            if needle in url:
+                return response
+        return FakeResponse({"error": "no route"}, status_code=500)
+
+
 def _client(module, fake):
     client_cls = {
         frankfurter_client: frankfurter_client.FrankfurterClient,
@@ -81,7 +97,8 @@ def test_fx_http_error_is_not_cached(monkeypatch):
     first = json.loads(fx_rate.invoke({"base": "USD", "quote": "EUR"}))
     second = json.loads(fx_rate.invoke({"base": "USD", "quote": "EUR"}))
     assert first["ok"] is False and second["ok"] is False
-    assert len(fake.calls) == 2  # error was retried, not cached
+    # Neither the ECB error nor the fallback error is cached: 2 requests per call.
+    assert len(fake.calls) == 4
 
 
 def test_fx_unknown_symbol(monkeypatch):
@@ -90,6 +107,45 @@ def test_fx_unknown_symbol(monkeypatch):
     payload = json.loads(fx_rate.invoke({"base": "USD", "quote": "XXX"}))
     assert payload["ok"] is False
     assert "no rate" in payload["error"]
+
+
+def test_fx_falls_back_for_currency_outside_ecb(monkeypatch):
+    """Humanitarian currencies (e.g. SDG) are absent from ECB; fall back honestly."""
+    session = RoutingSession(
+        {
+            "frankfurter.dev": FakeResponse({"message": "not found"}, status_code=404),
+            "open.er-api.com": FakeResponse(
+                {
+                    "result": "success",
+                    "time_last_update_utc": "Tue, 01 Dec 2026 00:02:31 +0000",
+                    "rates": {"SDG": 454.35},
+                }
+            ),
+        }
+    )
+    client = frankfurter_client.FrankfurterClient(base_url="https://api.frankfurter.dev/v1", cache_ttl=60)
+    client._client = session
+    monkeypatch.setattr(frankfurter_client, "_client", client)
+    payload = json.loads(fx_rate.invoke({"base": "USD", "quote": "SDG"}))
+    assert payload["ok"] is True
+    assert payload["rate"] == 454.35
+    assert payload["tier"] == "tier_2_context"
+    assert "aggregated" in payload["source"].lower()
+    # The fallback result is cached; the ECB miss is retried (errors are not cached).
+    fx_rate.invoke({"base": "USD", "quote": "SDG"})
+    assert len(session.calls) == 3  # ECB, fallback, ECB again (fallback from cache)
+
+
+def test_clients_send_a_contact_bot_user_agent():
+    """IMF's WAF rejects plain 'Sightline/1.3'; a contact-URL bot UA is accepted."""
+    for cls in (
+        frankfurter_client.FrankfurterClient,
+        eonet_client.EONETClient,
+        imf_client.IMFClient,
+    ):
+        client = cls(base_url="https://fake.test", cache_ttl=60)
+        ua = client._client.headers.get("User-Agent", "")
+        assert "SightlineBot" in ua and "sightlinehumanitarian.com" in ua
 
 
 # ── EONET ──────────────────────────────────────────────────────────────────
