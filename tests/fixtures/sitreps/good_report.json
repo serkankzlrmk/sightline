@@ -1,0 +1,46 @@
+{
+  "file_name": "Sudan_Sudan",
+  "country": "Sudan",
+  "summary": "Sudan remains in a severe humanitarian crisis, with 8.9 million people internally displaced and 2.1 million refugees hosted in neighbouring countries [1]. Displacement continues from Darfur and Kordofan, where 42,000 new arrivals were recorded in October [2]. Food insecurity has deepened: 4.8 million people face IPC phase 4 conditions, and global acute malnutrition prevalence reached 16 percent in North Darfur [1]. Health facilities are overstretched, with only 38 percent of clinics fully functional and cholera cases reported in six states [3]. Water and sanitation coverage has fallen, leaving 3.2 million people without safe water access [2]. The humanitarian response plan requires USD 4.1 billion, of which 1.6 billion is funded, leaving a funding gap of 2.5 billion [4]. Partners reached 5.2 million people with food assistance and 1.1 million with health services during the response period [3]. Access constraints persist: 14 humanitarian convoys were denied movement in September, and insecurity restricts operations in three localities [2]. Overall, the response is constrained by funding and access, and needs continue to outpace assistance across all sectors [4]. Sector coordination is active through the WASH, health, food security and protection clusters, with weekly reporting from 60 partners [3]. Protection risks remain elevated for women and children, and reporting indicates rising displacement from rural areas toward urban centres [1].",
+  "narrative_sources": {
+    "cluster_titles": [
+      "Sudan Displacement",
+      "Sudan Nutrition",
+      "Sudan WASH"
+    ],
+    "exec_summary_used": true,
+    "0": {
+      "title": "Sudan Humanitarian Needs and Response Plan 2026",
+      "url": "https://reliefweb.int/report/sudan/hnr2026"
+    },
+    "1": {
+      "title": "IOM DTM Sudan \u2014 Round 12",
+      "url": "https://dtm.iom.int/sudan"
+    },
+    "2": {
+      "title": "ACAPS Sudan Analysis",
+      "url": "https://www.acaps.org/sudan"
+    },
+    "3": {
+      "title": "OCHA Sudan Situation Report",
+      "url": "https://reliefweb.int/report/sudan/sitreps"
+    },
+    "4": {
+      "title": "OCHA FTS Sudan 2026",
+      "url": "https://fts.unocha.org/sudan"
+    }
+  },
+  "hdx_data": {
+    "country": "Sudan",
+    "country_code": "SDN",
+    "summary": {}
+  },
+  "clusters": [
+    {
+      "title": "Sudan Displacement"
+    },
+    {
+      "title": "Sudan Nutrition"
+    }
+  ]
+}

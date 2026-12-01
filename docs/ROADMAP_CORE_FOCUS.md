@@ -91,6 +91,10 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
   image builds, `/app` + `/api/health` + SITREP + chat verified live.
 
 ### Phase 4 — SITREP specialization
+- [x] **Eval harness** (`sitrep_eval/`, `scripts/sitrep_eval.py`,
+      `docs/SITREP_EVAL.md`): 9 deterministic checks, weighted 0-100 score,
+      directory regression mode, exit code 1 below threshold. Baseline: the real
+      Afghanistan artifact scores 97.1/100 (numeric grounding 22/26).
 - Quality bar: evidence-bound citations, structured sections, country coverage
   matrix, regression eval on a fixed country set.
 - SITREP eval harness (quality + grounding), stored results, admin view.
