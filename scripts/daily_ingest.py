@@ -326,7 +326,18 @@ def main():
     log.info("  Purged (SQL):  %d", purge_result["reports_purged"])
     log.info("  Purged (Vec):  %d", purge_result["chunks_purged_chroma"])
     log.info("=" * 60)
-    return 1 if ingest_result.get("errors", 0) > 0 else 0
+    # Exit code policy: a single flaky report must not mark the whole run as
+    # failed — the daily scheduler gates enrichment + IndexNow on this exit
+    # code, so `errors > 0` previously skipped the entire day's digests for
+    # one bad PDF (real prod incident 2026-11-29/30).
+    ingested = ingest_result.get("ingested", 0)
+    errors = ingest_result.get("errors", 0)
+    if errors > 0 and ingested == 0:
+        log.error("Ingest produced 0 reports with %d error(s) — treating as failure", errors)
+        return 1
+    if errors > 0:
+        log.warning("Ingest completed with %d partial error(s) — continuing (non-fatal)", errors)
+    return 0
 
 
 if __name__ == "__main__":

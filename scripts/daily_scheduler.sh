@@ -16,23 +16,29 @@ while :; do
       yesterday=$(date -u +%F)
     fi
     echo "[daily] ingesting text for $yesterday"
+    # Do NOT gate the downstream steps on the ingest exit code. Enrichment has
+    # its own ingest-success gate (_ingest_succeeded_recently), and a single
+    # flaky report previously aborted the whole day's digests via `set -e`/if.
     if python scripts/daily_ingest.py --date "$yesterday" --no-purge; then
-      if [ -f scripts/daily_visual_pipeline.py ]; then
-        echo "[daily] visual enrichment for $yesterday"
-        python scripts/daily_visual_pipeline.py --date "$yesterday" --r2-required || true
-      fi
-      # Daily content enrichment (ACAPS-style digests). Never fails the
-      # scheduler block (D2): '|| true' + status file for /api/health.
-      if [ -f scripts/daily_content_enrichment.py ]; then
-        echo "[daily] content enrichment for $yesterday"
-        python scripts/daily_content_enrichment.py --date "$yesterday" || true
-      fi
-      # Ping IndexNow so the fresh digest URLs reach Bing/Seznam minutes
-      # after generation instead of waiting for discovery.
-      python scripts/notify_indexnow.py --days 3 || true
+      ingest_status=ok
     else
-      echo "[daily] ingest failed; visual enrichment skipped" >&2
+      ingest_status=failed
+      echo "[daily] ingest reported failure — downstream steps will decide with their own gates" >&2
     fi
+
+    if [ "$ingest_status" = "ok" ] && [ -f scripts/daily_visual_pipeline.py ]; then
+      echo "[daily] visual enrichment for $yesterday"
+      python scripts/daily_visual_pipeline.py --date "$yesterday" --r2-required || true
+    fi
+    # Daily content enrichment (ACAPS-style digests). Never fails the
+    # scheduler block (D2): '|| true' + status file for /api/health.
+    if [ -f scripts/daily_content_enrichment.py ]; then
+      echo "[daily] content enrichment for $yesterday (ingest: $ingest_status)"
+      python scripts/daily_content_enrichment.py --date "$yesterday" || true
+    fi
+    # Ping IndexNow so the fresh digest URLs reach Bing/Seznam minutes
+    # after generation instead of waiting for discovery.
+    python scripts/notify_indexnow.py --days 3 || true
     rmdir /tmp/sightline-daily-ingest.lock 2>/dev/null || true
   fi
 done
