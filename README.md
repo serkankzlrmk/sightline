@@ -305,6 +305,10 @@ rollback restores both web and daily-ingest containers). See
 |---|---|
 | [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) | Current architecture, modules, data flows, storage, auth, deployment |
 | [docs/BYOK.md](docs/BYOK.md) | BYOK user keys, dynamic MCP reload, ops/deploy checklist |
+| [docs/API_KEYS.md](docs/API_KEYS.md) | Per-user API keys for programmatic MCP access |
+| [docs/DATA_MODEL.md](docs/DATA_MODEL.md) | Stores, schemas, indexes, curated views |
+| [docs/DATA_INTEGRATION_PLAN.md](docs/DATA_INTEGRATION_PLAN.md) | 3-tier data contract |
+| [docs/SITREP_EVAL.md](docs/SITREP_EVAL.md) | SITREP quality gates and baseline |
 | [docs/EVALUATION.md](docs/EVALUATION.md) | Chat evaluation + retrieval evaluation process |
 | [docs/EVALUATION_RESULTS.md](docs/EVALUATION_RESULTS.md) | Preliminary measured results and pending evaluations |
 | [docs/CALIBRATION.md](docs/CALIBRATION.md) | Human calibration of the LLM judge (UI + CSV) |

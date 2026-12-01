@@ -194,6 +194,19 @@ checks and resources/prompts).
   checklists, post-launch monitoring).
   Remaining T8 acceptance needs production: real connector tests against
   Claude/ChatGPT and publishing the guide — tracked with the rollout.
-- Next: **prod rollout** (needs owner approval to push): first deploy must also
-  build the FTS index on the real corpus (`scripts/build_fts_index.py`); then
-  the real connector tests, then directory submissions.
+- 2026-12-01 — **API keys shipped** (Phase 5, programmatic access):
+  `mcp_server/api_keys.py` (SHA-256 hashed, prefix shown, 5 active/user,
+  immediate revocation, scopes), `GET/POST /api/keys` + `DELETE /api/keys/<id>`
+  + `/api/keys/scopes`, and the MCP bearer path accepts `sk_sl_...` keys without
+  an OAuth round-trip. `scripts/mcp_e2e_smoke.py --api-key` verifies a key
+  against a live service. docs/API_KEYS.md documents issuance, usage, scopes and
+  rotation. Live proof: key created via the app API → tools/list 200 over MCP →
+  revoke → 401.
+- 2026-12-01 — **deploy preflight** added (`scripts/preflight_deploy.py`):
+  required env (SECRET_KEY, RELIEFWEB_APPNAME), dangerous flags must be off
+  (MCP_DEV_MODE/DESKTOP_MODE/DEV_AUTH_BYPASS), Caddyfile/pipeline/backup files,
+  disk headroom, BYOK key permissions, and with `--remote` the public health,
+  OAuth metadata and the 401-on-/mcp check.
+- Next: **prod rollout** (needs owner approval to push): run
+  `scripts/preflight_deploy.py --remote` after deploy, `prepare_corpus.py` for
+  the real corpus, then the real connector tests and directory submissions.

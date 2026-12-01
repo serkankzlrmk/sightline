@@ -101,6 +101,9 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
 - Acceptance: scorecard with baseline; citation/grounding checks in CI.
 
 ### Phase 5 — External access: MCP server + per-user API keys
+- [x] **API keys**: hashed (`sk_sl_...`), 5 active/user, immediate revocation,
+      `/api/keys` CRUD, MCP bearer accepts keys without OAuth, docs/API_KEYS.md,
+      `mcp_e2e_smoke.py --api-key`. Live-verified create → MCP 200 → revoke → 401.
 The owner's requirement: a user signs up with email, receives a key, and can
 point their own agent/LLM at Sightline — including read-only database queries.
 Architecture:

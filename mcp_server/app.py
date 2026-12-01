@@ -29,7 +29,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
-from mcp_server import audit, oauth, quota
+from mcp_server import api_keys, audit, oauth, quota
 from mcp_server import oauth_store as store
 from mcp_server.settings import Settings
 
@@ -119,6 +119,17 @@ class BearerAuth:
             scope["sightline_scopes"] = list(self.settings.scopes)
             await self.app(scope, receive, send)
             return
+        # API keys (sk_sl_...) cover CLI/script clients that cannot run OAuth.
+        if token.startswith(api_keys.KEY_PREFIX):
+            key_ctx = api_keys.verify_key(token)
+            if key_ctx is not None:
+                scope = dict(scope)
+                scope["sightline_uid"] = key_ctx.uid
+                scope["sightline_scopes"] = list(key_ctx.scopes)
+                scope["sightline_client"] = "api-key"
+                scope["sightline_tier"] = "free"
+                await self.app(scope, receive, send)
+                return
         ctx = store.verify_access_token(token)
         if ctx is not None:
             scope = dict(scope)
@@ -155,6 +166,7 @@ def create_app(settings: Settings | None = None) -> FastMCP:
     # MCP-owned state stores (OAuth + usage/audit) are configured explicitly so
     # they never import the product config.
     store.configure(settings.oauth_db_path)
+    api_keys.configure(settings.oauth_db_path)
     quota.configure(settings.events_db_path)
     audit.configure(settings.events_db_path)
     from datasources import indicators as indicator_store

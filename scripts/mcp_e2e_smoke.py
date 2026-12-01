@@ -60,7 +60,30 @@ def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--mcp", default="http://127.0.0.1:8000", help="MCP service base URL")
     p.add_argument("--app", default="http://127.0.0.1:5001", help="product app base URL")
+    p.add_argument("--api-key", default="", help="verify API-key auth instead of the OAuth flow")
     args = p.parse_args()
+
+    if args.api_key:
+        with httpx.Client(timeout=30) as c:
+            anon = c.post(
+                f"{args.mcp}/mcp",
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                headers=MCP_HEADERS,
+            )
+            step(
+                "unauthenticated rejected",
+                anon.status_code == 401 and "resource_metadata=" in anon.headers.get("www-authenticate", ""),
+            )
+            authed = c.post(
+                f"{args.mcp}/mcp",
+                json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                headers={**MCP_HEADERS, "Authorization": f"Bearer {args.api_key}"},
+            )
+            step("api key accepted", authed.status_code == 200, authed.text[:80])
+            names = [t["name"] for t in sse_json(authed.text)["result"]["tools"]]
+            step("tools/list", "search_evidence" in names, ", ".join(names[:6]))
+        print("\nAPI-key smoke passed.")
+        return 0
 
     with httpx.Client(timeout=30) as c:
         # 0. liveness
