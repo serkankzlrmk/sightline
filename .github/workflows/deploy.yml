@@ -185,7 +185,7 @@ jobs:
               -e MCP_OAUTH_DB_PATH=/app/mcpdata/mcp_oauth.db \
               -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
               -e MCP_ALLOWED_HOSTS=sightlinehumanitarian.com,www.sightlinehumanitarian.com,sightline-mcp:8000,localhost:8000,127.0.0.1:8000 \
-              --health-cmd 'python -c "import urllib.request; urllib.request.urlopen(\'http://127.0.0.1:8000/healthz\', timeout=5)"' \
+              --health-cmd 'curl -sf http://127.0.0.1:8000/healthz || exit 1' \
               --health-interval 1m \
               -v reliefweb_db:/app/data:ro \
               -v output_data:/app/output:ro \
