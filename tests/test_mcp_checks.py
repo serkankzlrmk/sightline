@@ -1,0 +1,238 @@
+"""
+Tests for MCP resources, prompts and deterministic checks (T6).
+
+These features exist so Sightline bills no inference: the caller's model does
+the writing, and our side only ships knowledge (resources/prompts) and rule
+based validation (SMART + consistency). The no-LLM guarantee is asserted.
+"""
+
+import asyncio
+import json
+
+import pytest
+
+from mcp_server.app import create_app
+from mcp_server.settings import Settings
+from mcp_server.tools.checks import check_consistency, check_smart
+
+
+@pytest.fixture()
+def app(tmp_path, monkeypatch):
+    from mcp_server import audit, quota
+
+    events = tmp_path / "events.db"
+    monkeypatch.setattr(quota, "db_path", lambda: str(events), raising=False)
+    monkeypatch.setattr(audit, "db_path", lambda: str(events), raising=False)
+    quota.reset_schema_cache()
+    audit.reset_schema_cache()
+    return create_app(Settings(dev_mode=True))
+
+
+def _call(app, name, args=None):
+    res = asyncio.run(app.call_tool(name, args or {}))
+    if isinstance(res, tuple):
+        res = res[0]
+    text = "".join(getattr(block, "text", "") or "" for block in res)
+    return json.loads(text)
+
+
+# ── SMART checks (rule-based) ──────────────────────────────────────────────
+
+
+def test_fully_smart_indicator_passes():
+    result = check_smart(
+        [
+            {
+                "text": "500 households have access to safe water",
+                "baseline": "0",
+                "target": "500",
+                "timeframe": "6 months",
+            }
+        ]
+    )
+    ind = result["indicators"][0]
+    assert ind["overall"] == "pass", ind
+    assert ind["score"] == 5
+    assert result["summary"]["fully_smart"] == 1
+    assert result["method"] == "rule_based"
+
+
+def test_missing_baseline_fails_measurable():
+    result = check_smart([{"text": "Improve WASH access", "target": "500"}])
+    checks = result["indicators"][0]["checks"]
+    assert checks["measurable"]["pass"] is False
+    assert "baseline" in checks["measurable"]["reason"].lower()
+
+
+def test_no_number_fails_specific():
+    result = check_smart([{"text": "Improve community resilience"}])
+    checks = result["indicators"][0]["checks"]
+    assert checks["specific"]["pass"] is False
+
+
+def test_implausible_target_fails_achievable():
+    result = check_smart(
+        [{"text": "50 households reached", "baseline": "50", "target": "500000", "timeframe": "1 month"}]
+    )
+    checks = result["indicators"][0]["checks"]
+    assert checks["achievable"]["pass"] is False
+    assert "x the baseline" in checks["achievable"]["reason"]
+
+
+def test_missing_timeframe_fails_time_bound():
+    result = check_smart([{"text": "300 people reached", "baseline": "0", "target": "300"}])
+    assert result["indicators"][0]["checks"]["time_bound"]["pass"] is False
+
+
+def test_empty_indicator_list():
+    result = check_smart([])
+    assert result["summary"]["count"] == 0
+
+
+# ── Consistency checks ─────────────────────────────────────────────────────
+
+
+def test_duplicate_number_across_sections_flagged():
+    result = check_consistency(
+        {
+            "background": "The crisis affects 120000 people in the region.",
+            "budget": "We will reach 120000 people with this intervention.",
+        }
+    )
+    types = [issue["type"] for issue in result["issues"]]
+    assert "duplicate_number" in types
+
+
+def test_single_section_is_not_compared():
+    result = check_consistency({"background": "Only one section with 500 people."})
+    assert result["issues"] == []
+    assert "at least two" in result["note"]
+
+
+# ── No-LLM guarantee ───────────────────────────────────────────────────────
+
+
+def test_checks_module_has_no_llm_dependency():
+    """Rule-based only: the module must not import models or providers."""
+    import inspect
+
+    from mcp_server.tools import checks
+
+    source = inspect.getsource(checks)
+    for forbidden in ("langchain", "openai", "build_chat_model", "ChatOpenAI", "llm"):
+        assert forbidden not in source, f"checks.py must stay LLM-free: {forbidden}"
+
+
+# ── Tools over MCP ─────────────────────────────────────────────────────────
+
+
+def test_get_proposal_template_tool(app):
+    payload = _call(app, "get_proposal_template", {"donor": "ECHO"})
+    assert payload["ok"] is True
+    assert payload["sections"]
+    assert payload["method"] == "rule_based"
+
+
+def test_check_smart_indicators_tool(app):
+    payload = _call(
+        app,
+        "check_smart_indicators",
+        {
+            "indicators_json": json.dumps(
+                [
+                    {
+                        "text": "600 people reached with hygiene kits",
+                        "baseline": "0",
+                        "target": "600",
+                        "timeframe": "3 months",
+                    }
+                ]
+            )
+        },
+    )
+    assert payload["ok"] is True
+    assert payload["indicators"][0]["overall"] == "pass"
+
+
+def test_check_smart_indicators_rejects_bad_json(app):
+    payload = _call(app, "check_smart_indicators", {"indicators_json": "not json"})
+    assert payload["ok"] is False
+    assert "JSON array" in payload["error"]
+
+
+def test_check_smart_indicators_caps_size(app):
+    payload = _call(app, "check_smart_indicators", {"indicators_json": json.dumps([{"text": "x"}] * 51)})
+    assert payload["ok"] is False
+
+
+def test_check_section_consistency_tool(app):
+    payload = _call(
+        app,
+        "check_section_consistency",
+        {
+            "sections_json": json.dumps(
+                {
+                    "background": "Affects 75000 people.",
+                    "methodology": "Reaching 75000 people.",
+                }
+            )
+        },
+    )
+    assert payload["ok"] is True
+    assert payload["method"] == "rule_based"
+
+
+# ── Resources ──────────────────────────────────────────────────────────────
+
+
+def test_resources_registered(app):
+    resources = asyncio.run(app.list_resources())
+    uris = {str(r.uri) for r in resources}
+    assert "sightline://guides/sitrep-format" in uris
+    assert "sightline://guides/smart-rubric" in uris
+    assert any(u.startswith("sightline://templates/") for u in uris)
+
+
+def test_sitrep_guide_content(app):
+    contents = asyncio.run(app.read_resource("sightline://guides/sitrep-format"))
+    text = contents[0].content if isinstance(contents, list) else str(contents)
+    assert "Citation rules" in text
+    assert "awaiting field verification" in text
+
+
+def test_template_resource_is_json(app):
+    resources = asyncio.run(app.list_resources())
+    template_uri = next(str(r.uri) for r in resources if "templates/" in str(r.uri))
+    contents = asyncio.run(app.read_resource(template_uri))
+    text = contents[0].content if isinstance(contents, list) else str(contents)
+    data = json.loads(text)
+    assert data["sections"]
+
+
+# ── Prompts ────────────────────────────────────────────────────────────────
+
+
+def test_prompts_registered(app):
+    prompts = asyncio.run(app.list_prompts())
+    names = {p.name for p in prompts}
+    assert {"draft_sitrep", "draft_proposal_section"} <= names
+
+
+def test_draft_sitrep_prompt_content(app):
+    result = asyncio.run(app.get_prompt("draft_sitrep", {"country": "SDN", "period": "November 2026"}))
+    text = json.dumps(result.model_dump() if hasattr(result, "model_dump") else result)
+    assert "search_evidence" in text
+    assert "tier_1_core" in text
+    assert "awaiting field verification" in text
+
+
+def test_draft_proposal_prompt_uses_template_resource(app):
+    result = asyncio.run(
+        app.get_prompt(
+            "draft_proposal_section",
+            {"donor": "usaid", "section": "needs_assessment", "context": "Sudan WASH"},
+        )
+    )
+    text = json.dumps(result.model_dump() if hasattr(result, "model_dump") else result)
+    assert "sightline://templates/usaid" in text
+    assert "check_smart_indicators" in text

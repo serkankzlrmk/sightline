@@ -1,0 +1,350 @@
+"""
+mcp_server.tools.checks — Group B: deterministic templates and rule-based checks.
+
+Spec §5 Group B and §7. Nothing here calls an LLM: SMART scoring, section
+consistency and donor templates are rule-based/text-based so Sightline never
+pays inference cost and the results are auditable and reproducible.
+
+If a future requirement needs LLM judgement, it belongs in an MCP **prompt**
+(the user's own model does the judging), not in a tool.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Literal
+
+from mcp.server.fastmcp import Context
+
+from mcp_server import audit, quota
+from mcp_server.identity import context_identity
+from mcp_server.settings import Settings
+
+Donor = Literal["ECHO", "USAID", "OCHA", "Generic", "USAID_BHA", "OCHA_CBPF"]
+
+# Deterministic SMART heuristics — presence/shape checks, not prose judgement.
+_NUMBER_RE = re.compile(r"\d[\d,\.]*")
+_PERCENT_RE = re.compile(r"\d[\d,\.]*\s*%")
+_TIMEFRAME_WORDS = (
+    "month",
+    "months",
+    "week",
+    "weeks",
+    "quarter",
+    "quarters",
+    "year",
+    "years",
+    "by ",
+    "end of",
+    "q1",
+    "q2",
+    "q3",
+    "q4",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+)
+_RESULT_WORDS = ("outcome", "impact", "result", "objective", "reduce", "increase", "improve")
+
+
+def _numbers(text: str) -> list[float]:
+    out = []
+    for raw in _NUMBER_RE.findall(text or ""):
+        try:
+            out.append(float(raw.replace(",", "")))
+        except ValueError:
+            continue
+    return out
+
+
+def check_smart(indicators: list[dict]) -> dict:
+    """Deterministic SMA RT assessment for structured indicators."""
+    results = []
+    for idx, item in enumerate(indicators or []):
+        text = (item.get("text") or "").strip()
+        baseline = item.get("baseline")
+        target = item.get("target")
+        timeframe = (item.get("timeframe") or "").strip()
+        checks: dict[str, dict] = {}
+
+        specific = bool(text) and (bool(_NUMBER_RE.search(text)) or target is not None)
+        checks["specific"] = {
+            "pass": specific,
+            "reason": "Names a concrete quantity/condition"
+            if specific
+            else "No concrete quantity or condition — add a number or a measurable state",
+        }
+
+        measurable = (baseline is not None and target is not None) or bool(_PERCENT_RE.search(text))
+        checks["measurable"] = {
+            "pass": measurable,
+            "reason": "Baseline and target (or a percentage) are present"
+            if measurable
+            else "Missing baseline and target — a measurable indicator needs both",
+        }
+
+        base_val = None
+        target_val = None
+        if baseline is not None:
+            nums = _numbers(str(baseline))
+            base_val = nums[0] if nums else None
+        if target is not None:
+            nums = _numbers(str(target))
+            target_val = nums[0] if nums else None
+        achievable = True
+        reason = "Target magnitude is plausible relative to the baseline"
+        if base_val and target_val and base_val > 0:
+            ratio = target_val / base_val
+            if ratio > 20 or ratio < 0.05:
+                achievable = False
+                reason = f"Target is {ratio:.1f}x the baseline — justify the scaling or split it into phases"
+        checks["achievable"] = {"pass": achievable, "reason": reason}
+
+        lower = text.lower()
+        relevant = any(word in lower for word in _RESULT_WORDS) or bool(target is not None)
+        checks["relevant"] = {
+            "pass": relevant,
+            "reason": "Ties to an outcome/result or a defined target"
+            if relevant
+            else "Does not reference a result or need — link it to the assessed need",
+        }
+
+        has_timeframe = bool(timeframe) or any(w in lower for w in _TIMEFRAME_WORDS)
+        checks["time_bound"] = {
+            "pass": has_timeframe,
+            "reason": "A timeframe is stated" if has_timeframe else "No timeframe — add a period/deadline",
+        }
+
+        passed = sum(1 for c in checks.values() if c["pass"])
+        results.append(
+            {
+                "index": idx,
+                "text": text,
+                "score": passed,
+                "total": len(checks),
+                "overall": "pass" if passed == len(checks) else ("partial" if passed else "fail"),
+                "checks": checks,
+            }
+        )
+
+    total = len(results)
+    fully = sum(1 for r in results if r["overall"] == "pass")
+    return {
+        "ok": True,
+        "method": "rule_based",
+        "indicators": results,
+        "summary": {
+            "count": total,
+            "fully_smart": fully,
+            "needs_work": total - fully,
+            "note": "Deterministic checks — a model should still review the wording.",
+        },
+    }
+
+
+def _extract_metrics(sections: dict[str, str]) -> dict:
+    metrics: dict[str, list] = {"numbers": [], "percents": [], "dates": []}
+    for name, body in (sections or {}).items():
+        text = str(body or "")
+        for value in _numbers(text):
+            metrics["numbers"].append((name, value))
+        for match in _PERCENT_RE.findall(text):
+            metrics["percents"].append((name, match.strip()))
+        for match in re.findall(r"\b20\d{2}-\d{2}(?:-\d{2})?\b", text):
+            metrics["dates"].append((name, match))
+    return metrics
+
+
+def check_consistency(sections: dict[str, str]) -> dict:
+    """Deterministic cross-section consistency checks (numbers, dates, targets)."""
+    issues = []
+    if not isinstance(sections, dict) or len(sections) < 2:
+        return {
+            "ok": True,
+            "method": "rule_based",
+            "issues": [],
+            "note": "Provide at least two named sections to compare.",
+        }
+
+    metrics = _extract_metrics(sections)
+    # Same metric phrased with different values in different sections is the
+    # most common proposal defect: same count, different number.
+    seen: dict[float, str] = {}
+    for name, value in metrics["numbers"]:
+        if value < 10:  # ignore section numbering/footnote markers
+            continue
+        prev = seen.get(value)
+        if prev and prev != name:
+            issues.append(
+                {
+                    "type": "duplicate_number",
+                    "severity": "info",
+                    "detail": f"Value {value:g} also appears in '{prev}' — verify both refer to the same metric",
+                }
+            )
+        seen[value] = name
+
+    dates = sorted({d for _name, d in metrics["dates"]})
+    if len(dates) > 8:
+        issues.append(
+            {
+                "type": "date_spread",
+                "severity": "info",
+                "detail": f"{len(dates)} distinct dates found — check the implementation timeline is coherent",
+            }
+        )
+
+    totals = [
+        (name, value)
+        for name, value in metrics["numbers"]
+        if value >= 1000 and any("total" in str(body).lower() for _n, body in [(name, sections[name])])
+    ]
+    if len({value for _n, value in totals}) > 1:
+        issues.append(
+            {
+                "type": "total_mismatch",
+                "severity": "warning",
+                "detail": "Multiple 'total' figures differ across sections — a reviewer will flag this",
+            }
+        )
+
+    return {
+        "ok": True,
+        "method": "rule_based",
+        "issues": issues,
+        "counts": {
+            "numbers": len(metrics["numbers"]),
+            "percents": len(metrics["percents"]),
+            "dates": len(metrics["dates"]),
+        },
+        "note": "Deterministic checks only; wording quality is not judged here.",
+    }
+
+
+def register(app, settings: Settings) -> None:
+    @app.tool(
+        description=(
+            "Get a donor proposal template (section structure + word limits). Use it before "
+            "drafting a proposal section so the structure matches the donor's expectations. "
+            "Templates are rule-based data, not model output."
+        )
+    )
+    def get_proposal_template(ctx: Context, donor: Donor = "ECHO") -> str:
+        """Args:
+        donor: ECHO | USAID_BHA | OCHA_CBPF | Generic.
+        """
+        uid, _client, tier, _byok = context_identity(ctx, settings)
+        decision = quota.check_and_consume(uid, quota.GROUP_INDEX, tier=tier)
+        if not decision.allowed:
+            return json.dumps({"ok": False, "error": decision.message})
+        try:
+            from agent.donor_templates import DONOR_TEMPLATES, get_template
+
+            template = get_template(donor)
+            if not template:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": f"unknown donor {donor!r}",
+                        "available": sorted(DONOR_TEMPLATES),
+                    }
+                )
+            payload = {
+                "ok": True,
+                "donor": donor,
+                "name": template.get("name"),
+                "full_name": template.get("full_name"),
+                "sections": template.get("sections", []),
+                "budget_categories": template.get("budget_categories", []),
+                "method": "rule_based",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"ok": False, "error": f"templates unavailable ({type(exc).__name__})"})
+        audit.log_event(
+            uid=uid,
+            tool="get_proposal_template",
+            args={"donor": donor},
+            quota_group=quota.GROUP_INDEX,
+            status="ok",
+        )
+        return json.dumps(payload, ensure_ascii=False)
+
+    @app.tool(
+        description=(
+            "Rule-based SMART assessment of proposed indicators. Pass a list of indicators "
+            "(JSON array with text/baseline/target/timeframe) and get per-indicator pass/fail "
+            "for Specific, Measurable, Achievable, Relevant, Time-bound with reasons. "
+            "No model is used — use this to self-check before submitting a proposal. "
+            "If you need judgement on wording, ask the user's model to critique the text."
+        )
+    )
+    def check_smart_indicators(ctx: Context, indicators_json: str) -> str:
+        """Args:
+        indicators_json: JSON array, e.g.
+            [{"text":"500 households have safe water","baseline":"0","target":"500","timeframe":"6 months"}]
+        """
+        uid, _client, tier, _byok = context_identity(ctx, settings)
+        decision = quota.check_and_consume(uid, quota.GROUP_INDEX, tier=tier)
+        if not decision.allowed:
+            return json.dumps({"ok": False, "error": decision.message})
+        try:
+            parsed = json.loads(indicators_json or "[]")
+        except ValueError:
+            return json.dumps({"ok": False, "error": "indicators_json must be a JSON array of indicator objects"})
+        if not isinstance(parsed, list):
+            return json.dumps({"ok": False, "error": "indicators_json must be a JSON array"})
+        if len(parsed) > 50:
+            return json.dumps({"ok": False, "error": "at most 50 indicators per call"})
+        result = check_smart(parsed)
+        audit.log_event(
+            uid=uid,
+            tool="check_smart_indicators",
+            args={"limit": len(parsed)},
+            result_count=len(parsed),
+            quota_group=quota.GROUP_INDEX,
+            status="ok",
+        )
+        return json.dumps(result, ensure_ascii=False)
+
+    @app.tool(
+        description=(
+            "Rule-based consistency check across proposal sections: duplicate/conflicting "
+            "numbers, implausible date spreads and mismatched totals. Pass a JSON object of "
+            "section name -> text. Use it as a last pass before sharing a draft."
+        )
+    )
+    def check_section_consistency(ctx: Context, sections_json: str) -> str:
+        """Args:
+        sections_json: JSON object, e.g. {"background":"...", "budget":"..."}.
+        """
+        uid, _client, tier, _byok = context_identity(ctx, settings)
+        decision = quota.check_and_consume(uid, quota.GROUP_INDEX, tier=tier)
+        if not decision.allowed:
+            return json.dumps({"ok": False, "error": decision.message})
+        try:
+            parsed = json.loads(sections_json or "{}")
+        except ValueError:
+            return json.dumps({"ok": False, "error": "sections_json must be a JSON object"})
+        if not isinstance(parsed, dict):
+            return json.dumps({"ok": False, "error": "sections_json must be a JSON object"})
+        if len(parsed) > 30:
+            return json.dumps({"ok": False, "error": "at most 30 sections per call"})
+        result = check_consistency(parsed)
+        audit.log_event(
+            uid=uid,
+            tool="check_section_consistency",
+            args={"limit": len(parsed)},
+            quota_group=quota.GROUP_INDEX,
+            status="ok",
+        )
+        return json.dumps(result, ensure_ascii=False)

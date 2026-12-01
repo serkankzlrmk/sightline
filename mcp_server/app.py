@@ -191,6 +191,14 @@ def create_app(settings: Settings | None = None) -> FastMCP:
     except Exception as exc:  # noqa: BLE001 — start degraded, never crash
         logger.error("MCP: tool registration failed (%s) — serving without tools", exc)
 
+    # Resources + prompts move work to the caller's model (spec §7).
+    for module_name in ("resources", "prompts"):
+        try:
+            module = __import__(f"mcp_server.{module_name}", fromlist=["register"])
+            module.register(app, settings)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("MCP: %s registration failed: %s", module_name, exc)
+
     inner = app.streamable_http_app()
 
     @asynccontextmanager

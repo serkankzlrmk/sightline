@@ -164,6 +164,15 @@ checks and resources/prompts).
   resolves all paths from its own settings/env and boots without product config.
   **Proof:** `docker build` OK and the built image served `/healthz` and a
   cited `search_evidence` result over HTTP.
+- 2026-12-01 — **T6 shipped**: 6 resources (`sightline://guides/sitrep-format`,
+  `sightline://guides/smart-rubric`, one per donor template from the existing
+  rule-based registry) and 2 prompts (`draft_sitrep`,
+  `draft_proposal_section`) move the writing work to the caller's model; 3
+  deterministic tools land (`get_proposal_template`, `check_smart_indicators`,
+  `check_section_consistency`). `weekly_brief` was intentionally not shipped —
+  D1 turned publications into a future monthly product.
+  The SMART/consistency logic is rule-based with a regression test asserting the
+  module has no LLM dependency (Sightline bills no inference for these).
 - Next: **prod rollout** (needs owner approval to push): first deploy must also
   build the FTS index on the real corpus (`scripts/build_fts_index.py`), then
-  T6 (resources/prompts/checks), T7 (security fixtures) and T8 (connectors).
+  T7 (security fixtures) and T8 (connectors + onboarding).
