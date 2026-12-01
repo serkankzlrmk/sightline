@@ -102,6 +102,8 @@ curl -s https://sightlinehumanitarian.com/.well-known/oauth-authorization-server
 | Symptom | Check |
 |---|---|
 | `/mcp` returns 502/503 | `docker ps --filter name=sightline-mcp`; if down, recreate it from the current image (same env as deploy.yml) |
+| `/mcp` returns 404 while the container is healthy | Caddy is serving a stale Caddyfile: `/opt/reliefagent/current` is an old symlink; the deploy copies the release Caddyfile there and restarts Caddy. Fix manually: `docker cp` the new Caddyfile to `sightline-caddy:/etc/caddy/Caddyfile` and `docker restart sightline-caddy` |
+| `search_evidence` errors with "unable to open database file" | the corpus volume is mounted read-only; SQLite WAL readers need the `-shm` file. Mount `reliefweb_db` writable (the service still opens it `mode=ro`) |
 | 401 with `resource_metadata` | Expected without a token — clients must run OAuth |
 | OAuth `invalid_grant` on exchange | OAuth state lives in `mcp_state` volume; ensure `MCP_OAUTH_DB_PATH` matches between web and mcp containers |
 | `search_evidence` returns 0 results | `docker exec sightline-mcp python scripts/build_fts_index.py --check` (index built into the corpus volume by the web container's ingest, or run it there) |

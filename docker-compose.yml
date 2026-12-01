@@ -86,7 +86,8 @@ services:
   # ── MCP server (public agent access) ──────────────────────────────────────
   # Sibling ASGI service: streamable HTTP at /mcp + OAuth token endpoints.
   # Caddy routes /mcp, /oauth/* and the well-known metadata here.
-  # The corpus volume is mounted read-only: this service never writes evidence.
+  # Evidence is read-only at the application layer (SQLite mode=ro); the volume
+  # itself must be writable because WAL readers create the -shm file.
   mcp:
     build: .
     image: ghcr.io/serkankzlrmk/sightline-mcp:latest
@@ -108,7 +109,9 @@ services:
       MCP_EVENTS_DB_PATH: /app/mcpdata/mcp_events.db
       MCP_ALLOWED_HOSTS: sightlinehumanitarian.com,www.sightlinehumanitarian.com,sightline-mcp:8000,localhost:8000,127.0.0.1:8000
     volumes:
-      - reliefweb_db:/app/data:ro
+      # The volume must be writable: SQLite WAL readers need to create the
+      # -shm file even when the connection itself is opened mode=ro.
+      - reliefweb_db:/app/data
       - output_data:/app/output:ro
       - mcp_state:/app/mcpdata
     ports:

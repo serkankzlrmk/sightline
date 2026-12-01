@@ -88,6 +88,37 @@ GSC/IndexNow scripts and their crons were removed from `main`:
 - Tests: 642 passed (removed-surface tests deleted, `tests/test_site_surface.py`
   added with per-path 410 assertions).
 
+## Production rollout (2026-12-01 23:20 local)
+
+Release **82557bd** is live. Post-deploy verifier: **24/24 checks passed**
+(`scripts/post_deploy_verify.py`), MCP container healthy alongside web and
+daily-ingest, Caddy serving the new routes.
+
+Evidence from production:
+- corpus prepared: **5,060 reports · 316 publishers · 241,813 chunks indexed**
+  (FTS complete), curated views + index in place;
+- data-quality gates: **10/11 pass** — the only failure is
+  `content_extraction 79% (min 80%)`, i.e. ~21% of reports have no extracted
+  text (PDF-only failures). Actionable data task, threshold left unchanged;
+- real MCP call with a temporary API key:
+  `search_evidence("cholera outbreak Sudan")` → **fts mode, 2 citations**
+  (UNICEF "Water Under Fire" and WHO South Sudan update, both with ReliefWeb
+  URLs and snippets), audit row `ok/2`, key revoked immediately after;
+- public surface: `/mcp` → 401 with `WWW-Authenticate: Bearer
+  resource_metadata="…/.well-known/oauth-protected-resource"`, both metadata
+  documents 200; core pages 200; retired pages 410.
+
+Two production-only defects were found and fixed during rollout (both now
+handled by the pipeline):
+1. Caddy bind-mounts `/opt/reliefagent/current/Caddyfile`, a symlink to a July
+   release — a reload kept serving the old inode, so `/mcp` stayed 404. The
+   deploy now copies the release Caddyfile onto that path and restarts Caddy
+   (rollback does the same with the previous image).
+2. The MCP container had the corpus volume mounted read-only; SQLite WAL
+   readers need to create `-shm`, so `search_evidence` failed with "unable to
+   open database file". The volume is now writable and the service still opens
+   the DB `mode=ro`.
+
 ## Deviations / notes worth knowing
 
 - The MCP SDK **ignores unknown tool arguments**; safety rests on typed schemas

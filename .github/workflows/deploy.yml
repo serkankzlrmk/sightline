@@ -187,7 +187,7 @@ jobs:
               -e MCP_ALLOWED_HOSTS=sightlinehumanitarian.com,www.sightlinehumanitarian.com,sightline-mcp:8000,localhost:8000,127.0.0.1:8000 \
               --health-cmd 'curl -sf http://127.0.0.1:8000/healthz || exit 1' \
               --health-interval 1m \
-              -v reliefweb_db:/app/data:ro \
+              -v reliefweb_db:/app/data \
               -v output_data:/app/output:ro \
               -v mcp_state:/app/mcpdata \
               --restart unless-stopped \
@@ -195,10 +195,15 @@ jobs:
               ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest \
               python -m mcp_server
 
-            # Apply the Caddyfile from this release (adds /mcp + OAuth routes).
-            # Graceful reload keeps TLS/connections alive; restart only as fallback.
-            docker exec sightline-caddy caddy reload --config /etc/caddy/Caddyfile 2>/dev/null \
-              || docker restart sightline-caddy || true
+            # Apply the Caddyfile from this release.
+            # `/opt/reliefagent/current` is a symlink to an old release directory,
+            # and Caddy bind-mounts that file — a reload alone keeps serving the old
+            # inode. Copy the release's Caddyfile onto the host path, then restart
+            # Caddy so the mount picks up the new file.
+            docker create --name caddyfile-src ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest >/dev/null 2>&1 || true
+            docker cp caddyfile-src:/app/Caddyfile /opt/reliefagent/current/Caddyfile 2>/dev/null || true
+            docker rm -f caddyfile-src >/dev/null 2>&1 || true
+            docker restart sightline-caddy || true
 
             # Health check (up to 10 retries, 3s apart)
             for i in $(seq 1 10); do
@@ -281,14 +286,19 @@ jobs:
                     -e MCP_OAUTH_DB_PATH=/app/mcpdata/mcp_oauth.db \
                     -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
                     -e MCP_ALLOWED_HOSTS=sightlinehumanitarian.com,www.sightlinehumanitarian.com,sightline-mcp:8000,localhost:8000,127.0.0.1:8000 \
-                    -v reliefweb_db:/app/data:ro \
+                    -v reliefweb_db:/app/data \
                     -v output_data:/app/output:ro \
                     -v mcp_state:/app/mcpdata \
                     --restart unless-stopped \
                     -p 127.0.0.1:8000:8000 \
                     "$PREV_TAG" \
                     python -m mcp_server 2>/dev/null || true
-                  echo "Rollback to $PREV_TAG complete (web + daily ingest + mcp)"
+                  # Restore the previous release's Caddyfile as well.
+                  docker create --name caddyfile-rb "$PREV_TAG" >/dev/null 2>&1 || true
+                  docker cp caddyfile-rb:/app/Caddyfile /opt/reliefagent/current/Caddyfile 2>/dev/null || true
+                  docker rm -f caddyfile-rb >/dev/null 2>&1 || true
+                  docker restart sightline-caddy || true
+                  echo "Rollback to $PREV_TAG complete (web + daily ingest + mcp + caddy)"
                 fi
                 exit 1
               }
