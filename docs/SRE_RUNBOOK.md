@@ -61,6 +61,17 @@ curl -sf http://127.0.0.1:5001/api/health
 docker ps --filter name=sightline-daily-ingest   # scheduler healthy (process check)
 ```
 
+## Corpus preparation (views, indexes, search index)
+
+```bash
+docker exec sightline python scripts/prepare_corpus.py --check   # exit 1 if incomplete
+docker exec sightline python scripts/prepare_corpus.py           # apply (idempotent)
+docker exec sightline python scripts/prepare_corpus.py --index-only
+```
+
+Run after ingest changes or before exposing a new consumer. Consumers read the
+`v_*` views and the read layer, never raw tables (docs/DATA_MODEL.md).
+
 ## Data quality gates
 
 Run after every ingest or before a deploy that touches data paths:

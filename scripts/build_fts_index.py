@@ -2,6 +2,9 @@
 """
 scripts/build_fts_index.py — build/refresh the FTS5 index over corpus chunks.
 
+NOTE: `scripts/prepare_corpus.py` is the broader operator task (views + indexes +
+index); this script stays for the index-only path and for existing runbooks.
+
 The MCP evidence search (`search_evidence`) is fastest and most precise when
 `chunks_fts` exists; without it the read layer falls back to LIKE scans. This
 script creates the virtual table, its sync triggers and backfills it.

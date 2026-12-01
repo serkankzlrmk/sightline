@@ -14,7 +14,6 @@ Adversarial fixtures and invariants from the spec (§8, §11):
 import json
 import re
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -300,16 +299,23 @@ def test_audit_rows_contain_no_tokens_or_queries(app_with_injection):
 
 
 def test_concurrent_calls_do_not_fail(app_with_injection, monkeypatch):
+    """20 concurrent tool calls in one event loop (the real ASGI model)."""
+    import asyncio
+
     app, events_db, _db = app_with_injection
     monkeypatch.setenv("MCP_QUOTA_FREE_INDEX", "1000")
 
-    def one(i: int) -> bool:
-        payload = _call(app, "search_evidence", {"query": "flood", "limit": 1})
-        return payload.get("ok") is not False
+    async def go():
+        calls = [app.call_tool("search_evidence", {"query": "flood", "limit": 1}) for _ in range(20)]
+        return await asyncio.gather(*calls)
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(one, range(20)))
-    assert all(results)
+    results = asyncio.run(go())
+    assert len(results) == 20
+    for result in results:
+        blocks = result[0] if isinstance(result, tuple) else result
+        text = "".join(getattr(block, "text", "") or "" for block in blocks)
+        payload = json.loads(text)
+        assert payload.get("ok") is not False
 
     conn = sqlite3.connect(str(events_db))
     count = conn.execute("SELECT COUNT(*) FROM mcp_events").fetchone()[0]

@@ -62,8 +62,12 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
       extraction, chunk coverage, duplicate-title surplus, orphan chunks, FTS index
       completeness, indicator staleness and tier conflicts — env-tunable thresholds,
       exit code 1 on failure (usable as an ingest/deploy gate).
-- [ ] DB schema review: indexes on hot paths, integrity checks, dedupe rules.
-- [ ] `docs/DATA_MODEL.md` + daily data-quality report in admin.
+- [x] **Schema/index review + curated views**: `docs/DATA_MODEL.md` documents every
+      store and its owner; `sightline_read/views.py` adds four read-only views
+      (`v_reports_dashboard`, `v_corpus_monthly`, `v_chunk_coverage`,
+      `v_publisher_stats`) plus the justified `reports(date, source)` index;
+      `scripts/prepare_corpus.py` applies/checks them (exit 1 when incomplete).
+- [x] `docs/DATA_MODEL.md` + data-quality report in admin (`/api/admin/data-quality`).
 - [ ] Agent SQL tool re-scoped to curated read-only views (no raw tables).
 - Acceptance: registry reports every source truthfully; schema documented;
   quality report visible; SQL scope cannot leave curated views.

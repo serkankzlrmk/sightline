@@ -73,6 +73,10 @@ def _make_corpus(
                 (i, f"Text for report {i}", 20),
             )
     conn.commit()
+    # A "healthy" corpus is a prepared one: curated views + indexes exist.
+    from sightline_read import views
+
+    views.prepare(conn)
     if with_index:
         from sightline_read import corpus
 

@@ -211,6 +211,24 @@ def evaluate(snapshot: dict, indicators: dict) -> list[dict]:
 
     chunks = snapshot.get("chunks", 0)
     indexed = snapshot.get("fts_indexed", 0)
+    try:
+        from sightline_read import views as _views
+
+        conn = _connect(snapshot.get("_db_path") or corpus_db_path())
+        try:
+            missing = _views.missing_objects(conn)
+        finally:
+            conn.close()
+        add(
+            "curated_views_present",
+            not missing["missing_views"] and not missing["missing_indexes"],
+            "views/indexes ready"
+            if not missing["missing_views"] and not missing["missing_indexes"]
+            else f"run scripts/prepare_corpus.py (missing: {missing['missing_views'] + missing['missing_indexes']})",
+        )
+    except Exception as exc:  # noqa: BLE001
+        add("curated_views_present", False, f"could not check views: {exc}")
+
     add(
         "search_index_complete",
         snapshot.get("fts_available") and indexed >= chunks,
@@ -249,6 +267,7 @@ def report(*, db_path: str | None = None) -> dict:
             conn.close()
     except sqlite3.OperationalError as exc:
         snapshot = {"available": False, "error": str(exc)}
+    snapshot["_db_path"] = path
     indicators = indicator_snapshot()
     checks = evaluate(snapshot, indicators)
     failed = [c for c in checks if not c["ok"]]
