@@ -84,6 +84,21 @@ def spa():
     )
 
 
+@main_bp.route("/connect")
+def connect_page():
+    """Public onboarding page for connecting an AI assistant over MCP."""
+    from config import SITE_URL as _site
+
+    base = _site.rstrip("/")
+    return render_template(
+        "connect.html",
+        page_title="Connect Sightline to your AI assistant",
+        canonical=f"{base}/connect",
+        mcp_url=f"{base}/mcp",
+        contact_email=CONTACT_EMAIL,
+    )
+
+
 @main_bp.route("/privacy")
 def privacy_policy():
     from config import (

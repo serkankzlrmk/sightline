@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Sightline to your AI assistant</title>
+<meta name="description" content="Connect Claude, ChatGPT or any MCP-capable assistant to Sightline's cited humanitarian evidence. Read-only, OAuth-secured, free.">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="{{ canonical }}">
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; background:#0b1220; color:#e7eefc;
+         font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width:760px; margin:0 auto; padding:48px 22px 72px; }
+  .brand { display:flex; align-items:center; gap:10px; margin-bottom:26px; }
+  .brand a { color:#93a4c4; text-decoration:none; font-weight:600; letter-spacing:.02em; }
+  h1 { font-size:30px; line-height:1.25; margin:0 0 10px; }
+  .lede { color:#a9bbd8; margin:0 0 30px; }
+  ol { counter-reset: step; list-style:none; padding:0; margin:0 0 30px; }
+  ol li { position:relative; padding:18px 18px 18px 62px; background:#121c30;
+          border:1px solid #22304d; border-radius:12px; margin-bottom:14px; }
+  ol li::before { counter-increment: step; content: counter(step);
+    position:absolute; left:18px; top:18px; width:30px; height:30px; border-radius:50%;
+    background:#2f6df6; color:#fff; display:grid; place-items:center; font-weight:700; font-size:14px; }
+  h2 { font-size:16px; margin:0 0 6px; }
+  p { margin:8px 0 0; color:#a9bbd8; }
+  code { background:#0e1728; border:1px solid #22304d; border-radius:6px;
+         padding:2px 6px; font-size:13.5px; color:#cfe0ff; }
+  .copy { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  .copy input { flex:1; min-width:260px; background:#0e1728; border:1px solid #22304d;
+                border-radius:8px; color:#cfe0ff; padding:10px 12px; font-size:14px; }
+  button { background:#2f6df6; color:#fff; border:0; border-radius:8px;
+           padding:10px 16px; font-weight:600; cursor:pointer; }
+  button:hover { background:#3b78ff; }
+  .note { background:#0e1728; border:1px solid #22304d; border-radius:12px;
+          padding:16px 18px; margin-top:26px; }
+  .note strong { color:#cfe0ff; }
+  a { color:#7fb0ff; }
+  footer { margin-top:34px; color:#7d8db0; font-size:13px; display:flex; gap:18px; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="brand"><a href="/">← Sightline</a></div>
+  <h1>Connect Sightline to your AI assistant</h1>
+  <p class="lede">Use your own Claude or ChatGPT account to search Sightline's cited humanitarian
+  evidence and country data. Read-only, no cost to you, no Sightline account needed beyond sign-in
+  for consent.</p>
+
+  <ol>
+    <li>
+      <h2>Open your assistant's connector settings</h2>
+      <p>In Claude: <strong>Settings → Connectors → Add custom connector</strong>.<br>
+         In ChatGPT (developer mode): <strong>Settings → Connectors → Add MCP server</strong>.</p>
+    </li>
+    <li>
+      <h2>Paste this URL</h2>
+      <div class="copy">
+        <input id="mcp-url" value="{{ mcp_url }}" readonly aria-label="MCP server URL">
+        <button type="button" id="copy-btn">Copy</button>
+      </div>
+      <p>Leave authentication as “OAuth”. Sightline discovers its own authorization metadata.</p>
+    </li>
+    <li>
+      <h2>Sign in and allow access</h2>
+      <p>Your browser opens Sightline's consent screen. Sign in with the same account you use in
+      the Sightline app, review what is requested, and choose <strong>Allow</strong>. You can
+      disconnect at any time in the app's settings.</p>
+    </li>
+  </ol>
+
+  <div class="note">
+    <p><strong>What the assistant can do:</strong> search cited reports, read country briefs and
+    tiered indicators, and fetch existing SITREPs. Ask it things like
+    “What changed in Sudan's displacement situation this month?”</p>
+    <p><strong>What Sightline sees:</strong> which tools were called and with which parameters, so
+    quotas stay fair and abuse is detectable. Sightline never receives your conversation with the
+    assistant. Access is read-only and revocable. See
+    <a href="/privacy">Privacy</a> and <a href="/terms">Terms</a>.</p>
+  </div>
+
+  <footer>
+    <a href="/app">Open the app</a>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+    <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>
+  </footer>
+</main>
+<script>
+  const btn = document.getElementById('copy-btn');
+  btn.addEventListener('click', async () => {
+    const input = document.getElementById('mcp-url');
+    try { await navigator.clipboard.writeText(input.value); btn.textContent = 'Copied'; }
+    catch { input.select(); document.execCommand('copy'); btn.textContent = 'Copied'; }
+    setTimeout(() => { btn.textContent = 'Copy'; }, 2000);
+  });
+</script>
+</body>
+</html>

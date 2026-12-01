@@ -186,6 +186,14 @@ checks and resources/prompts).
   **Documented deviation:** the MCP SDK ignores unknown tool arguments; safety
   rests on typed schemas and the absence of any raw-SQL tool, and a test proves
   a `sql` argument has no effect.
+- 2026-12-01 — **T8 (local part) shipped**: public onboarding page at `/connect`
+  (linked from the landing footer) with the copy-able `/mcp` URL, the consent
+  flow, what the assistant can do, quota defaults, privacy/read-only statements
+  and troubleshooting; `docs/MCP_ONBOARDING.md` (user + operator sections) and
+  `docs/MCP_DIRECTORY_SUBMISSION.md` (assets, tool inventory, Claude/ChatGPT
+  checklists, post-launch monitoring).
+  Remaining T8 acceptance needs production: real connector tests against
+  Claude/ChatGPT and publishing the guide — tracked with the rollout.
 - Next: **prod rollout** (needs owner approval to push): first deploy must also
-  build the FTS index on the real corpus (`scripts/build_fts_index.py`), then
-  T8 (connectors + onboarding guide).
+  build the FTS index on the real corpus (`scripts/build_fts_index.py`); then
+  the real connector tests, then directory submissions.
