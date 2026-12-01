@@ -22,7 +22,10 @@ umask 077  # Restrictive permissions for backup files (contain user PII)
 VOL_ROOT="/var/lib/docker/volumes"
 DATA_DIR="$VOL_ROOT/reliefweb_db/_data"        # reliefweb.db, chats.db, growth.db, errors.db
 CHROMA_DIR="$VOL_ROOT/chroma_data/_data"       # vector store
-OUTPUT_DIR="$VOL_ROOT/output_data/_data"       # bulletins, digests, deep dives
+OUTPUT_DIR="$VOL_ROOT/output_data/_data"       # reports, SITREPs, data-quality reports
+# MCP state: OAuth tokens (hashed), quota counters, audit events. Losing it
+# forces every connected assistant to re-authorize, so it is backed up too.
+MCP_STATE_DIR="$VOL_ROOT/mcp_state/_data"
 BACKUP_DIR="/opt/reliefagent/backups"
 DATE=$(date +%Y%m%d_%H%M)
 MAX_BACKUPS=14  # Keep 2 weeks of backups
@@ -48,6 +51,9 @@ backup_db "$DATA_DIR/reliefweb.db" reliefweb
 backup_db "$DATA_DIR/chats.db"      chats
 backup_db "$DATA_DIR/growth.db"     growth
 backup_db "$DATA_DIR/errors.db"     errors 2>/dev/null || true
+backup_db "$DATA_DIR/indicators.db" indicators 2>/dev/null || true
+backup_db "$MCP_STATE_DIR/mcp_oauth.db"  mcp_oauth 2>/dev/null || true
+backup_db "$MCP_STATE_DIR/mcp_events.db" mcp_events 2>/dev/null || true
 
 # ChromaDB + output (bulletins/digests/deep-dives) — directory snapshots
 if [ -d "$CHROMA_DIR" ]; then

@@ -99,7 +99,8 @@ this volume without revoking connections** — clients would have to re-authoriz
 
 - Live Docker volumes are backed up nightly by `deploy/backup.sh`
   (`reliefweb_db`, `chroma_data`, `output_data`, prod `.env`).
-- `mcp_state` must be included in the backup list before MCP goes live publicly.
+- `mcp_state` (OAuth + usage) and `indicators.db` are included in
+  `deploy/backup.sh` as of the MCP rollout preparation.
 - `obs.db` / `errors.db` follow their own retention (`OBS_RETENTION_DAYS`).
 - Chunks are rebuilt from reports; reports are rebuilt from ReliefWeb. The
   derived FTS index and views are disposable and recreated by
