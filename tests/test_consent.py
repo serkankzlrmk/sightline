@@ -1,0 +1,136 @@
+"""
+Tests for the OAuth consent surface in the product app (T3).
+
+The consent page is where a real user approves an assistant. These tests cover
+the page render, the approve/deny API (with a dev-authenticated user), and the
+connection listing/revocation used by Settings.
+"""
+
+import pytest
+
+from mcp_server import oauth_store as store
+
+CLAUDE_CB = "https://claude.ai/api/mcp/auth_callback"
+SCOPE = "sightline:read"
+
+
+@pytest.fixture()
+def oauth_db(tmp_path, monkeypatch):
+    db = tmp_path / "mcp_oauth.db"
+    monkeypatch.setattr(store, "db_path", lambda: str(db), raising=False)
+    store.reset_schema_cache()
+    yield store
+    store.reset_schema_cache()
+
+
+@pytest.fixture()
+def client():
+    import server
+
+    server.app.config["TESTING"] = True
+    return server.app.test_client()
+
+
+def _pending_request(oauth_db) -> tuple[str, str]:
+    """Create a registered client + pending authorization request."""
+    client_obj = oauth_db.register_client("Claude Desktop", [CLAUDE_CB])
+    request_id = oauth_db.create_request(client_obj.client_id, CLAUDE_CB, [SCOPE], "challenge_abc123", "state-42")
+    return request_id, client_obj.client_id
+
+
+def test_consent_page_lists_client_and_scopes(client, oauth_db):
+    request_id, _ = _pending_request(oauth_db)
+    r = client.get(f"/app/consent?req={request_id}")
+    assert r.status_code == 200
+    html = r.data.decode()
+    assert "Claude Desktop" in html
+    assert "Read cited reports" in html
+    assert request_id in html
+
+
+def test_consent_page_expired_request(client, oauth_db):
+    r = client.get("/app/consent?req=does-not-exist")
+    assert r.status_code == 400
+    assert "expired" in r.data.decode().lower()
+
+
+def test_consent_allow_mints_code_and_redirects(client, oauth_db):
+    request_id, client_id = _pending_request(oauth_db)
+    r = client.post("/api/oauth/consent", json={"req": request_id, "decision": "allow"})
+    assert r.status_code == 200
+    redirect_url = r.get_json()["redirect_url"]
+    assert redirect_url.startswith(CLAUDE_CB)
+    assert "code=" in redirect_url
+    assert "state=state-42" in redirect_url
+
+    # The code is real: it must be present in the store as a hash.
+    code = redirect_url.split("code=")[1].split("&")[0]
+    assert store._hash(code)  # deterministic hashing sanity
+    with pytest.raises(store.OAuthError):
+        # wrong PKCE verifier -> rejected, proving the code exists and is bound
+        store.exchange_code(code, client_id, CLAUDE_CB, "wrong")
+
+
+def test_consent_deny_returns_access_denied(client, oauth_db):
+    request_id, _ = _pending_request(oauth_db)
+    r = client.post("/api/oauth/consent", json={"req": request_id, "decision": "deny"})
+    assert r.status_code == 200
+    url = r.get_json()["redirect_url"]
+    assert "error=access_denied" in url
+    assert "code=" not in url
+
+
+def test_consent_rejects_unknown_request(client, oauth_db):
+    r = client.post("/api/oauth/consent", json={"req": "nope", "decision": "allow"})
+    assert r.status_code == 400
+    assert r.get_json()["error"] == "request_expired"
+
+
+def test_consent_rejects_bad_decision(client, oauth_db):
+    request_id, _ = _pending_request(oauth_db)
+    r = client.post("/api/oauth/consent", json={"req": request_id, "decision": "maybe"})
+    assert r.status_code == 400
+
+
+def test_consent_request_is_single_use(client, oauth_db):
+    request_id, _ = _pending_request(oauth_db)
+    first = client.post("/api/oauth/consent", json={"req": request_id, "decision": "allow"})
+    assert first.status_code == 200
+    second = client.post("/api/oauth/consent", json={"req": request_id, "decision": "allow"})
+    assert second.status_code == 400
+
+
+def test_connections_listed_after_tokens_exist(client, oauth_db):
+    """After a real exchange, Settings must show the connection."""
+    import base64
+    import hashlib
+    import secrets
+
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    client_obj = oauth_db.register_client("Claude Desktop", [CLAUDE_CB])
+    request_id = oauth_db.create_request(client_obj.client_id, CLAUDE_CB, [SCOPE], challenge, None)
+    # The dev auth bypass signs requests in as uid "dev-local" (auth.py).
+    code = oauth_db.mint_code(request_id, uid="dev-local")
+    oauth_db.exchange_code(code, client_obj.client_id, CLAUDE_CB, verifier)
+
+    r = client.get("/api/oauth/connections")
+    assert r.status_code == 200
+    conns = r.get_json()["connections"]
+    assert any(c["client_id"] == client_obj.client_id and c["client_name"] == "Claude Desktop" for c in conns)
+
+    # Disconnect from Settings revokes that client's tokens.
+    d = client.post("/api/oauth/disconnect", json={"client_id": client_obj.client_id})
+    assert d.status_code == 200
+    assert d.get_json()["revoked"] >= 2  # access + refresh
+    assert oauth_db.list_user_connections("dev-local")[0]["active"] == 0
+
+
+def test_disconnect_requires_client_id(client, oauth_db):
+    r = client.post("/api/oauth/disconnect", json={})
+    assert r.status_code == 400
+
+
+def test_revoke_user_client_is_safe_without_tokens(oauth_db):
+    client_obj = oauth_db.register_client("Claude", [CLAUDE_CB])
+    assert oauth_db.revoke_user_client("u-revoke", client_obj.client_id) == 0

@@ -54,6 +54,10 @@ class Settings:
     resource_metadata_url: str = ""
     authorization_server_url: str = ""
     scopes: tuple[str, ...] = ("sightline:read",)
+    # Where the product app hosts the consent screen (user is logged in there).
+    consent_url: str = field(default_factory=lambda: os.getenv("MCP_CONSENT_URL", ""))
+    # Extra redirect-URI patterns accepted by dynamic client registration.
+    oauth_redirect_patterns: list[str] = field(default_factory=lambda: _env_list("MCP_OAUTH_REDIRECT_PATTERNS", ""))
 
     # Origins allowed to call the HTTP transport (browser-facing guidance).
     allowed_origins: list[str] = field(
@@ -87,6 +91,10 @@ class Settings:
         # Well-known URLs are derived, never hand-typed (spec §3).
         object.__setattr__(self, "resource_metadata_url", f"{base}/.well-known/oauth-protected-resource")
         object.__setattr__(self, "authorization_server_url", f"{base}/.well-known/oauth-authorization-server")
+        if not self.consent_url:
+            # The consent screen lives in the product app, where the user is
+            # already signed in (Firebase). MCP_CONSENT_URL can override it.
+            object.__setattr__(self, "consent_url", f"{base}/app/consent")
 
     @property
     def mcp_url(self) -> str:

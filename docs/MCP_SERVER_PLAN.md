@@ -118,4 +118,15 @@ checks and resources/prompts).
   `initialize` → 200, `tools/list` → `get_quota_status`, evil Origin → 403,
   lifespan-driven ASGI tests. Remaining for T2: container + compose + deploy
   wiring + Caddy route.
-- Next: T3 OAuth (owner picked "full OAuth now"), then T1 read layer + T4 tools.
+- 2026-12-01 — **T3 OAuth core shipped**: RFC 9728/8414 metadata, RFC 7591 DCR
+  with callback allowlist, authorization code + PKCE S256, single-use codes,
+  rotating refresh tokens, family revocation (RFC 7009), consent page in the
+  product app (`/app/consent`) + approve/deny API, settings connection list and
+  disconnect. Tokens are stored hashed; `/mcp` returns 401 with the
+  protected-resource challenge when unauthenticated.
+  **Live local proof**: `scripts/mcp_e2e_smoke.py` runs both services and passes
+  all 14 steps (register → authorize → consent → code+PKCE → token → initialize
+  → tools/list → 401 challenge → refresh rotation → old-refresh rejection →
+  revoke → revoked-token rejection).
+- Next: T1 read layer + T4 tools (the catalogue that makes MCP useful), then
+  T2 deployment wiring (container + Caddy) once auth is ready to expose.

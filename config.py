@@ -91,6 +91,8 @@ OBS_DB_PATH = Path(os.getenv("OBS_DB_PATH", "").strip() or str(CHATS_DB_PATH.par
 # Structured indicator store (tiered, metadata-enforced numbers) — kept
 # separate from the qualitative report corpus. See datasources/indicators.py.
 INDICATORS_DB_PATH: Path = Path(os.getenv("INDICATORS_DB_PATH", "").strip() or str(DB_PATH.parent / "indicators.db"))
+# OAuth state for the public MCP server (tokens stored hashed).
+MCP_OAUTH_DB_PATH: Path = Path(os.getenv("MCP_OAUTH_DB_PATH", "").strip() or str(DB_PATH.parent / "mcp_oauth.db"))
 OBS_ENABLED: bool = os.getenv("OBS_ENABLED", "true").lower() == "true"
 OBS_RETENTION_DAYS: int = int(os.getenv("OBS_RETENTION_DAYS", "90"))
 
