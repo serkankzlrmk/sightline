@@ -40,6 +40,9 @@
       <h2>Service and security data</h2>
       <p>The service may process request timestamps, IP-based rate-limit counters, authentication events and technical logs to operate the platform, prevent abuse and investigate failures.</p>
 
+      <h2>AI assistant connections (MCP)</h2>
+      <p>You can connect an AI assistant that supports the Model Context Protocol (for example a Claude or ChatGPT connector) to read Sightline data. When you do, Sightline receives and logs the <strong>tool calls</strong> made through that connection — the tool name, the parameters (such as a country code or a truncated query length) and the result size — to enforce quotas, prevent abuse and understand which data is useful. Sightline does <strong>not</strong> receive your conversation with that assistant, your prompts, or the text the assistant writes. Access is read-only, you approve the connection on a consent screen, and you can disconnect it at any time in Settings.</p>
+
       <h2>Analytics</h2>
       {% if analytics_enabled %}
         <p>Google Analytics 4 is available on this site, but its tag is not loaded until you select “Accept analytics.” If accepted, Google may process page paths, interactions, browser and device information, and approximate location derived from network information. Sightline disables Google Signals and advertising-personalization signals in its Analytics configuration.</p>
@@ -67,6 +70,9 @@
 
       <h2>Purpose</h2>
       <p>Sightline supports humanitarian research, secondary-data analysis, situation reporting and proposal development. It is not an official warning service or a substitute for professional field assessment.</p>
+
+      <h2>Connected AI assistants</h2>
+      <p>Connections to third-party AI assistants use read-only access tokens that you authorize and may revoke at any time. Sightline does not operate, and is not responsible for, the assistant that consumes its data; your use of that assistant is governed by its own provider's terms. Results returned through the connection are source material for your own use — cite the original source and verify figures before publication.</p>
 
       <h2>Source material and generated outputs</h2>
       <p>External source publishers retain rights in their original material. Automated summaries, analyses and generated documents may contain omissions or errors. Verify consequential decisions against cited original sources.</p>

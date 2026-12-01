@@ -121,6 +121,16 @@ def register(app, settings: Settings) -> None:
             "date_to": date_to,
             "limit": limit,
         }
+        if len(query or "") > 300:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": "query is too long (max 300 characters) — shorten it and retry",
+                }
+            )
+        for name, value in (("countries", countries), ("sources", sources)):
+            if len(value or "") > 300:
+                return json.dumps({"ok": False, "error": f"{name} is too long (max 300 characters)"})
 
         def run() -> str:
             result = corpus.search(

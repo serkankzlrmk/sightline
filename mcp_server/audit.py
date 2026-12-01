@@ -126,9 +126,11 @@ def summarize_args(args: dict | None) -> dict:
             summary[key] = value[:120]
         elif isinstance(value, (int, float, bool)) or value is None:
             summary[key] = value
+    # Deliberately NO query text (not even a prefix): the spec requires that we
+    # never store prompts, and a prefix can still contain personal details.
     if "query" in (args or {}):
         summary["query_len"] = len(str(args.get("query") or ""))
-        summary["query_prefix"] = str(args.get("query") or "")[:60]
+    summary.pop("query_prefix", None)
     return summary
 
 

@@ -173,6 +173,19 @@ checks and resources/prompts).
   D1 turned publications into a future monthly product.
   The SMART/consistency logic is rule-based with a regression test asserting the
   module has no LLM dependency (Sightline bills no inference for these).
+- 2026-12-01 — **T7 shipped**: output sanitisation (script/style blocks, HTML
+  comments, tags and control characters are neutralised; non-http(s) URLs are
+  stripped), prompt-injection fixtures (six payloads including fake tool-call
+  JSON, script tags and `javascript:` links) prove the catalogue never changes
+  and every payload stays inside the untrusted-data envelope, an explicit
+  read-only proof (no write SQL outside the state stores; evidence opens
+  `mode=ro`), input-length validation with actionable errors, audit privacy
+  tightened (query text — even a prefix — is no longer stored), a 20-call
+  concurrency check, and Privacy/Terms clauses describing MCP tool logging,
+  the absence of chat content, read-only access and disconnect.
+  **Documented deviation:** the MCP SDK ignores unknown tool arguments; safety
+  rests on typed schemas and the absence of any raw-SQL tool, and a test proves
+  a `sql` argument has no effect.
 - Next: **prod rollout** (needs owner approval to push): first deploy must also
   build the FTS index on the real corpus (`scripts/build_fts_index.py`), then
-  T7 (security fixtures) and T8 (connectors + onboarding).
+  T8 (connectors + onboarding guide).

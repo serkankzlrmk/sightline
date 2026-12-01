@@ -27,11 +27,35 @@ DEFAULT_MAX_CHARS = 24_000
 DEFAULT_SNIPPET_CHARS = 400
 
 
-def snippet(text: str | None, limit: int = DEFAULT_SNIPPET_CHARS) -> str:
-    """Collapse whitespace and cap a passage; never returns markup-heavy blobs."""
+import re as _re
+
+_SCRIPT_BLOCK = _re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", _re.IGNORECASE | _re.DOTALL)
+_HTML_COMMENT = _re.compile(r"<!--.*?-->", _re.DOTALL)
+_TAG = _re.compile(r"</?[a-zA-Z][^>]{0,200}>")
+_CONTROL = _re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def sanitize_text(text: str | None) -> str:
+    """Neutralise markup in retrieved text (spec §8.3).
+
+    Corpus passages come from HTML/PDF extraction and news feeds; script/style
+    blocks, HTML comments and stray tags are removed so an LLM never receives
+    markup that could be mistaken for instructions or rendered as active
+    content. Control characters are dropped; whitespace is collapsed later.
+    """
     if not text:
         return ""
-    clean = " ".join(str(text).split())
+    clean = str(text)
+    clean = _SCRIPT_BLOCK.sub(" ", clean)
+    clean = _HTML_COMMENT.sub(" ", clean)
+    clean = _TAG.sub(" ", clean)
+    clean = _CONTROL.sub(" ", clean)
+    return " ".join(clean.split())
+
+
+def snippet(text: str | None, limit: int = DEFAULT_SNIPPET_CHARS) -> str:
+    """Sanitise, collapse whitespace and cap a passage; never returns markup."""
+    clean = sanitize_text(text)
     if len(clean) <= limit:
         return clean
     return clean[: max(0, limit - 1)].rstrip() + "…"
