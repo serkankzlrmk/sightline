@@ -1,0 +1,75 @@
+# Data sources — current state and how to add one
+
+Single source of truth: [`datasources/registry.py`](../datasources/registry.py).
+The registry feeds the admin view (`GET /api/admin/sources`) and this document.
+Adding a source updates one declaration; nothing else drifts.
+
+Check live state any time:
+
+```bash
+curl -s https://sightlinehumanitarian.com/api/admin/sources \
+  -H "Authorization: Bearer <admin id token>" | python -m json.tool
+```
+
+## Current matrix
+
+| Key | Label | Category | Auth | Rate limit | Feeds |
+|---|---|---|---|---|---|
+| `reliefweb` | ReliefWeb | corpus | `RELIEFWEB_APPNAME` | 1000 req/day | Report corpus (SQLite + chunks) |
+| `hdx` | HDX (HAPI) | statistics | `HDX_APP_IDENTIFIER` | 10 req/min | Refugees, IDPs, funding, conflict, food, risk |
+| `acled` | ACLED | statistics | `ACLED_EMAIL`+`ACLED_PASSWORD` | plan quota | Conflict events/fatalities |
+| `fts` | OCHA FTS | statistics | keyless | generous | Funding plans vs funded |
+| `unhcr` | UNHCR | statistics | `UNHCR_API_KEY` | key quota | Refugee statistics |
+| `gdacs` | GDACS | context | keyless | — (15 min cache) | Real-time disaster alerts |
+| `weather` | Open-Meteo | context | keyless | — | Forecast, geocoding, air quality |
+| `firms` | NASA FIRMS | context | `FIRMS_MAP_KEY` | — | Active fires |
+| `overpass` | OSM Overpass | context | keyless | 2 mirrors | Nearby infrastructure |
+| `worldbank` | World Bank | statistics | keyless | — | Macro indicators (baseline) |
+| `giews` | FAO GIEWS | statistics | keyless + `GIEWS_ENABLED` | — | Food prices (schema pending → off) |
+| `news` | NewsAPI | media | `NEWS_API_KEY` | plan quota | News search/headlines |
+
+MCP servers are separate (runtime-configurable): `arxiv`, `sequential_thinking`,
+`brave_search` (`BRAVE_API_KEY`), `tavily` (`TAVILY_API_KEY`), plus anything in
+`MCP_SERVERS_JSON`. Apply with `POST /api/admin/mcp/reload`.
+
+## Adding a source — checklist
+
+A new source is **five files touched, one of them tiny**:
+
+1. **Registry entry** — [`datasources/registry.py`](../datasources/registry.py):
+   add a `SourceSpec(key=..., label=..., category=..., auth_env=..., rate_limit=...,
+   corpus_key=...)`. This immediately shows up in the admin view.
+2. **Client** — `reliefweb_api/<key>_client.py`:
+   - module-level `SimpleCache` (copy the TTL-cache from `fts_client.py`),
+   - `_rate_limit()` that sleeps **outside** the lock (see `gdacs_client.py`),
+   - cache **only successful** results (errors must not poison the TTL),
+   - `init_<key>_client(...) -> bool` that degrades gracefully without keys,
+   - typed data accessors returning `{"ok": bool, ...}`.
+3. **Tools** — `reliefweb_api/<key>_tools.py`: LangChain `@tool` functions with
+   docstrings that tell the agent *when* to use them (see `hdx_tools.py`).
+   Register in `agent/relief_agent.py`'s tool groups so role/mode filtering and
+   observability pick them up.
+4. **Tests** — `tests/test_<key>.py`: cache success-only, rate-limit math,
+   graceful no-key init, tool docstring presence. Mock HTTP; never hit the network.
+5. **Docs** — add the row to the matrix above and the tool to `docs/TOOLS.md`
+   (and `docs/BYOK.md` §5 if the agent tools change externally).
+
+Acceptance for a new source: appears in `/api/admin/sources` as configured,
+one end-to-end agent call exercised in a test, no secret value in logs, and the
+SITREP prompt aware of it when it is a statistics source.
+
+## Candidate sources (owner research — fill priority here)
+
+| Candidate | Relevance | Access | Notes |
+|---|---|---|---|
+| OCHA 3W / Who-does-What-Where | response mapping | API/CSV | Who operates where — pairs well with SITREP |
+| ACAPS severity / CrisisInSight | severity scoring | licensed | May require agreement; check redistribution terms |
+| IPC / FSIN | food-security phases | API/CSV | Complements HDX food data |
+| INFORM Risk/Index | composite risk | CSV/API | Country risk baseline |
+| IOM DTM | displacement | API | More granular than HDX IDP rollups |
+| WFP VAM / HungerMap | food access | API/CSV | Food consumption scores |
+| UNHCR deeper endpoints | demographics | API | Extend beyond current summary calls |
+| HDX dataset search | discovery | API | Find datasets the agent cannot see yet |
+
+Priority rule of thumb: **keyless and machine-readable first**, licensed second,
+scraping last (fragile and often disallowed).

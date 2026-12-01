@@ -670,3 +670,48 @@ def api_admin_delete_bulletin(filename):
     except Exception as e:
         logger.error(f"api_admin_delete_bulletin error: {filename}, {e}")
         return jsonify({"error": "Internal server error"}), 500
+
+
+# =============================================================================
+# Data sources (datasources registry — docs/ROADMAP_CORE_FOCUS.md Phase 1)
+# =============================================================================
+
+
+@admin_bp.route("/sources", methods=["GET"])
+@require_admin
+def admin_sources_health():
+    """Per-source configuration, report-corpus coverage and MCP tool state.
+
+    Values are aggregate only — never secret material. Used by the admin
+    Sources view and by operators adding a new data source.
+    """
+    from datasources import health_report
+
+    return jsonify(health_report())
+
+
+@admin_bp.route("/sources/<key>", methods=["GET"])
+@require_admin
+def admin_source_detail(key: str):
+    """One source's declaration + corpus slice (404 for unknown keys)."""
+    from datasources import corpus_stats, get_source
+
+    spec = get_source(key)
+    if spec is None:
+        return jsonify({"error": "Unknown source", "key": key}), 404
+    corpus = corpus_stats()
+    return jsonify(
+        {
+            "key": spec.key,
+            "label": spec.label,
+            "category": spec.category,
+            "docs_url": spec.docs_url,
+            "auth_env": list(spec.auth_env),
+            "enable_env": list(spec.enable_env),
+            "keyless": spec.keyless,
+            "rate_limit": spec.rate_limit,
+            "cache_ttl_s": spec.cache_ttl_s,
+            "notes": spec.notes,
+            "corpus": corpus.get("by_source", {}).get(spec.corpus_key or spec.label, {}),
+        }
+    )
