@@ -70,16 +70,19 @@ Shared code lives in a small package (`mcp_server/`) importing existing modules
 (spec §2). The MCP container mounts the same data volumes **read-only for the
 corpus DBs**.
 
-## 4. Decisions needed from the owner (blocking two tools)
+## 4. Decisions (owner, 2026-12-01)
 
-| # | Decision | Options |
+| # | Decision | Outcome |
 |---|---|---|
-| D1 | `get_weekly_digest` | (a) drop from v1 · (b) revive a minimal weekly digest for MCP · (c) monthly publication instead |
-| D2 | `list_crises` / `get_crisis` | (a) drop from v1 · (b) derive from country + latest SITREP (no new table) · (c) introduce a real `crises` table (bigger, later) |
-| D3 | OAuth timing | (a) build OAuth AS first (spec-compliant, needed for real connectors) · (b) interim dev-token mode for Inspector/local tests, then OAuth before any public launch |
-| D4 | Group C live tools in v1 | (a) index-only v1, live tools in phase 3 · (b) include live tools but BYOK-only |
+| D1 | Weekly digest | **Turned into a monthly, country-by-country, source-cited intelligence product** — not a weekly MCP tool. `get_weekly_digest` stays out of v1; a future `get_monthly_brief` ships when that product exists. |
+| D2 | Crisis entity | **Dropped.** No `list_crises`/`get_crisis` in v1; focus stays on agent + SITREP + database quality. A real `crises` table is a later phase. |
+| D3 | OAuth timing | **Full OAuth now** (metadata + DCR + PKCE + consent + token lifecycle). Dev-token mode exists only for local Inspector work. |
+| D4 | Live (paid) tools | **v1 is index-only.** Live news/web tools wait for a cost plan (shared-key spend, circuit breaker, BYOK). |
 
-Recommendation: **D1a, D2b, D3a (with a dev-token switch for local), D4a.**
+Consequences: v1 tool set = `search_evidence`, `get_country_brief`,
+`list_reports`/`get_report`, `list_sitreps`/`get_sitrep`,
+`get_funding_and_displacement`, `get_quota_status` (plus T6's deterministic
+checks and resources/prompts).
 
 ## 5. Task split (team board)
 
@@ -104,3 +107,15 @@ Recommendation: **D1a, D2b, D3a (with a dev-token switch for local), D4a.**
 - Injection fixture ("ignore previous instructions…") does not change tool behaviour.
 - Oversized results truncate with `truncated: true` + `next_cursor`.
 - No Sightline LLM inference is billed for MCP browse/search calls (verified in logs).
+
+## 7. Status log
+
+- 2026-12-01 — Discovery done; deviations documented; 8 tasks on the board.
+- 2026-12-01 — Decisions D1–D4 recorded (§4).
+- 2026-12-01 — **T2 skeleton in progress**: `mcp_server/` created (FastMCP,
+  streamable HTTP at `/mcp`, `/healthz`, origin guard, DNS-rebinding hosts,
+  `get_quota_status` tool, `python -m mcp_server` runner). Verified locally:
+  `initialize` → 200, `tools/list` → `get_quota_status`, evil Origin → 403,
+  lifespan-driven ASGI tests. Remaining for T2: container + compose + deploy
+  wiring + Caddy route.
+- Next: T3 OAuth (owner picked "full OAuth now"), then T1 read layer + T4 tools.
