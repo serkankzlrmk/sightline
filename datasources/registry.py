@@ -6,19 +6,26 @@ here as a `SourceSpec`. Adding a source is a registry entry plus its client/
 tools module — the admin health view, docs and the agent's capability listing
 derive from this registry, so nothing drifts.
 
+Two orthogonal classifications live on every spec:
+
+* `category` — what the source *is* (corpus / statistics / context / media /
+  mcp), used for grouping in the UI and docs.
+* `tier` — how much the numbers may be trusted, from the owner's data-quality
+  brief (docs/DATA_SOURCES_BRIEF_TR.md, summarised in docs/DATA_INTEGRATION_PLAN.md):
+    - `tier_1_core`       deterministic numbers that SITREP may quote directly
+    - `tier_2_context`    analytical background / cause-effect
+    - `tier_3_telemetry`  unverified early-warning signals; reports must place
+                          them in a separate "live operational signals" block
+                          marked "awaiting field verification"
+
+`integrated` distinguishes sources that are wired today from sources that are
+declared for the roadmap (visible in the admin view, no client yet).
+
 This module is intentionally declarative: it never makes network calls and
-never imports the client modules (that keeps import time and failures
-isolated). It only answers:
+never imports client modules.
 
-    - is the source configured (keys present)?
-    - is it enabled (feature flag)?
-    - what does the corpus look like for it (report counts, freshness)?
-
-MCP servers are listed separately via `mcp_status()` because their set is
+MCP servers are described separately via `mcp_status()` because their set is
 runtime-configurable (MCP_SERVERS_JSON + /api/admin/mcp/reload).
-
-Candidate sources under evaluation for the core-focus roadmap
-(docs/ROADMAP_CORE_FOCUS.md, Phase 3) get added here once the owner picks them.
 """
 
 from __future__ import annotations
@@ -30,6 +37,11 @@ from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 
+# Data-quality tiers (owner brief §3). Order matters: index 0 is most trusted.
+TIERS = ("tier_1_core", "tier_2_context", "tier_3_telemetry")
+MEASURE_TYPES = ("stock", "flow", "index", "signal", "rate")
+VALID_CATEGORIES = ("corpus", "statistics", "context", "media", "reference", "mcp")
+
 
 @dataclass(frozen=True)
 class SourceSpec:
@@ -38,6 +50,9 @@ class SourceSpec:
     key: str
     label: str
     category: str  # corpus | statistics | context | media | reference | mcp
+    tier: str = "tier_2_context"
+    # Dominant measurement kind (per-point overrides are stored on the point).
+    measure_type: str = "index"
     docs_url: str = ""
     # All of these env vars must be non-empty for the source to be usable.
     auth_env: tuple[str, ...] = field(default_factory=tuple)
@@ -50,6 +65,10 @@ class SourceSpec:
     # (`reports.source` stores the PUBLISHING ORGANIZATION, e.g. "UNHCR",
     #  not the API channel — ReliefWeb is the channel, orgs are the rows.)
     feeds_corpus: bool = False
+    # Wired today vs. declared for the roadmap.
+    integrated: bool = True
+    # Access mechanism: "rest" | "mcp" | "csv" — shown in the admin view.
+    transport: str = "rest"
     notes: str = ""
 
     @property
@@ -58,21 +77,26 @@ class SourceSpec:
 
 
 SOURCES: tuple[SourceSpec, ...] = (
-    # ── Report corpus (ingested into reliefweb.db) ─────────────────────────
+    # ── Integrated: report corpus ───────────────────────────────────────────
     SourceSpec(
         key="reliefweb",
         label="ReliefWeb",
         category="corpus",
+        tier="tier_1_core",
+        measure_type="signal",
         docs_url="https://apidoc.reliefweb.int/",
         auth_env=("RELIEFWEB_APPNAME",),
         rate_limit="1000 req/day (appname quota)",
         feeds_corpus=True,
         notes="Primary report corpus: titles, dates, countries, themes, PDF/HTML.",
     ),
+    # ── Integrated: statistics ──────────────────────────────────────────────
     SourceSpec(
         key="hdx",
-        label="HDX (HAPI)",
+        label="HDX (HAPI v2)",
         category="statistics",
+        tier="tier_1_core",
+        measure_type="stock",
         docs_url="https://hapi.humdata.org/docs",
         auth_env=("HDX_APP_IDENTIFIER",),
         rate_limit="10 req/min",
@@ -82,6 +106,8 @@ SOURCES: tuple[SourceSpec, ...] = (
         key="acled",
         label="ACLED",
         category="statistics",
+        tier="tier_1_core",
+        measure_type="flow",
         docs_url="https://acleddata.com/api-documentation/",
         auth_env=("ACLED_EMAIL", "ACLED_PASSWORD"),
         rate_limit="per API plan",
@@ -91,59 +117,30 @@ SOURCES: tuple[SourceSpec, ...] = (
         key="fts",
         label="OCHA FTS",
         category="statistics",
-        docs_url="https://fts.unocha.org/api/v1/",
+        tier="tier_1_core",
+        measure_type="flow",
+        docs_url="https://api.hpc.tools/docs/v2/",
         keyless=True,
         rate_limit="generous public",
-        notes="Humanitarian funding plans, requirements vs funded.",
+        notes="Funding plans, requirements vs funded; funding-gap evidence.",
     ),
     SourceSpec(
         key="unhcr",
-        label="UNHCR",
+        label="UNHCR (API)",
         category="statistics",
+        tier="tier_1_core",
+        measure_type="stock",
         docs_url="https://api.unhcr.org/docs/",
         auth_env=("UNHCR_API_KEY",),
         rate_limit="per key",
         notes="Refugee and persons-of-concern statistics.",
     ),
-    # ── Context / hazards ──────────────────────────────────────────────────
-    SourceSpec(
-        key="gdacs",
-        label="GDACS",
-        category="context",
-        docs_url="https://www.gdacs.org/",
-        keyless=True,
-        cache_ttl_s=900,
-        notes="Real-time disaster alerts (earthquakes, floods, cyclones...).",
-    ),
-    SourceSpec(
-        key="weather",
-        label="Open-Meteo",
-        category="context",
-        docs_url="https://open-meteo.com/en/docs",
-        keyless=True,
-        notes="Forecast, geocoding, air quality (keyless).",
-    ),
-    SourceSpec(
-        key="firms",
-        label="NASA FIRMS",
-        category="context",
-        docs_url="https://firms.modaps.eosdis.nasa.gov/api/",
-        auth_env=("FIRMS_MAP_KEY",),
-        notes="Active fire detections.",
-    ),
-    SourceSpec(
-        key="overpass",
-        label="OpenStreetMap (Overpass)",
-        category="context",
-        docs_url="https://wiki.openstreetmap.org/wiki/Overpass_API",
-        keyless=True,
-        rate_limit="2 mirrors, politeness required",
-        notes="Nearby infrastructure (hospitals, shelters, water points...).",
-    ),
     SourceSpec(
         key="worldbank",
         label="World Bank",
         category="statistics",
+        tier="tier_2_context",
+        measure_type="index",
         docs_url="https://datahelpdesk.worldbank.org/knowledgebase/topics/125589",
         keyless=True,
         notes="Macro/development indicators for pre-crisis baselines.",
@@ -152,19 +149,276 @@ SOURCES: tuple[SourceSpec, ...] = (
         key="giews",
         label="FAO GIEWS",
         category="statistics",
+        tier="tier_2_context",
+        measure_type="index",
         docs_url="https://www.fao.org/giews/en/",
         keyless=True,
         enable_env=("GIEWS_ENABLED",),
         notes="Food price data — schema verification pending; ships disabled.",
     ),
-    # ── Media ──────────────────────────────────────────────────────────────
+    # ── Integrated: context / hazards ───────────────────────────────────────
+    SourceSpec(
+        key="gdacs",
+        label="GDACS",
+        category="context",
+        tier="tier_2_context",
+        measure_type="signal",
+        docs_url="https://www.gdacs.org/",
+        keyless=True,
+        cache_ttl_s=900,
+        notes="Official disaster alerts (earthquakes, floods, cyclones...).",
+    ),
+    SourceSpec(
+        key="weather",
+        label="Open-Meteo",
+        category="context",
+        tier="tier_2_context",
+        measure_type="index",
+        docs_url="https://open-meteo.com/en/docs",
+        keyless=True,
+        notes="Forecast, geocoding, air quality (keyless).",
+    ),
+    SourceSpec(
+        key="firms",
+        label="NASA FIRMS",
+        category="context",
+        tier="tier_3_telemetry",
+        measure_type="signal",
+        docs_url="https://firms.modaps.eosdis.nasa.gov/api/",
+        auth_env=("FIRMS_MAP_KEY",),
+        notes="Active fire detections / thermal anomalies — telemetry tier.",
+    ),
+    SourceSpec(
+        key="overpass",
+        label="OpenStreetMap (Overpass)",
+        category="context",
+        tier="tier_2_context",
+        measure_type="index",
+        docs_url="https://wiki.openstreetmap.org/wiki/Overpass_API",
+        keyless=True,
+        rate_limit="2 mirrors, politeness required",
+        notes="Nearby infrastructure (hospitals, shelters, water points...).",
+    ),
+    # ── Integrated: media ───────────────────────────────────────────────────
     SourceSpec(
         key="news",
         label="NewsAPI",
         category="media",
+        tier="tier_3_telemetry",
+        measure_type="signal",
         docs_url="https://newsapi.org/docs",
         auth_env=("NEWS_API_KEY",),
-        notes="News search and headlines for crisis coverage.",
+        notes="News search and headlines — unverified media signal.",
+    ),
+    # ── Declared (roadmap): humanitarian core, tier 1 ───────────────────────
+    SourceSpec(
+        key="iom_dtm",
+        label="IOM DTM Data (MCP)",
+        category="statistics",
+        tier="tier_1_core",
+        measure_type="stock",
+        docs_url="https://dtm.iom.int/",
+        keyless=True,
+        transport="mcp",
+        integrated=False,
+        notes="Admin-2 P-code IDP baseline + HNA. Rounds must never be summed; "
+        "HNA percentages must never be multiplied into exact people counts.",
+    ),
+    SourceSpec(
+        key="unhcr_refugees_mcp",
+        label="UNHCR Refugees (MCP)",
+        category="statistics",
+        tier="tier_1_core",
+        measure_type="stock",
+        docs_url="https://github.com/cyanheads/unhcr-refugees-mcp-server",
+        keyless=True,
+        transport="mcp",
+        integrated=False,
+        notes="Post-1951 refugee stocks, demographics, nowcasting, asylum "
+        "decisions, UNRWA/IDMC series. Stock vs flow and individuals vs cases "
+        "must never be merged.",
+    ),
+    SourceSpec(
+        key="ipc",
+        label="CH-IPC",
+        category="statistics",
+        tier="tier_1_core",
+        measure_type="stock",
+        docs_url="https://www.ipcinfo.org/",
+        auth_env=("IPC_API_KEY",),
+        integrated=False,
+        notes="Acute food insecurity phases by admin area / camp (Phase 3+).",
+    ),
+    SourceSpec(
+        key="ucdp",
+        label="UCDP GED",
+        category="statistics",
+        tier="tier_1_core",
+        measure_type="flow",
+        docs_url="https://ucdp.uu.se/apidocs/",
+        auth_env=("UCDP_API_TOKEN",),
+        integrated=False,
+        notes="Academic-standard geocoded conflict events and fatalities (annual + monthly candidate datasets).",
+    ),
+    SourceSpec(
+        key="copernicus_ems",
+        label="Copernicus EMS Rapid Mapping",
+        category="context",
+        tier="tier_1_core",
+        measure_type="stock",
+        docs_url="https://emergency.copernicus.eu/",
+        keyless=True,
+        integrated=False,
+        notes="Physical damage metrics (affected roads, damaged structures, "
+        "affected population, WKT polygons) on top of GDACS alerts.",
+    ),
+    SourceSpec(
+        key="frankfurter",
+        label="Frankfurter FX",
+        category="statistics",
+        tier="tier_1_core",
+        measure_type="rate",
+        docs_url="https://api.frankfurter.dev",
+        keyless=True,
+        integrated=False,
+        notes="219 currencies / 112 central banks — MPCA purchasing-power and local procurement analysis.",
+    ),
+    # ── Declared (roadmap): analytical context, tier 2 ──────────────────────
+    SourceSpec(
+        key="acaps",
+        label="ACAPS",
+        category="statistics",
+        tier="tier_2_context",
+        measure_type="index",
+        docs_url="https://api.acaps.org",
+        auth_env=("ACAPS_API_KEY",),
+        integrated=False,
+        notes="INFORM Severity scores + daily analyst assessments; crisis severity ranking and briefing openings.",
+    ),
+    SourceSpec(
+        key="imf_portwatch",
+        label="IMF PortWatch",
+        category="statistics",
+        tier="tier_2_context",
+        measure_type="index",
+        docs_url="https://portwatch.imf.org/",
+        keyless=True,
+        integrated=False,
+        notes="Daily port/strait trade volumes; use 7- or 14-day moving averages — daily series are noisy.",
+    ),
+    SourceSpec(
+        key="imf_datamapper",
+        label="IMF DataMapper",
+        category="statistics",
+        tier="tier_2_context",
+        measure_type="index",
+        docs_url="https://www.imf.org/external/datamapper/api/help",
+        keyless=True,
+        integrated=False,
+        notes="Real GDP and macro time series for shock context.",
+    ),
+    SourceSpec(
+        key="who_gho",
+        label="WHO Global Health Observatory",
+        category="statistics",
+        tier="tier_2_context",
+        measure_type="index",
+        docs_url="https://www.who.int/data/gho",
+        keyless=True,
+        transport="mcp",
+        integrated=False,
+        notes="Health-sector baseline indicators (OData).",
+    ),
+    SourceSpec(
+        key="iati",
+        label="IATI Datastore v3",
+        category="statistics",
+        tier="tier_2_context",
+        measure_type="flow",
+        docs_url="https://iatistandard.org/en/iati-tools-and-resources/",
+        auth_env=("IATI_API_KEY",),
+        integrated=False,
+        notes="Non-UN bilateral/NGO funding flows; local currency conversion must happen on our side.",
+    ),
+    SourceSpec(
+        key="fewsnet",
+        label="FEWS NET FDW",
+        category="statistics",
+        tier="tier_2_context",
+        measure_type="index",
+        docs_url="https://fdw.fews.net/api",
+        auth_env=("FEWSNET_TOKEN",),
+        integrated=False,
+        notes="Market food prices, livelihood zones, IPC projections (GeoJSON, as_of_date aware).",
+    ),
+    SourceSpec(
+        key="ifrc_go",
+        label="IFRC GO",
+        category="statistics",
+        tier="tier_1_core",
+        measure_type="flow",
+        docs_url="https://go.ifrc.org",
+        keyless=True,
+        integrated=False,
+        notes="140+ active DREF operations, emergency appeals, historical disaster records.",
+    ),
+    SourceSpec(
+        key="idmc",
+        label="IDMC IDU / GIDD",
+        category="statistics",
+        tier="tier_1_core",
+        measure_type="flow",
+        docs_url="https://www.internal-displacement.org/",
+        keyless=True,
+        integrated=False,
+        notes="New displacements (flow) via HDX daily CSV (IDU) and annual GIDD series.",
+    ),
+    # ── Declared (roadmap): telemetry / early warning, tier 3 ───────────────
+    SourceSpec(
+        key="cloudflare_radar",
+        label="Cloudflare Radar",
+        category="context",
+        tier="tier_3_telemetry",
+        measure_type="signal",
+        docs_url="https://radar.cloudflare.com/",
+        auth_env=("CLOUDFLARE_RADAR_TOKEN",),
+        transport="mcp",
+        integrated=False,
+        notes="Internet outages by country/city + cause. API data is "
+        "CC BY-NC 4.0 — licence check required for commercial use.",
+    ),
+    SourceSpec(
+        key="ioda",
+        label="IODA (Georgia Tech)",
+        category="context",
+        tier="tier_3_telemetry",
+        measure_type="signal",
+        docs_url="https://ioda.inetintel.cc.gatech.edu/",
+        keyless=True,
+        integrated=False,
+        notes="BGP / active-probe / telescope outage alarms — licence-clean cross-validation for Cloudflare Radar.",
+    ),
+    SourceSpec(
+        key="eonet",
+        label="NASA EONET v3",
+        category="context",
+        tier="tier_3_telemetry",
+        measure_type="signal",
+        docs_url="https://eonet.gsfc.nasa.gov/docs/v3",
+        keyless=True,
+        integrated=False,
+        notes="Storms, wildfires, landslides as GeoJSON events (bbox queries).",
+    ),
+    SourceSpec(
+        key="gdelt",
+        label="GDELT 2.0 DOC",
+        category="media",
+        tier="tier_3_telemetry",
+        measure_type="signal",
+        docs_url="https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/",
+        keyless=True,
+        integrated=False,
+        notes="Global news volume/tone in 15-minute windows — early tension signals at borders/provinces.",
     ),
 )
 
@@ -177,6 +431,10 @@ def all_sources() -> tuple[SourceSpec, ...]:
 
 def get_source(key: str) -> SourceSpec | None:
     return _BY_KEY.get(key)
+
+
+def integrated_sources() -> tuple[SourceSpec, ...]:
+    return tuple(s for s in SOURCES if s.integrated)
 
 
 # ── Configuration state ─────────────────────────────────────────────────────
@@ -219,6 +477,10 @@ def status() -> list[dict]:
                 "key": spec.key,
                 "label": spec.label,
                 "category": spec.category,
+                "tier": spec.tier,
+                "measure_type": spec.measure_type,
+                "transport": spec.transport,
+                "integrated": spec.integrated,
                 "configured": is_configured(spec),
                 "keyless": spec.keyless,
                 "missing_env": missing,
@@ -297,21 +559,32 @@ def mcp_status() -> dict:
         return {"servers": [], "tools": 0, "tools_per_server": {}}
 
 
-def health_report() -> dict:
-    """Single payload for the admin Sources view.
+def indicator_status() -> dict:
+    """Indicator-store summary (tier/measure distribution, freshness)."""
+    try:
+        from datasources.indicators import summary as _indicator_summary
 
-    {"sources": [...], "summary": {total, configured, missing},
-     "corpus": {...}, "mcp": {...}}
-    """
+        return _indicator_summary()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("indicator_status unavailable: %s", exc)
+        return {}
+
+
+def health_report() -> dict:
+    """Single payload for the admin Sources view."""
     sources = status()
     configured = sum(1 for s in sources if s["configured"])
+    integrated = sum(1 for s in sources if s["integrated"])
     return {
         "sources": sources,
         "summary": {
             "total": len(sources),
             "configured": configured,
             "missing": len(sources) - configured,
+            "integrated": integrated,
+            "declared": len(sources) - integrated,
         },
         "corpus": corpus_stats(),
         "mcp": mcp_status(),
+        "indicators": indicator_status(),
     }

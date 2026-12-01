@@ -727,3 +727,36 @@ def admin_source_detail(key: str):
             ),
         }
     )
+
+
+@admin_bp.route("/sources/indicators", methods=["GET"])
+@require_admin
+def admin_indicator_store():
+    """Tiered indicator store snapshot + data-quality report."""
+    from datasources import indicator_quality_report, indicator_summary
+
+    return jsonify(
+        {
+            "summary": indicator_summary(),
+            "quality": indicator_quality_report(),
+        }
+    )
+
+
+@admin_bp.route("/sources/indicators/latest", methods=["GET"])
+@require_admin
+def admin_indicator_latest():
+    """Latest readings, filterable: indicator, country, source, tier, limit."""
+    from datasources import latest_indicators
+
+    try:
+        rows = latest_indicators(
+            indicator=request.args.get("indicator") or None,
+            country_iso3=request.args.get("country") or None,
+            source=request.args.get("source") or None,
+            tier=request.args.get("tier") or None,
+            limit=request.args.get("limit", type=int) or 200,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"count": len(rows), "points": rows})

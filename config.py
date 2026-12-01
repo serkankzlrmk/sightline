@@ -88,6 +88,9 @@ INGEST_STATUS_PATH = Path(os.getenv("INGEST_STATUS_PATH", str(DB_PATH.parent / "
 # chats.db write path (1 gunicorn worker, WAL, short transactions). All writes
 # are best-effort: a telemetry failure must never break a chat turn.
 OBS_DB_PATH = Path(os.getenv("OBS_DB_PATH", "").strip() or str(CHATS_DB_PATH.parent / "obs.db"))
+# Structured indicator store (tiered, metadata-enforced numbers) — kept
+# separate from the qualitative report corpus. See datasources/indicators.py.
+INDICATORS_DB_PATH: Path = Path(os.getenv("INDICATORS_DB_PATH", "").strip() or str(DB_PATH.parent / "indicators.db"))
 OBS_ENABLED: bool = os.getenv("OBS_ENABLED", "true").lower() == "true"
 OBS_RETENTION_DAYS: int = int(os.getenv("OBS_RETENTION_DAYS", "90"))
 

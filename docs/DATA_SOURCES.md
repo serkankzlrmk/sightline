@@ -1,6 +1,7 @@
 # Data sources — current state and how to add one
 
 Single source of truth: [`datasources/registry.py`](../datasources/registry.py).
+Tier contract and storage layout: [docs/DATA_INTEGRATION_PLAN.md](DATA_INTEGRATION_PLAN.md).
 The registry feeds the admin view (`GET /api/admin/sources`) and this document.
 Adding a source updates one declaration; nothing else drifts.
 
@@ -11,7 +12,9 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
   -H "Authorization: Bearer <admin id token>" | python -m json.tool
 ```
 
-## Current matrix
+## Current matrix (integrated sources)
+
+`tier_1_core` = deterministic numbers SITREP may quote; `tier_2_context` = analytical background; `tier_3_telemetry` = unverified early-warning signals (always a separate, labelled block).
 
 | Key | Label | Category | Auth | Rate limit | Feeds |
 |---|---|---|---|---|---|
@@ -27,6 +30,31 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | `worldbank` | World Bank | statistics | keyless | — | Macro indicators (baseline) |
 | `giews` | FAO GIEWS | statistics | keyless + `GIEWS_ENABLED` | — | Food prices (schema pending → off) |
 | `news` | NewsAPI | media | `NEWS_API_KEY` | plan quota | News search/headlines |
+
+## Declared sources (roadmap, not wired yet)
+
+Declared in the registry so the admin view and docs show the target shape; each becomes `integrated` when its client/tools/tests land.
+
+| Key | Tier | Transport | Access |
+|---|---|---|---|
+| `iom_dtm` | tier_1_core | mcp | keyless (remote MCP) |
+| `unhcr_refugees_mcp` | tier_1_core | mcp | keyless (open-source MCP) |
+| `ipc` | tier_1_core | rest | `IPC_API_KEY` (application) |
+| `ucdp` | tier_1_core | rest | `UCDP_API_TOKEN` |
+| `copernicus_ems` | tier_1_core | rest | keyless |
+| `frankfurter` | tier_1_core | rest | keyless |
+| `ifrc_go` | tier_1_core | rest | keyless |
+| `idmc` | tier_1_core | rest | keyless (HDX CSV) |
+| `acaps` | tier_2_context | rest | `ACAPS_API_KEY` |
+| `imf_portwatch` | tier_2_context | rest | keyless (ArcGIS) |
+| `imf_datamapper` | tier_2_context | rest | keyless |
+| `who_gho` | tier_2_context | mcp | keyless (OData) |
+| `iati` | tier_2_context | rest | `IATI_API_KEY` |
+| `fewsnet` | tier_2_context | rest | `FEWSNET_TOKEN` |
+| `cloudflare_radar` | tier_3_telemetry | mcp | `CLOUDFLARE_RADAR_TOKEN` (CC BY-NC) |
+| `ioda` | tier_3_telemetry | rest | keyless |
+| `eonet` | tier_3_telemetry | rest | keyless |
+| `gdelt` | tier_3_telemetry | rest | keyless |
 
 MCP servers are separate (runtime-configurable): `arxiv`, `sequential_thinking`,
 `brave_search` (`BRAVE_API_KEY`), `tavily` (`TAVILY_API_KEY`), plus anything in

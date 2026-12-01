@@ -53,6 +53,10 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
   (`SourceSpec`), feeding `/api/admin/sources` (config state, corpus coverage,
   MCP state). Adding a source = one registry entry + client + tools + test.
 - [x] `docs/DATA_SOURCES.md`: current matrix, 5-file checklist, candidate list.
+- [x] **Tiered indicator store** (`indicators.db`) + `docs/DATA_INTEGRATION_PLAN.md`:
+      three tiers enforced in code, mandatory metadata (source_tier, as_of_date,
+      measure_type, place), idempotent upserts, tier-conflict/staleness quality
+      report, admin surfaces. 30 sources declared (12 integrated, 18 roadmap).
 - [ ] DB schema review: indexes on hot paths, integrity checks, dedupe rules.
 - [ ] `docs/DATA_MODEL.md` + daily data-quality report in admin.
 - [ ] Agent SQL tool re-scoped to curated read-only views (no raw tables).

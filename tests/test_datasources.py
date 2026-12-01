@@ -149,9 +149,30 @@ def test_only_reliefweb_feeds_the_corpus():
     assert feeders == ["reliefweb"]
 
 
+def test_registry_tiers_and_measures_are_valid():
+    from datasources.registry import MEASURE_TYPES, TIERS
+
+    for spec in registry.all_sources():
+        assert spec.tier in TIERS, (spec.key, spec.tier)
+        assert spec.measure_type in MEASURE_TYPES, (spec.key, spec.measure_type)
+        assert spec.transport in ("rest", "mcp", "csv"), (spec.key, spec.transport)
+    # Owner brief MVP sources are declared even before they are wired.
+    keys = {s.key for s in registry.all_sources()}
+    for expected in ("iom_dtm", "unhcr_refugees_mcp", "copernicus_ems", "ioda", "imf_portwatch"):
+        assert expected in keys
+        assert registry.get_source(expected).integrated is False
+
+
+def test_integrated_and_declared_split(clear_env):
+    report = registry.health_report()
+    summary = report["summary"]
+    assert summary["integrated"] + summary["declared"] == summary["total"]
+    assert summary["integrated"] == len(registry.integrated_sources())
+
+
 def test_health_report_shape(clear_env):
     report = registry.health_report()
-    assert set(report) == {"sources", "summary", "corpus", "mcp"}
+    assert set(report) == {"sources", "summary", "corpus", "mcp", "indicators"}
     assert report["summary"]["total"] == len(registry.all_sources())
     assert report["summary"]["configured"] + report["summary"]["missing"] == report["summary"]["total"]
     assert isinstance(report["mcp"]["servers"], list)
@@ -180,3 +201,179 @@ def test_admin_sources_endpoints(client):
 
     resp = client.get("/api/admin/sources/not-a-source")
     assert resp.status_code == 404
+
+
+# ── Indicator store (tiered, metadata-enforced numbers) ────────────────────
+
+
+@pytest.fixture()
+def ind(tmp_path, monkeypatch):
+    """Isolated indicator DB for every test."""
+    from datasources import indicators
+
+    db = tmp_path / "indicators.db"
+    monkeypatch.setattr(indicators, "db_path", lambda: str(db), raising=False)
+    indicators.reset_schema_cache()
+    yield indicators
+    indicators.reset_schema_cache()
+
+
+def _point(**kw):
+    from datasources import IndicatorPoint
+
+    base = dict(
+        source="iom_dtm",
+        indicator="idp_total",
+        country_iso3="SDN",
+        value=1000.0,
+        unit="individuals",
+        admin_pcode="SD01",
+        measure_type="stock",
+        source_tier="tier_1_core",
+        as_of_date="2026-11-01",
+        round="R12",
+    )
+    base.update(kw)
+    return IndicatorPoint(**base)
+
+
+def test_indicator_store_roundtrip(ind):
+    res = ind.store_points([_point()])
+    assert res == {"stored": 1, "skipped": 0}
+    rows = ind.latest(country_iso3="SDN")
+    assert len(rows) == 1
+    assert rows[0]["value"] == 1000.0
+    assert rows[0]["source_tier"] == "tier_1_core"
+    assert rows[0]["measure_type"] == "stock"
+    assert rows[0]["admin_pcode"] == "SD01"
+
+
+def test_indicator_upsert_is_idempotent(ind):
+    ind.store_points([_point(value=1000.0)])
+    ind.store_points([_point(value=2500.0)])  # same identity → update
+    rows = ind.latest(indicator="idp_total", country_iso3="SDN")
+    assert len(rows) == 1
+    assert rows[0]["value"] == 2500.0
+
+
+def test_indicator_rounds_are_separate_identities(ind):
+    """Different survey rounds must never collapse into one row."""
+    ind.store_points(
+        [
+            _point(round="R11", as_of_date="2026-10-01", value=900.0),
+            _point(round="R12", as_of_date="2026-11-01", value=1000.0),
+        ]
+    )
+    rows = ind.latest(indicator="idp_total", country_iso3="SDN")
+    assert {r["round"] for r in rows} == {"R11", "R12"}
+
+
+def test_indicator_rejects_missing_metadata(ind):
+    # unknown tier
+    assert ind.store_points([_point(source_tier="trusted")]) == {"stored": 0, "skipped": 1}
+    # unknown measure type
+    assert ind.store_points([_point(measure_type="total")]) == {"stored": 0, "skipped": 1}
+    # bad ISO3
+    assert ind.store_points([_point(country_iso3="Sudan")]) == {"stored": 0, "skipped": 1}
+    # bad date
+    assert ind.store_points([_point(as_of_date="01/11/2026")]) == {"stored": 0, "skipped": 1}
+    # missing source/indicator
+    assert ind.store_points([_point(source="")]) == {"stored": 0, "skipped": 1}
+    assert ind.latest() == []
+
+
+def test_indicator_accepts_special_iso3(ind):
+    assert ind.store_points([_point(country_iso3="WLD")])["stored"] == 1
+
+
+def test_indicator_latest_prefers_newest_as_of(ind):
+    ind.store_points(
+        [
+            _point(as_of_date="2026-09-01", value=10.0),
+            _point(as_of_date="2026-11-01", value=30.0),
+            _point(as_of_date="2026-10-01", value=20.0),
+        ]
+    )
+    rows = ind.latest(indicator="idp_total", country_iso3="SDN")
+    assert rows[0]["value"] == 30.0
+    assert rows[0]["as_of_date"] == "2026-11-01"
+
+
+def test_indicator_tier_filter_and_no_blending(ind):
+    ind.store_points(
+        [
+            _point(source="iom_dtm", source_tier="tier_1_core", value=100.0),
+            _point(source="gdelt", source_tier="tier_3_telemetry", value=9.0, measure_type="signal"),
+        ]
+    )
+    tier1 = ind.latest(tier="tier_1_core")
+    assert [r["source"] for r in tier1] == ["iom_dtm"]
+    with pytest.raises(ValueError):
+        ind.latest(tier="tier_9")
+
+
+def test_indicator_summary_and_quality(ind):
+    ind.store_points(
+        [
+            _point(),
+            _point(
+                source="gdelt",
+                source_tier="tier_3_telemetry",
+                measure_type="signal",
+                indicator="news_tone",
+                value=-3.0,
+                admin_pcode="",
+            ),
+            _point(
+                source="legacy_src",
+                indicator="new_displacements",
+                measure_type="flow",
+                unit="individuals",
+                as_of_date="2020-01-01",
+                value=500.0,
+            ),
+        ]
+    )
+    summary = ind.summary()
+    assert summary["points"] == 3
+    assert summary["by_tier"]["tier_1_core"] == 2
+    assert summary["by_tier"]["tier_3_telemetry"] == 1
+    assert summary["by_measure_type"]["flow"] == 1
+
+    q = ind.quality_report(stale_days=30)
+    assert q["missing_pcode_count"] == 1
+    stale_sources = {s["source"] for s in q["stale_sources"]}
+    # Freshness is per source: legacy_src's newest point is 2020 → stale;
+    # iom_dtm's newest point is 2026-11 → fresh.
+    assert "legacy_src" in stale_sources
+    assert "iom_dtm" not in stale_sources
+    assert q["tier_conflict_count"] >= 0
+
+
+def test_indicator_quality_tier_conflicts(ind):
+    """Same indicator/country/date from different tiers is flagged."""
+    ind.store_points(
+        [
+            _point(source="iom_dtm", source_tier="tier_1_core", value=100.0, admin_pcode=""),
+            _point(source="gdelt", source_tier="tier_3_telemetry", measure_type="signal", value=9.0, admin_pcode=""),
+        ]
+    )
+    q = ind.quality_report()
+    assert q["tier_conflict_count"] == 1
+    assert q["tier_conflicts"][0]["indicator"] == "idp_total"
+
+
+def test_admin_indicator_endpoints(client, ind):
+    ind.store_points([_point()])
+    resp = client.get("/api/admin/sources/indicators")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["summary"]["points"] == 1
+    assert "quality" in data
+
+    resp = client.get("/api/admin/sources/indicators/latest?country=SDN&tier=tier_1_core")
+    assert resp.status_code == 200
+    assert resp.get_json()["count"] == 1
+
+    resp = client.get("/api/admin/sources/indicators/latest?tier=bogus")
+    assert resp.status_code == 400
