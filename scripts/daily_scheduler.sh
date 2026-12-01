@@ -30,11 +30,14 @@ while :; do
       echo "[daily] visual enrichment for $yesterday"
       python scripts/daily_visual_pipeline.py --date "$yesterday" --r2-required || true
     fi
-    # Daily content enrichment (ACAPS-style digests). Never fails the
-    # scheduler block (D2): '|| true' + status file for /api/health.
-    if [ -f scripts/daily_content_enrichment.py ]; then
+    # Daily content enrichment (ACAPS-style digests) — PAUSED during the
+    # core-focus pivot (docs/ROADMAP_CORE_FOCUS.md): set SKIP_DIGESTS=1 on the
+    # ingest container. The code lives on branch archive/content-products.
+    if [ "${SKIP_DIGESTS:-0}" != "1" ] && [ -f scripts/daily_content_enrichment.py ]; then
       echo "[daily] content enrichment for $yesterday (ingest: $ingest_status)"
       python scripts/daily_content_enrichment.py --date "$yesterday" || true
+    else
+      echo "[daily] content enrichment SKIPPED (SKIP_DIGESTS=${SKIP_DIGESTS:-0})"
     fi
     # Ping IndexNow so the fresh digest URLs reach Bing/Seznam minutes
     # after generation instead of waiting for discovery.

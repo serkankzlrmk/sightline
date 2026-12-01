@@ -148,6 +148,7 @@ jobs:
               -e CHROMA_DIR=/app/reliefweb_chroma \
               -e CONTAINER_MODE=true \
               -e DESKTOP_MODE=false \
+              -e SKIP_DIGESTS=1 \
               --health-cmd 'grep -q daily_scheduler /proc/[0-9]*/cmdline 2>/dev/null || exit 1' \
               --health-interval 5m \
               -v reliefweb_db:/app/data \
@@ -202,6 +203,7 @@ jobs:
                     -e CHROMA_DIR=/app/reliefweb_chroma \
                     -e CONTAINER_MODE=true \
                     -e DESKTOP_MODE=false \
+                    -e SKIP_DIGESTS=1 \
                     --health-cmd 'grep -q daily_scheduler /proc/[0-9]*/cmdline 2>/dev/null || exit 1' \
                     --health-interval 5m \
                     -v reliefweb_db:/app/data \
