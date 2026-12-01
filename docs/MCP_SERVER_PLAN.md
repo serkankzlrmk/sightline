@@ -1,0 +1,106 @@
+# Sightline MCP server — discovery, deviations and delivery plan
+
+Owner spec: `docs/MCP_SPEC_OWNER.md` (kept out of git, like the other research
+briefs). This document is the engineering answer: what our stack already gives
+us, where the spec must deviate, and how the work splits.
+
+## 1. Discovery report (spec §10 Phase 0)
+
+| Spec question | Reality in this repo |
+|---|---|
+| Backend stack | Flask 3 (blueprints), **gunicorn WSGI**, 1 worker / 4 threads; SQLite (chats/obs/errors/reliefweb/indicators) + ChromaDB; Caddy in front. **No ASGI anywhere.** |
+| Login / auth | Firebase Admin SDK: `Authorization: Bearer <Firebase ID token>`; roles in `users.role` (free/premium/admin). **Firebase is an identity provider, not an OAuth authorization server** — we must run our own AS issuing Sightline tokens. |
+| RAG index / DB | ChromaDB (384-dim) for retrieval inside the 10-stage SITREP pipeline; SQLite `reliefweb.db` (`reports`, `chunks`) for the corpus; `indicators.db` (new, tiered numbers). **No local chunk-search function exists yet** — retrieval currently only happens inside the SITREP pipeline. |
+| Paid/rate-limited upstreams | NewsAPI (paid quota), Brave Search (paid), ACLED (plan quota), HDX (10/min), ReliefWeb (1000/day). Keyless: FTS, GDACS, Overpass, World Bank, DTM MCP, FTS. |
+| Does M&E scoring use an LLM? | The SITREP pipeline does; there is no separate SMART-indicator scorer in the repo. So `check_smart_indicators` must be **rule-based only** (spec §5 Group B) or shipped as a rubric prompt — no hidden LLM call. |
+| Deployment target | Hetzner ARM64 + Docker; Caddy routes `sightlinehumanitarian.com` → container `sightline:5001`. Adding a service means a new container + Caddy route + compose/deploy wiring. |
+| BYOK precedent | Already exists for **LLM** keys (`agent/credentials.py`, AES-256-GCM, envelope-style master key) — reusable pattern for upstream keys (spec §6.4). |
+| Quotas precedent | `chats.db rate_limits` (per-uid daily counters) — reusable pattern; needs a separate table for MCP (index/live groups, burst). |
+
+## 2. Deviations from the spec (and why)
+
+1. **Separate ASGI service, not mounted in Flask.** The official Python MCP SDK
+   (FastMCP/Starlette) is ASGI; our app is WSGI with sync workers. Options were
+   (a) rewrite the app's serving stack, (b) run an ASGI bridge in-thread,
+   (c) **a sibling container behind Caddy**. (c) wins: zero risk to the existing
+   product, independent scaling/limits, and the spec itself allows "a sibling
+   service". Caddy routes `sightlinehumanitarian.com/mcp` → `sightline-mcp:8000`.
+2. **v1 has no `get_weekly_digest` unless we revive digests.** The core-focus
+   pivot paused digest/bulletin generation (archived branch). Options in §4.
+3. **`list_crises` / `get_crisis` need a crisis concept we do not have.** Today
+   the SSR `/crisis` surface is derived; there is no crisis table with ids and
+   severity. Options in §4.
+4. **`get_country_brief` is feasible without any cron**: `sitrep/country_summary.py`
+   builds the card from live HDX/WB/GDACS calls; the MCP tool can call that
+   function directly (with a cache), so the paused country-summary cron does not
+   block us.
+5. **`search_evidence` requires a new read path**: either an SQLite FTS5 index
+   over `chunks` (cheap, deterministic, no embedding cost) or a Chroma query
+   (reuses embeddings). Recommendation: **FTS5 first** (no model cost, fast,
+   already storing chunks), with Chroma as a later rerank.
+6. **ChatGPT consumer-app support is out of scope for v1**, as the spec already
+   says; ChatGPT developer-mode + Claude custom connector are the targets.
+7. **Firebase bridge**: consent screen runs in our Flask app (user already
+   logged in). After consent we mint a Sightline authorization code, then a
+   short-lived access token + rotating refresh token stored hashed server-side
+   and bound to the Firebase uid. Tool calls never accept a user id.
+
+## 3. Target architecture
+
+```
+Claude / ChatGPT
+      │ HTTPS  (OAuth 2.1 + PKCE, DCR)
+      ▼
+Caddy ──/mcp──────────────► sightline-mcp (ASGI, FastMCP)
+      │                      ├─ OAuth AS endpoints + metadata
+      │                      ├─ consent redirect → Flask /app/consent
+      │                      └─ tool handlers
+      │                             ├─ Sightline read layer (shared python pkg)
+      │                             │    ├─ FTS5 search over chunks
+      │                             │    ├─ country brief (live, cached)
+      │                             │    ├─ indicators.db (tiered numbers)
+      │                             │    └─ sitsrep/report metadata
+      │                             ├─ quota + burst + audit (mcp_events table)
+      │                             └─ cache (in-process TTL, then Redis if needed)
+      └──/ (landing, /app, /api)──► sightline (Flask, unchanged)
+```
+
+Shared code lives in a small package (`mcp_server/`) importing existing modules
+(`reliefweb_api`, `datasources`, `sitrep`) — no duplicated business logic
+(spec §2). The MCP container mounts the same data volumes **read-only for the
+corpus DBs**.
+
+## 4. Decisions needed from the owner (blocking two tools)
+
+| # | Decision | Options |
+|---|---|---|
+| D1 | `get_weekly_digest` | (a) drop from v1 · (b) revive a minimal weekly digest for MCP · (c) monthly publication instead |
+| D2 | `list_crises` / `get_crisis` | (a) drop from v1 · (b) derive from country + latest SITREP (no new table) · (c) introduce a real `crises` table (bigger, later) |
+| D3 | OAuth timing | (a) build OAuth AS first (spec-compliant, needed for real connectors) · (b) interim dev-token mode for Inspector/local tests, then OAuth before any public launch |
+| D4 | Group C live tools in v1 | (a) index-only v1, live tools in phase 3 · (b) include live tools but BYOK-only |
+
+Recommendation: **D1a, D2b, D3a (with a dev-token switch for local), D4a.**
+
+## 5. Task split (team board)
+
+| Task | Scope | Depends on |
+|---|---|---|
+| T1 Read layer | `sightline_read/` package: FTS5 corpus search, report/sitrep metadata, country brief wrapper, indicator reads; deterministic tests | — |
+| T2 MCP skeleton | `mcp_server/` ASGI app (FastMCP), `/mcp` streamable HTTP, `/healthz`, Dockerfile stage, compose service, Caddy route, deploy wiring | — |
+| T3 OAuth | metadata (RFC 9728/8414), DCR (RFC 7591), code+PKCE(S256), token/refresh/revoke, consent screen in Flask, token hashing, revoked-token rejection | T2 |
+| T4 Tool catalogue | Group A (+D) tools with strict schemas, citations, 6k-token cap + cursor, LLM-facing descriptions | T1, T2 |
+| T5 Quota + audit | tier table (index/live), burst limiter, `mcp_events` audit log, admin SQL views, quota error strings | T2 |
+| T6 Resources + prompts | donor templates, SITREP format guide, SMART rubric; `draft_sitrep`, `draft_proposal_section`, `weekly_brief` | T4 |
+| T7 Hardening | injection fixtures, output delimiting, origin checks, load test, secrets audit | T4, T5 |
+| T8 Distribution | onboarding guide, MCP Inspector checklist, Claude connector test, ChatGPT dev-mode test | T3, T4 |
+
+## 6. Acceptance (from spec §10–11, mapped to our env)
+
+- Inspector lists/calls every tool; schema violations return actionable errors.
+- Unauthenticated `/mcp` → 401 + `WWW-Authenticate` with protected-resource metadata.
+- Claude custom connector completes OAuth, `search_evidence` returns cited passages,
+  and each call appears in `mcp_events` tied to the right uid.
+- Two users cannot see each other's data or quota; revoked token rejected immediately.
+- Injection fixture ("ignore previous instructions…") does not change tool behaviour.
+- Oversized results truncate with `truncated: true` + `next_cursor`.
+- No Sightline LLM inference is billed for MCP browse/search calls (verified in logs).
