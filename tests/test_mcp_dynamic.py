@@ -72,8 +72,11 @@ def test_custom_servers_invalid_input(mcp_mod, monkeypatch):
         servers = mcp_mod._configure_servers()
         # Invalid input never creates custom entries; built-ins unaffected
         # (arxiv + sequential are on by default; brave/tavily need keys).
-        assert set(servers) <= {"arxiv", "sequential_thinking", "brave_search", "tavily"}
-        assert set(servers) == {"arxiv", "sequential_thinking"}
+        # Built-ins: arxiv + sequential-thinking plus the remote keyless IOM DTM
+        # endpoint (enabled by default since the core-focus pivot).
+        allowed = {"arxiv", "sequential_thinking", "brave_search", "tavily", "iom_dtm"}
+        assert set(servers) <= allowed
+        assert set(servers) == {"arxiv", "sequential_thinking", "iom_dtm"}
 
 
 def test_custom_servers_override_builtins(mcp_mod, monkeypatch):

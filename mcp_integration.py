@@ -125,8 +125,19 @@ def _load_custom_servers() -> dict:
 
     servers = {}
     for key, conf in data.items():
-        if not isinstance(conf, dict) or not str(conf.get("command") or "").strip():
-            logger.warning("MCP: custom server '%s' invalid (needs 'command') — skipping", key)
+        if not isinstance(conf, dict):
+            logger.warning("MCP: custom server '%s' invalid (not an object) — skipping", key)
+            continue
+        # Remote MCP endpoints (streamable HTTP / SSE) need a url, not a command.
+        url = str(conf.get("url") or "").strip()
+        if url:
+            servers[str(key)] = {
+                "url": url,
+                "transport": str(conf.get("transport") or "streamable_http"),
+            }
+            continue
+        if not str(conf.get("command") or "").strip():
+            logger.warning("MCP: custom server '%s' invalid (needs 'command' or 'url') — skipping", key)
             continue
         servers[str(key)] = {
             "command": str(conf["command"]),
@@ -250,6 +261,24 @@ def _configure_servers():
         logger.info("MCP: Tavily enabled (API key present)")
     elif tavily_enabled and not tavily_key:
         logger.warning("MCP: Tavily enabled but TAVILY_API_KEY not set — skipping")
+
+    # ── Built-in remote (keyless) MCP endpoints — core data sources ──────
+    # These are official/community MCP servers reachable over streamable HTTP.
+    # Defaults keep chat prompts lean via per-server tool allowlists below.
+    if os.getenv("MCP_IOM_DTM_ENABLED", "true").lower() == "true":
+        servers["iom_dtm"] = {
+            "url": os.getenv("MCP_IOM_DTM_URL", "https://dtmdata.iom.int/mcp"),
+            "transport": "streamable_http",
+        }
+        logger.info("MCP: IOM DTM remote endpoint enabled")
+    if os.getenv("MCP_UNHCR_REFUGEES_ENABLED", "false").lower() == "true":
+        servers["unhcr_refugees"] = {
+            "command": "npx",
+            "args": ["-y", os.getenv("MCP_UNHCR_REFUGEES_PKG", "unhcr-refugees-mcp-server")],
+            "env": {"npm_config_cache": "/tmp/npm-cache", "HOME": "/tmp"},
+            "transport": "stdio",
+        }
+        logger.info("MCP: UNHCR Refugees MCP enabled (npx)")
 
     # Custom servers from MCP_SERVERS_JSON (dynamic registry — Faz 4).
     # Custom entries override built-ins on key clashes.
@@ -399,6 +428,59 @@ def reload_mcp_tools() -> bool:
     return True
 
 
+# Core DTM tools only — the remote server exposes 21; chat prompts pay for
+# every tool schema on every turn, so we keep the essentials by default.
+_DEFAULT_ALLOWLISTS: dict[str, set[str]] = {
+    "iom_dtm": {
+        "get_current_caseload",
+        "get_displacement_trend",
+        "list_countries",
+        "get_country_coverage",
+        "rank_locations",
+        "get_displacement_data",
+    },
+}
+
+
+def _max_tools_per_server() -> int:
+    """Per-server tool cap (read at call time so operators can tune without a restart)."""
+    try:
+        return max(1, int(os.getenv("MCP_MAX_TOOLS_PER_SERVER", "40")))
+    except ValueError:
+        return 40
+
+
+def _server_tool_allowlist(server: str) -> set[str] | None:
+    """Per-server tool allowlist from env, else the built-in default.
+
+    `MCP_TOOL_ALLOWLIST_<SERVER>` (comma-separated) overrides the default;
+    an empty value means "all tools". Unknown servers have no default.
+    """
+    env_key = f"MCP_TOOL_ALLOWLIST_{server.upper()}"
+    raw = os.getenv(env_key, "").strip()
+    if raw:
+        return {part.strip() for part in raw.split(",") if part.strip()}
+    return _DEFAULT_ALLOWLISTS.get(server)
+
+
+def _filter_tools(server: str, tools: list) -> list:
+    """Apply the allowlist/per-server cap so prompt size stays bounded."""
+    allow = _server_tool_allowlist(server)
+    if allow:
+        tools = [t for t in tools if t.name in allow]
+    cap = _max_tools_per_server()
+    if len(tools) > cap:
+        logger.warning(
+            "MCP: %s exposes %d tools; capping at %d (set %s to change)",
+            server,
+            len(tools),
+            cap,
+            f"MCP_TOOL_ALLOWLIST_{server.upper()}",
+        )
+        tools = tools[:cap]
+    return tools
+
+
 async def _load_mcp_tools_async_impl() -> list:
     """Async implementation: connect to MCP servers and load tools."""
     from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -417,6 +499,10 @@ async def _load_mcp_tools_async_impl() -> list:
             logger.info("MCP: Connecting to %s...", name)
             client = MultiServerMCPClient({name: conf})
             tools = await client.get_tools()
+            raw_count = len(tools)
+            tools = _filter_tools(name, tools)
+            if len(tools) != raw_count:
+                logger.info("MCP: %s — %d/%d tools kept (allowlist)", name, len(tools), raw_count)
             for t in tools:
                 _RAW_TOOL_SERVERS[t.name] = name
             logger.info("MCP: %s — %d tools loaded", name, len(tools))

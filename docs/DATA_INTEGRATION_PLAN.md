@@ -88,7 +88,19 @@ admin view showing it as `integrated`.
       latest view, tier-conflict + staleness quality report.
 - [x] Admin surfaces: `/api/admin/sources`, `/api/admin/sources/indicators`,
       `/api/admin/sources/indicators/latest`.
-- [ ] Wire step 1 sources (IOM DTM MCP, UNHCR Refugees MCP, OCHA FTS expansion).
+- [x] **IOM DTM (remote MCP) wired**: streamable-HTTP server enabled by
+      default with a 6-tool allowlist; `datasources/ingest.py` stores
+      `dtm_idp_caseload` as tier_1 stock with the real observation date and
+      round; live-verified AFG 3,061,922 (2026-01-31, round 3) and
+      NGA 2,368,731 (2026-03-31, round 52). "No data" responses are skipped,
+      never stored as zero.
+- [x] **OCHA FTS wired**: 72 plan-level requirement points across 33 countries,
+      tier_1 flow in USD, as-of anchored to the plan period end (edit
+      timestamps are not observation dates); multi-country plans land on REG
+      and are never split per country.
+- [x] **Agent read path**: `query_indicators` + `indicator_availability` tools
+      (tier-aware, warn on mixed tiers).
+- [ ] Wire UNHCR Refugees MCP (needs the published npx package name verified).
 - [ ] SITREP prompt: use tier-1 numbers only; separate "live signals" block for
       tier 3.
 - [ ] Agent tool `query_indicators` (tier-aware) so chat can read the store.

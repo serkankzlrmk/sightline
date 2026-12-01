@@ -156,11 +156,14 @@ def test_registry_tiers_and_measures_are_valid():
         assert spec.tier in TIERS, (spec.key, spec.tier)
         assert spec.measure_type in MEASURE_TYPES, (spec.key, spec.measure_type)
         assert spec.transport in ("rest", "mcp", "csv"), (spec.key, spec.transport)
-    # Owner brief MVP sources are declared even before they are wired.
+    # Owner brief MVP sources are declared; IOM DTM is wired (phase 2 step 1),
+    # the rest stay declared until their client lands.
     keys = {s.key for s in registry.all_sources()}
     for expected in ("iom_dtm", "unhcr_refugees_mcp", "copernicus_ems", "ioda", "imf_portwatch"):
         assert expected in keys
-        assert registry.get_source(expected).integrated is False
+    assert registry.get_source("iom_dtm").integrated is True
+    for declared in ("unhcr_refugees_mcp", "copernicus_ems", "ioda", "imf_portwatch"):
+        assert registry.get_source(declared).integrated is False
 
 
 def test_integrated_and_declared_split(clear_env):

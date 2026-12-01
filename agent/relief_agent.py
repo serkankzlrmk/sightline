@@ -224,6 +224,7 @@ else:
 
 # Initialize FTS client (OCHA funding plans — keyless, always succeeds)
 from reliefweb_api.fts_tools import FTS_TOOLS, init_fts_tools
+from reliefweb_api.indicator_tools import INDICATOR_TOOLS
 
 _fts_initialized = init_fts_tools(
     base_url=getattr(config, "FTS_BASE_URL", "https://api.hpc.tools/v2/public"),
@@ -237,6 +238,11 @@ if _fts_initialized:
     logger.info("✓ FTS client initialized — humanitarian funding tools available")
     _tool_groups.append(FTS_TOOLS)
     _tool_labels.append(f"{len(FTS_TOOLS)} FTS")
+
+# Tiered indicator store (datasources/indicators.py) — numbers, not text.
+if INDICATOR_TOOLS:
+    _tool_groups.append(INDICATOR_TOOLS)
+    _tool_labels.append(f"{len(INDICATOR_TOOLS)} Indicators")
 else:
     logger.warning("FTS client not initialized. Funding tools will return errors.")
 

@@ -65,6 +65,8 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
 
 ### Phase 2 — More data sources  *(owner research drives the list)*
 - Candidates and access notes: docs/DATA_SOURCES.md §Candidate sources.
+- **Done:** IOM DTM (remote MCP) + OCHA FTS are ingesting tier_1 points into
+  `indicators.db`; the agent has tier-aware read tools (`query_indicators`).
 - Keyless/machine-readable first (OCHA 3W, INFORM, IPC/FSIN, DTM…), licensed second.
 - Every source: client + tools + tests + docs row; statistics sources wired into
   the SITREP prompt.

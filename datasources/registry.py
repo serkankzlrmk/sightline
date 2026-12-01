@@ -220,7 +220,7 @@ SOURCES: tuple[SourceSpec, ...] = (
         docs_url="https://dtm.iom.int/",
         keyless=True,
         transport="mcp",
-        integrated=False,
+        integrated=True,
         notes="Admin-2 P-code IDP baseline + HNA. Rounds must never be summed; "
         "HNA percentages must never be multiplied into exact people counts.",
     ),
