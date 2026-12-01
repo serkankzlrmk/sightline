@@ -42,16 +42,13 @@ def test_get_source_lookup():
 
 @pytest.fixture()
 def clear_env(monkeypatch):
-    """Blank every source env var so tests start from a known state."""
-    import config as cfg
+    """Blank every source env var so tests start from a known state.
 
+    The registry resolves configuration from the environment only (it must not
+    import the product config, which is also what the MCP service relies on).
+    """
     for spec in registry.all_sources():
         for env_name in spec.env_names:
-            existing = getattr(cfg, env_name, None)
-            if isinstance(existing, bool):
-                monkeypatch.setattr(cfg, env_name, False, raising=False)
-            else:
-                monkeypatch.setattr(cfg, env_name, "", raising=False)
             monkeypatch.delenv(env_name, raising=False)
     yield monkeypatch
 
@@ -68,9 +65,7 @@ def test_keyed_source_requires_env(clear_env):
     assert status["hdx"]["configured"] is False
     assert "HDX_APP_IDENTIFIER" in status["hdx"]["missing_env"]
 
-    import config as cfg
-
-    clear_env.setattr(cfg, "HDX_APP_IDENTIFIER", "abc123", raising=False)
+    clear_env.setenv("HDX_APP_IDENTIFIER", "abc123")
     status = {s["key"]: s for s in registry.status()}
     assert status["hdx"]["configured"] is True
     assert status["hdx"]["missing_env"] == []
@@ -83,18 +78,14 @@ def test_enable_env_gate_marks_disabled(clear_env):
     assert giews["configured"] is False
     assert giews["disabled_by"] == ["GIEWS_ENABLED"]
 
-    import config as cfg
-
-    clear_env.setattr(cfg, "GIEWS_ENABLED", True, raising=False)
+    clear_env.setenv("GIEWS_ENABLED", "true")
     status = {s["key"]: s for s in registry.status()}
     assert status["giews"]["configured"] is True
 
 
 def test_status_never_returns_secret_values(clear_env):
     """Only env *names* may appear — never their values."""
-    import config as cfg
-
-    clear_env.setattr(cfg, "HDX_APP_IDENTIFIER", "super-secret-identifier", raising=False)
+    clear_env.setenv("HDX_APP_IDENTIFIER", "super-secret-identifier")
     payload = registry.status()
     blob = repr(payload)
     assert "super-secret-identifier" not in blob

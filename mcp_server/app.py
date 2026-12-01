@@ -29,7 +29,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
-from mcp_server import oauth
+from mcp_server import audit, oauth, quota
 from mcp_server import oauth_store as store
 from mcp_server.settings import Settings
 
@@ -151,6 +151,17 @@ def create_app(settings: Settings | None = None) -> FastMCP:
         _os.environ.setdefault("MCP_CORPUS_DB_PATH", settings.corpus_db_path)
     if settings.indicators_db_path:
         _os.environ.setdefault("MCP_INDICATORS_DB_PATH", settings.indicators_db_path)
+
+    # MCP-owned state stores (OAuth + usage/audit) are configured explicitly so
+    # they never import the product config.
+    store.configure(settings.oauth_db_path)
+    quota.configure(settings.events_db_path)
+    audit.configure(settings.events_db_path)
+    from datasources import indicators as indicator_store
+    from sightline_read import corpus as read_corpus
+
+    read_corpus.configure(settings.corpus_db_path)
+    indicator_store.configure(settings.indicators_db_path)
 
     missing = settings.ensure_data_paths()
     if missing:

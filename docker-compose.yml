@@ -55,9 +55,14 @@ services:
       GOOGLE_ADSENSE_CMP_READY: ${GOOGLE_ADSENSE_CMP_READY:-false}
       # CARTO basemap API key (empty = crisis map falls back to OpenStreetMap tiles)
       CARTO_API_KEY: ${CARTO_API_KEY:-}
+      # MCP OAuth/usage state — shared with the mcp service so the product app can
+      # mint authorization codes for the consent screen and list connections.
+      MCP_OAUTH_DB_PATH: /app/mcpdata/mcp_oauth.db
+      MCP_EVENTS_DB_PATH: /app/mcpdata/mcp_events.db
     volumes:
       - reliefweb_db:/app/data
       - chroma_data:/app/reliefweb_chroma
+      - mcp_state:/app/mcpdata
       - output_data:/app/output
       - mcp_cache:/tmp/uv-cache
       - npm_cache:/tmp/npm-cache
@@ -83,6 +88,44 @@ services:
       start_period: 30s
 
   # ── Proposal Studio (grant writing workspace) ─────────────────────────────
+  # ── MCP server (public agent access) ──────────────────────────────────────
+  # Sibling ASGI service: streamable HTTP at /mcp + OAuth token endpoints.
+  # Caddy routes /mcp, /oauth/* and the well-known metadata here.
+  # The corpus volume is mounted read-only: this service never writes evidence.
+  mcp:
+    build: .
+    image: ghcr.io/serkankzlrmk/sightline-mcp:latest
+    container_name: sightline-mcp
+    restart: unless-stopped
+    command: ["python", "-m", "mcp_server"]
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8000"
+      MCP_DEV_MODE: ${MCP_DEV_MODE:-0}
+      SITE_URL: ${SITE_URL:-https://sightlinehumanitarian.com}
+      MCP_CONSENT_URL: ${SITE_URL:-https://sightlinehumanitarian.com}/app/consent
+      DB_PATH: /app/data/reliefweb.db
+      INDICATORS_DB_PATH: /app/data/indicators.db
+      MCP_CORPUS_DB_PATH: /app/data/reliefweb.db
+      MCP_INDICATORS_DB_PATH: /app/data/indicators.db
+      MCP_OUTPUT_DIR: /app/output
+      MCP_OAUTH_DB_PATH: /app/mcpdata/mcp_oauth.db
+      MCP_EVENTS_DB_PATH: /app/mcpdata/mcp_events.db
+      MCP_ALLOWED_HOSTS: sightlinehumanitarian.com,www.sightlinehumanitarian.com,sightline-mcp:8000,localhost:8000,127.0.0.1:8000
+    volumes:
+      - reliefweb_db:/app/data:ro
+      - output_data:/app/output:ro
+      - mcp_state:/app/mcpdata
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+    depends_on:
+      - app
+
   proposal:
     build: ./proposal
     image: ghcr.io/serkankzlrmk/proposal-studio:latest
@@ -177,6 +220,9 @@ volumes:
   mcp_cache:
     external: true
     name: mcp_cache
+  # Small shared state for MCP OAuth tokens + usage counters (never evidence).
+  mcp_state:
+    name: mcp_state
   npm_cache:
     external: true
     name: npm_cache

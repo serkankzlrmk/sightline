@@ -153,5 +153,17 @@ checks and resources/prompts).
   **Live proof:** with `MCP_QUOTA_FREE_INDEX=2`, calls 1-2 succeeded, call 3
   returned the quota message, `get_quota_status` reported 2/2 used, and the
   audit table held three rows (ok, ok, quota).
-- Next: T2 deployment wiring (container + Caddy route) — auth, catalogue and
-  quotas are all in place, so /mcp can be exposed; then T6/T7/T8.
+- 2026-12-01 — **T2 shipped (local parity proven)**: `sightline-mcp` container
+  (same image, `python -m mcp_server`), Caddy routes `/mcp`, `/oauth/*` and the
+  well-known metadata (graceful reload in the deploy workflow), compose service
+  with read-only corpus mount and a small writable `mcp_state` volume shared
+  with the web container (consent mints codes in the same DB), deploy +
+  rollback parity, and env docs.
+  Container parity found and fixed a real defect: MCP stores imported the
+  product `config`, whose production guards `sys.exit(1)` — the service now
+  resolves all paths from its own settings/env and boots without product config.
+  **Proof:** `docker build` OK and the built image served `/healthz` and a
+  cited `search_evidence` result over HTTP.
+- Next: **prod rollout** (needs owner approval to push): first deploy must also
+  build the FTS index on the real corpus (`scripts/build_fts_index.py`), then
+  T6 (resources/prompts/checks), T7 (security fixtures) and T8 (connectors).

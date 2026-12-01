@@ -50,7 +50,11 @@ def corpus_db(tmp_path, monkeypatch):
     corpus.rebuild(conn)
     conn.close()
     monkeypatch.setenv("MCP_CORPUS_DB_PATH", str(path))
-    return path
+    from sightline_read import corpus as _corpus
+
+    _corpus.configure(str(path))
+    yield path
+    _corpus.configure("")
 
 
 @pytest.fixture()

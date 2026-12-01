@@ -114,6 +114,8 @@ jobs:
             docker rm sightline 2>/dev/null || true
             docker stop sightline-daily-ingest 2>/dev/null || true
             docker rm sightline-daily-ingest 2>/dev/null || true
+            docker stop sightline-mcp 2>/dev/null || true
+            docker rm sightline-mcp 2>/dev/null || true
 
             # Start new container
             docker run -d --name sightline \
@@ -125,9 +127,12 @@ jobs:
               -e CHROMA_DIR=/app/reliefweb_chroma \
               -e CONTAINER_MODE=true \
               -e RELEASE_SHA=${{ github.sha }} \
+              -e MCP_OAUTH_DB_PATH=/app/mcpdata/mcp_oauth.db \
+              -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
               -v reliefweb_db:/app/data \
               -v chroma_data:/app/reliefweb_chroma \
               -v output_data:/app/output \
+              -v mcp_state:/app/mcpdata \
               -v mcp_cache:/tmp/uv-cache \
               -v npm_cache:/tmp/npm-cache \
               -v /opt/reliefagent/data/firebase-service-account.json:/app/firebase-service-account.json:ro \
@@ -161,9 +166,50 @@ jobs:
               ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest \
               sh /app/scripts/daily_scheduler.sh
 
+            # MCP server (public agent access): streamable HTTP + OAuth.
+            # Sibling ASGI service; the corpus volume is read-only for it and
+            # only the small mcp_state volume is writable (tokens, usage).
+            docker run -d --name sightline-mcp \
+              --network current_default \
+              --env-file /opt/reliefagent/data/.env \
+              -e MCP_HOST=0.0.0.0 \
+              -e MCP_PORT=8000 \
+              -e MCP_DEV_MODE=0 \
+              -e SITE_URL=https://sightlinehumanitarian.com \
+              -e MCP_CONSENT_URL=https://sightlinehumanitarian.com/app/consent \
+              -e DB_PATH=/app/data/reliefweb.db \
+              -e INDICATORS_DB_PATH=/app/data/indicators.db \
+              -e MCP_CORPUS_DB_PATH=/app/data/reliefweb.db \
+              -e MCP_INDICATORS_DB_PATH=/app/data/indicators.db \
+              -e MCP_OUTPUT_DIR=/app/output \
+              -e MCP_OAUTH_DB_PATH=/app/mcpdata/mcp_oauth.db \
+              -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
+              -e MCP_ALLOWED_HOSTS=sightlinehumanitarian.com,www.sightlinehumanitarian.com,sightline-mcp:8000,localhost:8000,127.0.0.1:8000 \
+              --health-cmd 'python -c "import urllib.request; urllib.request.urlopen(\'http://127.0.0.1:8000/healthz\', timeout=5)"' \
+              --health-interval 1m \
+              -v reliefweb_db:/app/data:ro \
+              -v output_data:/app/output:ro \
+              -v mcp_state:/app/mcpdata \
+              --restart unless-stopped \
+              -p 127.0.0.1:8000:8000 \
+              ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest \
+              python -m mcp_server
+
+            # Apply the Caddyfile from this release (adds /mcp + OAuth routes).
+            # Graceful reload keeps TLS/connections alive; restart only as fallback.
+            docker exec sightline-caddy caddy reload --config /etc/caddy/Caddyfile 2>/dev/null \
+              || docker restart sightline-caddy || true
+
             # Health check (up to 10 retries, 3s apart)
             for i in $(seq 1 10); do
               if curl -sf http://127.0.0.1:5001/api/health 2>/dev/null | grep -q '"ok"'; then
+                # MCP is auxiliary to the product: verify it, but report rather
+                # than fail the deploy on a first-start race.
+                if curl -sf http://127.0.0.1:8000/healthz >/dev/null 2>&1; then
+                  echo "MCP health OK"
+                else
+                  echo "WARNING: MCP healthz not ready yet"
+                fi
                 echo "Deploy OK: health check passed (attempt $i)"
                 exit 0
               fi
@@ -173,6 +219,8 @@ jobs:
                 docker rm sightline 2>/dev/null || true
                 docker stop sightline-daily-ingest 2>/dev/null || true
                 docker rm sightline-daily-ingest 2>/dev/null || true
+                docker stop sightline-mcp 2>/dev/null || true
+                docker rm sightline-mcp 2>/dev/null || true
                 if [ -n "$PREV_TAG" ]; then
                   docker run -d --name sightline \
                     --network current_default \
@@ -182,6 +230,9 @@ jobs:
                     -e CHATS_DB_PATH=/app/data/chats.db \
                     -e CHROMA_DIR=/app/reliefweb_chroma \
                     -e CONTAINER_MODE=true \
+                    -e MCP_OAUTH_DB_PATH=/app/mcpdata/mcp_oauth.db \
+                    -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
+                    -v mcp_state:/app/mcpdata \
                     -v reliefweb_db:/app/data \
                     -v chroma_data:/app/reliefweb_chroma \
                     -v output_data:/app/output \
@@ -215,7 +266,29 @@ jobs:
                     --restart unless-stopped \
                     "$PREV_TAG" \
                     sh /app/scripts/daily_scheduler.sh
-                  echo "Rollback to $PREV_TAG complete (web + daily ingest)"
+                  # Restore the MCP service on the previous image as well.
+                  docker run -d --name sightline-mcp \
+                    --network current_default \
+                    --env-file /opt/reliefagent/data/.env \
+                    -e MCP_HOST=0.0.0.0 -e MCP_PORT=8000 -e MCP_DEV_MODE=0 \
+                    -e SITE_URL=https://sightlinehumanitarian.com \
+                    -e MCP_CONSENT_URL=https://sightlinehumanitarian.com/app/consent \
+                    -e DB_PATH=/app/data/reliefweb.db \
+                    -e INDICATORS_DB_PATH=/app/data/indicators.db \
+                    -e MCP_CORPUS_DB_PATH=/app/data/reliefweb.db \
+                    -e MCP_INDICATORS_DB_PATH=/app/data/indicators.db \
+                    -e MCP_OUTPUT_DIR=/app/output \
+                    -e MCP_OAUTH_DB_PATH=/app/mcpdata/mcp_oauth.db \
+                    -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
+                    -e MCP_ALLOWED_HOSTS=sightlinehumanitarian.com,www.sightlinehumanitarian.com,sightline-mcp:8000,localhost:8000,127.0.0.1:8000 \
+                    -v reliefweb_db:/app/data:ro \
+                    -v output_data:/app/output:ro \
+                    -v mcp_state:/app/mcpdata \
+                    --restart unless-stopped \
+                    -p 127.0.0.1:8000:8000 \
+                    "$PREV_TAG" \
+                    python -m mcp_server 2>/dev/null || true
+                  echo "Rollback to $PREV_TAG complete (web + daily ingest + mcp)"
                 fi
                 exit 1
               }

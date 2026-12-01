@@ -50,14 +50,19 @@ _SCHEMA_READY = False
 _SCHEMA_LOCK = __import__("threading").Lock()
 
 
-def db_path() -> str:
-    """Indicator DB path (config override, else next to the corpus DB)."""
-    try:
-        from config import INDICATORS_DB_PATH
+_DB_OVERRIDE: str | None = None
 
-        return str(INDICATORS_DB_PATH)
-    except Exception:  # noqa: BLE001
-        return os.getenv("INDICATORS_DB_PATH", "indicators.db")
+
+def configure(path: str) -> None:
+    """Bind the indicator store to a specific DB (called by the MCP app)."""
+    global _DB_OVERRIDE
+    _DB_OVERRIDE = str(path) if path else None
+    reset_schema_cache()
+
+
+def db_path() -> str:
+    """Indicator DB path (explicit override, else env, else repo default)."""
+    return _DB_OVERRIDE or os.getenv("INDICATORS_DB_PATH", "indicators.db")
 
 
 def _connect() -> sqlite3.Connection:

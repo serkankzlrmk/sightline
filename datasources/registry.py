@@ -442,16 +442,8 @@ def integrated_sources() -> tuple[SourceSpec, ...]:
 
 def _value(env_name: str) -> str:
     """Resolve an env var through config (single source of truth) then os.environ."""
-    try:
-        from config import config as _cfg
-
-        val = getattr(_cfg, env_name, None)
-        if val is not None and not isinstance(val, bool):
-            return str(val)
-        if isinstance(val, bool):
-            return "true" if val else ""
-    except Exception:  # config unavailable (rare, e.g. stripped import)
-        pass
+    # Env-only: the MCP service runs without the product config, and the product
+    # itself exposes these values through the environment anyway.
     return os.getenv(env_name, "")
 
 
@@ -512,9 +504,7 @@ def corpus_stats(db_path: str | None = None) -> dict:
         "top_publishers": [],
     }
     try:
-        from config import DB_PATH
-
-        path = db_path or str(DB_PATH)
+        path = db_path or os.getenv("DB_PATH", "reliefweb.db")
         conn = sqlite3.connect(path, timeout=5)
         try:
             conn.row_factory = sqlite3.Row

@@ -102,7 +102,9 @@ def corpus_db(tmp_path, monkeypatch):
     corpus.rebuild(conn)
     conn.close()
     monkeypatch.setenv("MCP_CORPUS_DB_PATH", str(path))
-    return path
+    corpus.configure(str(path))
+    yield path
+    corpus.configure("")
 
 
 # ── Search ─────────────────────────────────────────────────────────────────

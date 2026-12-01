@@ -31,13 +31,19 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_CHARS = 24_000
 
 
-def db_path() -> str:
-    try:
-        from config import DB_PATH
+_DB_OVERRIDE: str | None = None
 
-        return os.getenv("MCP_CORPUS_DB_PATH", str(DB_PATH))
-    except Exception:  # noqa: BLE001
-        return os.getenv("MCP_CORPUS_DB_PATH", os.getenv("DB_PATH", "reliefweb.db"))
+
+def configure(path: str) -> None:
+    """Bind the read layer to a specific corpus DB (called by the MCP app)."""
+    global _DB_OVERRIDE
+    _DB_OVERRIDE = str(path) if path else None
+
+
+def db_path() -> str:
+    # Env-only on purpose: the MCP service must not import the product config
+    # (its production guards abort the process).
+    return _DB_OVERRIDE or os.getenv("MCP_CORPUS_DB_PATH") or os.getenv("DB_PATH", "reliefweb.db")
 
 
 def connect(readonly: bool = True) -> sqlite3.Connection:

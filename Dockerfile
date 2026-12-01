@@ -77,6 +77,8 @@ ENV PYTHONUNBUFFERED=1 \
 
 # Expose Flask port
 EXPOSE 5001
+# MCP sibling service (Caddy routes /mcp here)
+EXPOSE 8000
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --retries=3 --start-period=30s \

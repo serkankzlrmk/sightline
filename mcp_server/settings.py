@@ -81,10 +81,21 @@ class Settings:
     max_response_chars: int = field(default_factory=lambda: _env_int("MCP_MAX_RESPONSE_CHARS", 24_000))
     max_snippet_chars: int = field(default_factory=lambda: _env_int("MCP_MAX_SNIPPET_CHARS", 400))
 
-    # Read-only data locations (mounted read-only in the container).
-    corpus_db_path: str = os.getenv("MCP_CORPUS_DB_PATH", os.getenv("DB_PATH", "reliefweb.db"))
-    indicators_db_path: str = os.getenv("MCP_INDICATORS_DB_PATH", os.getenv("INDICATORS_DB_PATH", "indicators.db"))
-    output_dir: str = os.getenv("MCP_OUTPUT_DIR", "output")
+    # Read-only data locations (mounted read-only in the container). Instance-time
+    # env reads so per-test/per-deployment overrides actually apply.
+    corpus_db_path: str = field(
+        default_factory=lambda: os.getenv("MCP_CORPUS_DB_PATH", os.getenv("DB_PATH", "reliefweb.db"))
+    )
+    indicators_db_path: str = field(
+        default_factory=lambda: os.getenv("MCP_INDICATORS_DB_PATH", os.getenv("INDICATORS_DB_PATH", "indicators.db"))
+    )
+    output_dir: str = field(default_factory=lambda: os.getenv("MCP_OUTPUT_DIR", "output"))
+
+    # MCP-owned state (never evidence): OAuth tokens/codes and usage/audit.
+    # Deliberately NOT read through the product config — this service must boot
+    # even when the product's production guards would abort config import.
+    oauth_db_path: str = field(default_factory=lambda: os.getenv("MCP_OAUTH_DB_PATH", "mcp_oauth.db"))
+    events_db_path: str = field(default_factory=lambda: os.getenv("MCP_EVENTS_DB_PATH", "mcp_events.db"))
 
     def __post_init__(self) -> None:
         base = self.public_base_url.rstrip("/")

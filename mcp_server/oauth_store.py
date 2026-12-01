@@ -44,13 +44,20 @@ MAX_CLIENTS = int(os.getenv("MCP_OAUTH_MAX_CLIENTS", "200"))
 SCOPES = ("sightline:read",)
 
 
-def db_path() -> str:
-    try:
-        from config import MCP_OAUTH_DB_PATH
+_DB_OVERRIDE: str | None = None
 
-        return str(MCP_OAUTH_DB_PATH)
-    except Exception:  # noqa: BLE001
-        return os.getenv("MCP_OAUTH_DB_PATH", "mcp_oauth.db")
+
+def configure(path: str) -> None:
+    """Bind the OAuth store to a specific DB file (called by create_app)."""
+    global _DB_OVERRIDE
+    _DB_OVERRIDE = str(path) if path else None
+    reset_schema_cache()
+
+
+def db_path() -> str:
+    # Deliberately does NOT import the product config: the MCP service must boot
+    # even when product production guards would abort config import.
+    return _DB_OVERRIDE or os.getenv("MCP_OAUTH_DB_PATH", "mcp_oauth.db")
 
 
 def _connect() -> sqlite3.Connection:

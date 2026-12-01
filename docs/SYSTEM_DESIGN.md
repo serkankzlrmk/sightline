@@ -209,6 +209,9 @@ Cron entries live in `deploy/setup-crons-docker.sh`/host crontab; see SRE docs.
 
 - CI/CD: push `main` → GitHub Actions test → ARM64 image → GHCR → SSH `docker run` →
   health check → automatic rollback on failure. `RELEASE_SHA` is passed to the container.
+- **MCP service**: `sightline-mcp` (ASGI, `python -m mcp_server`) serves
+  `/mcp` + OAuth endpoints behind Caddy; corpus volume mounted read-only,
+  state (OAuth tokens, usage/audit) in the `mcp_state` volume.
 - Production: Hetzner ARM64, Caddy TLS, Docker volumes; TWO containers — `sightline` (gunicorn web) and `sightline-daily-ingest` (daily_scheduler.sh: 06:00 UTC ingest → visual → enrichment → IndexNow; process-based healthcheck) for DB/Chroma/output; 1 gunicorn
   worker/4 threads; MCP cache volumes.
 - `docker-compose.yml` is a current, runnable production+local-dev compose (app + proposal + caddy + daily-ingest scheduler); CI deploys production via `docker run` in `.github/workflows/deploy.yml`.

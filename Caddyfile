@@ -5,6 +5,7 @@
 # Flask process (proposal_bridge). Single upstream = sightline:5001.
 # Routes:
 #   /proposal*, /api/proposals*, /api/calls*, /api/proposal-v2*  → sightline:5001
+#   /mcp*, /oauth/*, /.well-known/oauth-*                          → sightline-mcp:8000
 #   Everything else                                               → sightline:5001
 #
 # SEO: www → apex 301 redirect so Google sees a single host (the canonical
@@ -24,6 +25,22 @@ sightlinehumanitarian.com {
         Referrer-Policy strict-origin-when-cross-origin
         Permissions-Policy "camera=(), microphone=(), geolocation=()"
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    }
+
+
+    # ── MCP server (OAuth 2.1 protected, sibling ASGI service) ────────────
+    # The MCP transport, OAuth token/registration/revocation endpoints and the
+    # RFC 9728/8414 metadata all live on sightline-mcp:8000. The consent screen
+    # stays on the product app (/app/consent), so the user never leaves it.
+    # Streaming responses must not be buffered by the proxy.
+    @mcp path /mcp /mcp/* /oauth/* /.well-known/oauth-protected-resource /.well-known/oauth-authorization-server
+    handle @mcp {
+        reverse_proxy sightline-mcp:8000 {
+            flush_interval -1
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+        }
     }
 
     # ── Proposal Studio: static assets ────────────────────────────────────
@@ -99,6 +116,13 @@ sightlinehumanitarian.com {
     handle @proposal_static {
         header Cache-Control "public, max-age=300"
         reverse_proxy sightline:5001
+    }
+
+    @mcp path /mcp /mcp/* /oauth/* /.well-known/oauth-protected-resource /.well-known/oauth-authorization-server
+    handle @mcp {
+        reverse_proxy sightline-mcp:8000 {
+            flush_interval -1
+        }
     }
 
     @static_assets {

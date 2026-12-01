@@ -46,13 +46,18 @@ ALLOWED_ARG_FIELDS = {
 }
 
 
-def db_path() -> str:
-    try:
-        from config import MCP_EVENTS_DB_PATH
+_DB_OVERRIDE: str | None = None
 
-        return str(MCP_EVENTS_DB_PATH)
-    except Exception:  # noqa: BLE001
-        return os.getenv("MCP_EVENTS_DB_PATH", "mcp_events.db")
+
+def configure(path: str) -> None:
+    """Bind audit storage to a specific DB file (called by create_app)."""
+    global _DB_OVERRIDE
+    _DB_OVERRIDE = str(path) if path else None
+    reset_schema_cache()
+
+
+def db_path() -> str:
+    return _DB_OVERRIDE or os.getenv("MCP_EVENTS_DB_PATH", "mcp_events.db")
 
 
 def _connect() -> sqlite3.Connection:

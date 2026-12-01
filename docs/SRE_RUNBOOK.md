@@ -61,6 +61,30 @@ curl -sf http://127.0.0.1:5001/api/health
 docker ps --filter name=sightline-daily-ingest   # scheduler healthy (process check)
 ```
 
+## MCP service (sightline-mcp)
+
+The public agent endpoint is a **separate ASGI container** behind Caddy:
+
+```
+docker logs --tail 100 sightline-mcp
+docker restart sightline-mcp
+curl -s http://127.0.0.1:8000/healthz | python -m json.tool
+curl -s https://sightlinehumanitarian.com/.well-known/oauth-authorization-server
+```
+
+| Symptom | Check |
+|---|---|
+| `/mcp` returns 502/503 | `docker ps --filter name=sightline-mcp`; if down, recreate it from the current image (same env as deploy.yml) |
+| 401 with `resource_metadata` | Expected without a token — clients must run OAuth |
+| OAuth `invalid_grant` on exchange | OAuth state lives in `mcp_state` volume; ensure `MCP_OAUTH_DB_PATH` matches between web and mcp containers |
+| `search_evidence` returns 0 results | `docker exec sightline-mcp python scripts/build_fts_index.py --check` (index built into the corpus volume by the web container's ingest, or run it there) |
+| Quota denied unexpectedly | `GET /api/admin/mcp/usage?days=1` (admin) shows counters; limits are env vars (`MCP_QUOTA_*`) |
+| Dev mode warning in logs | `MCP_DEV_MODE=1` is set — **turn it off** on a public deployment |
+
+OAuth tables (`mcp_oauth.db`) and usage/audit (`mcp_events.db`) live in the
+`mcp_state` volume. Never delete it without revoking connections first; losing
+it forces every client to re-authorize.
+
 ## Post-deploy checks
 
 1. `/api/health` returns 200 with the new release.
