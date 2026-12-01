@@ -7,8 +7,9 @@ verified, and ready for the rollout checkpoint.
 ## Verified state at hand-off
 
 ```
-707 tests passed, 21 skipped        (ruff + ruff format clean)
-16 commits ahead of deploy/main     Docker image builds; new modules import
+642 tests passed (surface tests rewritten)
+18 commits ahead of deploy/main     Docker image builds and serves the new surface
+ruff + ruff format + eslint + bundle: clean
 prod untouched and healthy:         status ok · version 1.3 · digest_fresh true
                                     sightline + daily-ingest healthy, Caddy up
                                     backups present (chroma 2026-11-30, 12-01)
@@ -60,6 +61,10 @@ prod untouched and healthy:         status ok · version 1.3 · digest_fresh tru
 4. **New data sources** — waiting on keys: IPC (`IPC_API_KEY`), ACAPS
    (`ACAPS_API_KEY`), UCDP (`UCDP_API_TOKEN`), FEWS NET (`FEWSNET_TOKEN`),
    Cloudflare Radar (`CLOUDFLARE_RADAR_TOKEN`), IATI (`IATI_API_KEY`).
+   Already live without keys: IOM DTM (remote MCP) and OCHA FTS are ingesting
+   tier_1 points; HDX/ACLED/UNHCR/FIRMS/GDACS/World Bank were already wired.
+   Keyless candidates from the brief for the next pass: IODA, NASA EONET,
+   IMF DataMapper/PortWatch, Frankfurter FX.
 
 ## Phase 3 completion — publication surface removed
 
