@@ -712,6 +712,18 @@ def admin_source_detail(key: str):
             "rate_limit": spec.rate_limit,
             "cache_ttl_s": spec.cache_ttl_s,
             "notes": spec.notes,
-            "corpus": corpus.get("by_source", {}).get(spec.corpus_key or spec.label, {}),
+            "feeds_corpus": spec.feeds_corpus,
+            # Publisher coverage is corpus-wide; only meaningful for the
+            # ingestion channel (ReliefWeb) rather than statistics APIs.
+            "corpus": (
+                {
+                    "total_reports": corpus.get("total_reports", 0),
+                    "publishers_total": corpus.get("publishers_total", 0),
+                    "latest_date": corpus.get("latest_date", ""),
+                    "top_publishers": corpus.get("top_publishers", []),
+                }
+                if spec.feeds_corpus
+                else {}
+            ),
         }
     )

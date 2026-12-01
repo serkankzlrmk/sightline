@@ -103,7 +103,7 @@ def test_status_never_returns_secret_values(clear_env):
 # ── Corpus stats ───────────────────────────────────────────────────────────
 
 
-def test_corpus_stats_counts_by_source(tmp_path):
+def test_corpus_stats_publisher_snapshot(tmp_path):
     db = tmp_path / "reliefweb.db"
     conn = sqlite3.connect(db)
     conn.executescript(
@@ -122,19 +122,31 @@ def test_corpus_stats_counts_by_source(tmp_path):
     conn.close()
 
     stats = registry.corpus_stats(str(db))
-    assert stats["total"] == 4
-    assert stats["by_source"]["ReliefWeb"] == {"count": 2, "latest_date": "2026-11-05"}
-    assert stats["by_source"]["Other Org"]["count"] == 1
-    assert stats["by_source"]["(unknown)"]["count"] == 1
+    assert stats["total_reports"] == 4
+    # COUNT(DISTINCT source) ignores NULLs: two named publishers.
+    assert stats["publishers_total"] == 2
+    assert stats["latest_date"] == "2026-11-05"
+    top = {row["name"]: row for row in stats["top_publishers"]}
+    # reports.source is the PUBLISHING ORGANIZATION here (e.g. an org named
+    # "ReliefWeb" that publishes through the ReliefWeb channel).
+    assert top["ReliefWeb"] == {"name": "ReliefWeb", "count": 2, "latest_date": "2026-11-05"}
+    assert top["Other Org"]["count"] == 1
+    assert top["(unknown)"]["count"] == 1
 
 
 def test_corpus_stats_missing_db_is_safe(tmp_path):
     stats = registry.corpus_stats(str(tmp_path / "does-not-exist.db"))
-    assert stats["total"] == 0
-    assert isinstance(stats["by_source"], dict)
+    assert stats["total_reports"] == 0
+    assert stats["publishers_total"] == 0
+    assert stats["top_publishers"] == []
 
 
 # ── Health report ──────────────────────────────────────────────────────────
+
+
+def test_only_reliefweb_feeds_the_corpus():
+    feeders = [s.key for s in registry.all_sources() if s.feeds_corpus]
+    assert feeders == ["reliefweb"]
 
 
 def test_health_report_shape(clear_env):

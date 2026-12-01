@@ -46,9 +46,10 @@ class SourceSpec:
     keyless: bool = False
     rate_limit: str = ""
     cache_ttl_s: int = 0
-    # "DB population" — a `reports` row can carry the source short name; when
-    # set, corpus_stats() counts rows for that source value.
-    corpus_key: str = ""
+    # True when this source is an INGESTION CHANNEL into the report corpus.
+    # (`reports.source` stores the PUBLISHING ORGANIZATION, e.g. "UNHCR",
+    #  not the API channel — ReliefWeb is the channel, orgs are the rows.)
+    feeds_corpus: bool = False
     notes: str = ""
 
     @property
@@ -65,7 +66,7 @@ SOURCES: tuple[SourceSpec, ...] = (
         docs_url="https://apidoc.reliefweb.int/",
         auth_env=("RELIEFWEB_APPNAME",),
         rate_limit="1000 req/day (appname quota)",
-        corpus_key="ReliefWeb",
+        feeds_corpus=True,
         notes="Primary report corpus: titles, dates, countries, themes, PDF/HTML.",
     ),
     SourceSpec(
@@ -233,13 +234,21 @@ def status() -> list[dict]:
 
 
 def corpus_stats(db_path: str | None = None) -> dict:
-    """Report-corpus coverage per source (counts + freshness).
+    """Report-corpus snapshot: volume, publisher coverage, freshness.
 
-    Reads only aggregate columns from `reports`; returns
-    {"total": n, "by_source": {<corpus_key>: {count, latest_date}}}.
+    `reports.source` holds the PUBLISHING ORGANIZATION (UNHCR, IOM, OCHA…),
+    which is what operators actually care about — the ingestion channel is
+    ReliefWeb. Returns top publishers only, so the payload stays readable
+    even with hundreds of organizations.
+
     Never raises — a missing/locked DB yields an empty snapshot.
     """
-    snapshot: dict = {"total": 0, "by_source": {}}
+    snapshot: dict = {
+        "total_reports": 0,
+        "publishers_total": 0,
+        "latest_date": "",
+        "top_publishers": [],
+    }
     try:
         from config import DB_PATH
 
@@ -248,17 +257,23 @@ def corpus_stats(db_path: str | None = None) -> dict:
         try:
             conn.row_factory = sqlite3.Row
             total = conn.execute("SELECT COUNT(*) AS c FROM reports").fetchone()["c"]
+            latest = conn.execute("SELECT MAX(date) AS d FROM reports").fetchone()["d"]
             rows = conn.execute(
-                "SELECT source, COUNT(*) AS c, MAX(date) AS latest FROM reports GROUP BY source ORDER BY c DESC"
+                "SELECT source, COUNT(*) AS c, MAX(date) AS latest "
+                "FROM reports GROUP BY source ORDER BY c DESC LIMIT 12"
             ).fetchall()
-            snapshot["total"] = int(total)
-            snapshot["by_source"] = {
-                (r["source"] or "(unknown)"): {
+            publishers = conn.execute("SELECT COUNT(DISTINCT source) AS c FROM reports").fetchone()["c"]
+            snapshot["total_reports"] = int(total)
+            snapshot["latest_date"] = latest or ""
+            snapshot["publishers_total"] = int(publishers)
+            snapshot["top_publishers"] = [
+                {
+                    "name": r["source"] or "(unknown)",
                     "count": int(r["c"]),
                     "latest_date": r["latest"] or "",
                 }
                 for r in rows
-            }
+            ]
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 — diagnostics must never break a request

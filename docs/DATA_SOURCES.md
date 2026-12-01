@@ -15,7 +15,7 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 
 | Key | Label | Category | Auth | Rate limit | Feeds |
 |---|---|---|---|---|---|
-| `reliefweb` | ReliefWeb | corpus | `RELIEFWEB_APPNAME` | 1000 req/day | Report corpus (SQLite + chunks) |
+| `reliefweb` | ReliefWeb | corpus | `RELIEFWEB_APPNAME` | 1000 req/day | Report corpus (SQLite + chunks) — the ingestion channel; `reports.source` stores the publishing org |
 | `hdx` | HDX (HAPI) | statistics | `HDX_APP_IDENTIFIER` | 10 req/min | Refugees, IDPs, funding, conflict, food, risk |
 | `acled` | ACLED | statistics | `ACLED_EMAIL`+`ACLED_PASSWORD` | plan quota | Conflict events/fatalities |
 | `fts` | OCHA FTS | statistics | keyless | generous | Funding plans vs funded |
