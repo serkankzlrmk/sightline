@@ -199,6 +199,43 @@ SOURCES: tuple[SourceSpec, ...] = (
         rate_limit="2 mirrors, politeness required",
         notes="Nearby infrastructure (hospitals, shelters, water points...).",
     ),
+    # ── Integrated: keyless additions (core-focus pivot) ────────────────────
+    SourceSpec(
+        key="frankfurter",
+        label="Frankfurter FX (ECB)",
+        category="statistics",
+        tier="tier_1_core",
+        measure_type="rate",
+        docs_url="https://frankfurter.dev",
+        keyless=True,
+        cache_ttl_s=3600,
+        notes="Central-bank reference rates for MPCA purchasing power and local "
+        "procurement; FX conversion only, never a crisis figure.",
+    ),
+    SourceSpec(
+        key="eonet",
+        label="NASA EONET",
+        category="context",
+        tier="tier_3_telemetry",
+        measure_type="signal",
+        docs_url="https://eonet.gsfc.nasa.gov/docs/v3",
+        keyless=True,
+        cache_ttl_s=900,
+        notes="Satellite-detected natural events (wildfires, storms, volcanoes, "
+        "floods). Early-warning signals only — field verification required.",
+    ),
+    SourceSpec(
+        key="imf_datamapper",
+        label="IMF DataMapper",
+        category="statistics",
+        tier="tier_2_context",
+        measure_type="index",
+        docs_url="https://www.imf.org/external/datamapper/api/help",
+        keyless=True,
+        cache_ttl_s=86400,
+        integrated=True,
+        notes="Real GDP growth, GDP, inflation and population — economic context, not a headline crisis figure.",
+    ),
     # ── Integrated: media ───────────────────────────────────────────────────
     SourceSpec(
         key="news",
@@ -272,17 +309,6 @@ SOURCES: tuple[SourceSpec, ...] = (
         notes="Physical damage metrics (affected roads, damaged structures, "
         "affected population, WKT polygons) on top of GDACS alerts.",
     ),
-    SourceSpec(
-        key="frankfurter",
-        label="Frankfurter FX",
-        category="statistics",
-        tier="tier_1_core",
-        measure_type="rate",
-        docs_url="https://api.frankfurter.dev",
-        keyless=True,
-        integrated=False,
-        notes="219 currencies / 112 central banks — MPCA purchasing-power and local procurement analysis.",
-    ),
     # ── Declared (roadmap): analytical context, tier 2 ──────────────────────
     SourceSpec(
         key="acaps",
@@ -305,17 +331,6 @@ SOURCES: tuple[SourceSpec, ...] = (
         keyless=True,
         integrated=False,
         notes="Daily port/strait trade volumes; use 7- or 14-day moving averages — daily series are noisy.",
-    ),
-    SourceSpec(
-        key="imf_datamapper",
-        label="IMF DataMapper",
-        category="statistics",
-        tier="tier_2_context",
-        measure_type="index",
-        docs_url="https://www.imf.org/external/datamapper/api/help",
-        keyless=True,
-        integrated=False,
-        notes="Real GDP and macro time series for shock context.",
     ),
     SourceSpec(
         key="who_gho",
@@ -397,17 +412,6 @@ SOURCES: tuple[SourceSpec, ...] = (
         keyless=True,
         integrated=False,
         notes="BGP / active-probe / telescope outage alarms — licence-clean cross-validation for Cloudflare Radar.",
-    ),
-    SourceSpec(
-        key="eonet",
-        label="NASA EONET v3",
-        category="context",
-        tier="tier_3_telemetry",
-        measure_type="signal",
-        docs_url="https://eonet.gsfc.nasa.gov/docs/v3",
-        keyless=True,
-        integrated=False,
-        notes="Storms, wildfires, landslides as GeoJSON events (bbox queries).",
     ),
     SourceSpec(
         key="gdelt",

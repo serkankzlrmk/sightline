@@ -221,6 +221,22 @@ ACLED_RATE_LIMIT_PERIOD: float = float(os.getenv("ACLED_RATE_LIMIT_PERIOD", "60.
 # NOTE: public API'de flow (gerçekleşen fon) yok — plan/requirement verisi
 # ============================================================================
 FTS_BASE_URL: str = os.getenv("FTS_BASE_URL", "https://api.hpc.tools/v2/public")
+
+# ── Keyless data sources added with the core-focus pivot ───────────────────
+# Frankfurter (ECB reference FX) — tier_1 rate data for MPCA/procurement.
+FRANKFURTER_BASE_URL: str = os.getenv("FRANKFURTER_BASE_URL", "https://api.frankfurter.dev/v1")
+FRANKFURTER_TIMEOUT: float = float(os.getenv("FRANKFURTER_TIMEOUT", "20"))
+FRANKFURTER_CACHE_TTL: int = int(os.getenv("FRANKFURTER_CACHE_TTL", "3600"))
+
+# NASA EONET natural events — tier_3 telemetry (early-warning only).
+EONET_BASE_URL: str = os.getenv("EONET_BASE_URL", "https://eonet.gsfc.nasa.gov/api/v3")
+EONET_TIMEOUT: float = float(os.getenv("EONET_TIMEOUT", "25"))
+EONET_CACHE_TTL: int = int(os.getenv("EONET_CACHE_TTL", "900"))
+
+# IMF DataMapper macro series — tier_2 context.
+IMF_BASE_URL: str = os.getenv("IMF_BASE_URL", "https://www.imf.org/external/datamapper/api/v1")
+IMF_TIMEOUT: float = float(os.getenv("IMF_TIMEOUT", "30"))
+IMF_CACHE_TTL: int = int(os.getenv("IMF_CACHE_TTL", "86400"))
 FTS_TIMEOUT: float = float(os.getenv("FTS_TIMEOUT", "20.0"))
 FTS_CACHE_TTL: int = int(os.getenv("FTS_CACHE_TTL", "3600"))  # 1 hour
 FTS_RATE_LIMIT_REQUESTS: int = int(os.getenv("FTS_RATE_LIMIT_REQUESTS", "30"))

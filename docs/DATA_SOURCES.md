@@ -30,6 +30,10 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | `worldbank` | World Bank | statistics | keyless | — | Macro indicators (baseline) |
 | `giews` | FAO GIEWS | statistics | keyless + `GIEWS_ENABLED` | — | Food prices (schema pending → off) |
 | `news` | NewsAPI | media | `NEWS_API_KEY` | plan quota | News search/headlines |
+| `frankfurter` | Frankfurter FX | statistics | keyless | — (1 h cache) | ECB reference FX for MPCA/procurement |
+| `eonet` | NASA EONET | context | keyless | — (15 min cache) | Satellite natural events — tier_3 early warning only |
+| `imf_datamapper` | IMF DataMapper | statistics | keyless | — (24 h cache) | GDP growth, GDP, inflation, population (projections separated) |
+
 
 ## Declared sources (roadmap, not wired yet)
 
@@ -42,18 +46,15 @@ Declared in the registry so the admin view and docs show the target shape; each 
 | `ipc` | tier_1_core | rest | `IPC_API_KEY` (application) |
 | `ucdp` | tier_1_core | rest | `UCDP_API_TOKEN` |
 | `copernicus_ems` | tier_1_core | rest | keyless |
-| `frankfurter` | tier_1_core | rest | keyless |
 | `ifrc_go` | tier_1_core | rest | keyless |
 | `idmc` | tier_1_core | rest | keyless (HDX CSV) |
 | `acaps` | tier_2_context | rest | `ACAPS_API_KEY` |
 | `imf_portwatch` | tier_2_context | rest | keyless (ArcGIS) |
-| `imf_datamapper` | tier_2_context | rest | keyless |
 | `who_gho` | tier_2_context | mcp | keyless (OData) |
 | `iati` | tier_2_context | rest | `IATI_API_KEY` |
 | `fewsnet` | tier_2_context | rest | `FEWSNET_TOKEN` |
 | `cloudflare_radar` | tier_3_telemetry | mcp | `CLOUDFLARE_RADAR_TOKEN` (CC BY-NC) |
 | `ioda` | tier_3_telemetry | rest | keyless |
-| `eonet` | tier_3_telemetry | rest | keyless |
 | `gdelt` | tier_3_telemetry | rest | keyless |
 
 MCP servers are separate (runtime-configurable): `arxiv`, `sequential_thinking`,

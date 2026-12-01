@@ -31,7 +31,7 @@ donor-compliance-aware Proposal Studio.
 
 | What | How |
 |---|---|
-| **60-tool data agent** | 46 native tools defined (ReliefWeb, HDX, ACLED, FTS, UNHCR, FIRMS, GIEWS, OSM, GDACS, weather, World Bank, SQL; 40 active by default, key-gated) + 20 MCP tools (arXiv, sequential-thinking). Quantitative questions route to HDX/ACLED/FTS. The MCP set is runtime-extensible via `MCP_SERVERS_JSON` + `POST /api/admin/mcp/reload`. |
+| **60-tool data agent** | 50 native tools defined (ReliefWeb, HDX, ACLED, FTS, UNHCR, FIRMS, GIEWS, OSM, GDACS, weather, World Bank, FX, EONET, IMF, SQL; 44 active without optional keys) + 20 MCP tools (arXiv, sequential-thinking, Brave). Quantitative questions route to HDX/ACLED/FTS. The MCP set is runtime-extensible via `MCP_SERVERS_JSON` + `POST /api/admin/mcp/reload`. |
 | **10-stage SITREP pipeline** | UMAP + HDBSCAN clustering → question generation → filtering → pool-based RRF retrieval → citation post-processing → synthesis. Produces structured situation reports from the report corpus. |
 | **Donor-compliant Proposal Studio** | Separate repository embedded in the same Flask process: 5-step pipeline, 6 donor manifests, deterministic scoring, Typst PDF export. |
 | **Evaluation & observability** | G-Eval chat evaluation, human calibration (QWK), 👍/👎 user feedback, per-turn telemetry, error monitoring, audit log, alerts and synthetic canary. |
@@ -75,7 +75,7 @@ proposal + caddy + daily-ingest scheduler); production itself deploys via the CI
 
 ## Features
 
-### Data agent (46 native + 20 MCP tools)
+### Data agent (50 native + 20+ MCP tools)
 
 The agent uses a source-routing prompt: ReliefWeb for qualitative reports, HDX/UNHCR for
 displacement and refugee statistics, ACLED for conflict events, FTS for funding plans,

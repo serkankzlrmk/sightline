@@ -223,7 +223,10 @@ else:
     logger.warning("ACLED credentials yok — ACLED tools devre dışı (ACLED_EMAIL/PASSWORD veya ACLED_API_KEY)")
 
 # Initialize FTS client (OCHA funding plans — keyless, always succeeds)
+from reliefweb_api.eonet_tools import EONET_TOOLS, init_eonet_tools
+from reliefweb_api.frankfurter_tools import FRANKFURTER_TOOLS, init_frankfurter_tools
 from reliefweb_api.fts_tools import FTS_TOOLS, init_fts_tools
+from reliefweb_api.imf_tools import IMF_TOOLS, init_imf_tools
 from reliefweb_api.indicator_tools import INDICATOR_TOOLS
 
 _fts_initialized = init_fts_tools(
@@ -243,6 +246,32 @@ if _fts_initialized:
 if INDICATOR_TOOLS:
     _tool_groups.append(INDICATOR_TOOLS)
     _tool_labels.append(f"{len(INDICATOR_TOOLS)} Indicators")
+
+# ── Keyless additions (core-focus pivot): FX, EONET telemetry, IMF context ─
+from config import EONET_BASE_URL as _eonet_url
+from config import EONET_CACHE_TTL as _eonet_ttl
+from config import EONET_TIMEOUT as _eonet_timeout
+from config import FRANKFURTER_BASE_URL as _fx_url
+from config import FRANKFURTER_CACHE_TTL as _fx_ttl
+from config import FRANKFURTER_TIMEOUT as _fx_timeout
+from config import IMF_BASE_URL as _imf_url
+from config import IMF_CACHE_TTL as _imf_ttl
+from config import IMF_TIMEOUT as _imf_timeout
+
+_fx_initialized = init_frankfurter_tools(base_url=_fx_url, timeout=_fx_timeout, cache_ttl=_fx_ttl)
+if _fx_initialized:
+    _tool_groups.append(FRANKFURTER_TOOLS)
+    _tool_labels.append(f"{len(FRANKFURTER_TOOLS)} FX")
+
+_eonet_initialized = init_eonet_tools(base_url=_eonet_url, timeout=_eonet_timeout, cache_ttl=_eonet_ttl)
+if _eonet_initialized:
+    _tool_groups.append(EONET_TOOLS)
+    _tool_labels.append(f"{len(EONET_TOOLS)} Natural events")
+
+_imf_initialized = init_imf_tools(base_url=_imf_url, timeout=_imf_timeout, cache_ttl=_imf_ttl)
+if _imf_initialized:
+    _tool_groups.append(IMF_TOOLS)
+    _tool_labels.append(f"{len(IMF_TOOLS)} IMF")
 else:
     logger.warning("FTS client not initialized. Funding tools will return errors.")
 
