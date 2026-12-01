@@ -13,8 +13,10 @@
 | Surface | Route | Auth | What it is |
 |---|---|---|---|
 | Landing | `/` | public | Marketing page + 3D globe |
-| SPA | `/app` (`noindex`) | public; chat/db/admin gated | Crisis map, database, chat agent, SITREP, bulletin, admin |
-| SSR publications | `/crisis`, `/countries`, `/sitreps`, `/bulletins`, `/digest`, `/deep-dive`, `/solutions/*` | public | SEO/crawler surface, JSON-LD, sitemap/robots/llms.txt |
+| SPA | `/app` (`noindex`) | public; chat/db/admin gated | Crisis map, database, chat agent, SITREP, admin |
+| MCP | `/mcp`, `/oauth/*`, `/.well-known/oauth-*` | OAuth 2.1 / API key | Agent access for Claude/ChatGPT/scripts (sibling service) |
+| Onboarding | `/connect` | public | Two-minute MCP setup guide |
+| Retired publications | `/crisis`, `/countries`, `/sitreps`, `/bulletins`, `/digest`, `/deep-dive`, `/solutions/*`, `/demo`, `/map` | public | **410 Gone** (`blueprints/site_bp.py`) |
 | Proposal Studio | `/proposal` | Firebase session | Separate repo embedded through `proposal_bridge.py` |
 | JSON API | `/api/*` | role-dependent | ~120 routes across 14 blueprint modules |
 
@@ -34,7 +36,7 @@ Browser / crawler
         ├── helpers.py          shared DB, rate limits, nonces, jobs
         ├── auth.py             Firebase token verification + RBAC
         ├── agent/              LangGraph agent + tools + memory + resilience
-        ├── sitrep/             pipeline, bulletin, country cards, digests
+        ├── sitrep/             pipeline, country cards, report assembly
         ├── reliefweb_api/      external clients (13+ sources)
         ├── observability/      obs.db, eval, error tracking
         └── proposal_bridge.py  Proposal Studio blueprints (separate repo)
@@ -96,7 +98,8 @@ multiple workers requires Redis/Postgres first (roadmap).
 
 ### 4.3 Public/SEO
 
-- `seo_bp` renders SSR pages from `output/` artifacts and in-process map data.
+- `site_bp` keeps `sitemap.xml`/`robots.txt` and answers 410 for retired publication paths.
+- `mcp_server/` (sibling ASGI service) serves `/mcp` + OAuth; `sightline_read/` is its read layer.
 - Canonical URLs from `SITE_URL`; sitemap/robots/llms.txt generated from the same sources.
 - Map endpoint is disk-cached (`output/map_countries_cache.json`), single-flight refresh,
   stale-while-revalidate; cold build is expensive.
@@ -112,7 +115,7 @@ multiple workers requires Redis/Postgres first (roadmap).
 | `obs.db` | turns, tool_calls, feedback, eval_scores, eval_retrieval, eval tables | separate DB; retention 90d |
 | `errors.db` | error_events, error_stats_minute, alert_state, calibration tables | separate DB; works when `OBS_ENABLED=false` |
 | `Chroma` | 384-dim embeddings + agent memory collections | ChromaDB queries disabled on ARM64; pool retrieval uses numpy over SQLite chunks |
-| `output/` | reports, bulletins, country summaries, digests, deep dives, caches | filesystem artifacts consumed by SSR/public APIs |
+| `output/` | reports/SITREPs, data-quality reports, caches | filesystem artifacts consumed by the app, SITREP tools and MCP |
 | `proposal.db` | Proposal Studio data | separate DB; never reuse reliefweb.db |
 
 **Retrieval reality:** the SITREP pipeline reads candidate chunks from SQLite
@@ -128,7 +131,7 @@ embeddings/memory, not live chunk search. This avoids ARM64 Chroma segfaults.
 - Role resolution: `ADMIN_UIDS` → `chats.db users.role` → Firebase custom claim → `free`.
 - Decorators: `require_auth`, `require_admin`, `require_role(minimum)`, `optional_auth`.
 - Dev bypass (`DESKTOP_MODE`/`DEV_AUTH_BYPASS`) only on loopback; returns mock admin.
-- Content gating: agent chat/database/admin tabs gated in UI; SITREP/bulletin lists public;
+- Content gating: agent chat/database/admin tabs gated in UI; SITREP generation premium;
   SITREP generation premium; admin routes admin-only.
 - Rate limits: Flask-Limiter per IP (120/min; agent 30/min; admin 60), custom 100/day
   per-IP for `/api/*` (exemptions), per-user daily message quota in SQLite.
@@ -158,11 +161,13 @@ embeddings/memory, not live chunk search. This avoids ARM64 Chroma segfaults.
 | Pipeline | Trigger | Output |
 |---|---|---|
 | SITREP | Premium UI / API | `output/reports/*.json|.md` |
-| Weekly bulletin | Mon cron + admin UI | `output/bulletins/*.json` |
-| Country cards | daily cron | `output/country_summaries/*.json` |
-| Daily digest | daily enrichment script | `output/daily_digests/{date}/*.json` |
-| Deep dives | weekly script | `output/deep_dives/{week}/*.json` |
-| Weekly newsletter email | Mon 09:00 UTC cron (`scripts/send_weekly_bulletin.py`) | confirmed subscribers (Brevo transactional) |
+| SITREP | Premium UI / API | `output/reports/*.json|.md` |
+| Country cards | on demand (MCP `get_country_brief`, cached) | generated live from HDX/WB/GDACS |
+
+The editorial products (weekly bulletin, daily digest, deep dives, newsletter) were
+retired with the core-focus pivot and are preserved on
+`archive/v1.3-content-products`; only the SITREP engine and the on-demand country
+card remain on `main`.
 
 Cron entries live in `deploy/setup-crons-docker.sh`/host crontab; see SRE docs.
 
@@ -241,7 +246,7 @@ restart; no code changes. The previous provider stays configured for rollback.
 - LLM/OpenRouter + chat model registry + pipeline model/temperature;
 - SITREP retrieval/clustering/question parameters;
 - auth/Firebase/CORS/server;
-- analytics/ads/SEO/IndexNow/GSC;
+- analytics (GA4 only — AdSense/SEO/IndexNow/GSC removed with the pivot);
 - observability, alerts, error monitoring, tool resilience, concurrency.
 
 ---

@@ -81,12 +81,17 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
   the SITREP prompt.
 - Acceptance: +4 sources live and agent-visible; zero network calls in tests.
 
-### Phase 3 — Strip the content/SEO surface from main
-- Remove SSR blueprints/routes (`seo_bp`), publication templates, AdSense
-  integration, newsletter/growth routes, GSC/IndexNow scripts from `main`.
-- `/` landing becomes a single-page intro pointing at `/app`; `/app` is the product.
-- Old URLs return `410 Gone` so search engines drop them cleanly.
-- Update README / SYSTEM_DESIGN / SRE_RUNBOOK / AGENTS.
+### Phase 3 — Strip the content/SEO surface from main  *(done 2026-12-02)*
+- [x] Removed `seo_bp` (22 publication routes), publication templates
+  (crisis/seo detail/list/digest/solution), AdSense (snippet, loader, `/ads.txt`,
+  config), newsletter (public signup/confirm/unsubscribe, admin stats/test/send,
+  Brevo module, landing form, SPA cards) and GSC/IndexNow scripts + crons.
+- [x] `/` landing now points at `/app` and `/connect`; new `site_bp` keeps only
+  `sitemap.xml` (core pages) and `robots.txt` (SPA excluded).
+- [x] Every retired path answers **410 Gone** (explicit rules, no catch-all).
+- [x] README / SYSTEM_DESIGN / AGENTS.md / SRE_RUNBOOK updated; tests rewritten
+  around the slim surface (removed-surface tests deleted, `tests/test_site_surface.py`
+  added).
 - Acceptance: tests green (SSR/newsletter tests removed with their features),
   image builds, `/app` + `/api/health` + SITREP + chat verified live.
 

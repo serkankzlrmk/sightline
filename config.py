@@ -551,21 +551,7 @@ GOOGLE_ANALYTICS_ID: str = os.getenv("GOOGLE_ANALYTICS_ID", "").strip()
 # Google AdSense publisher ID (e.g. "ca-pub-1234567890"). Empty = no ad code
 # rendered anywhere. Ads are only served on public SSR pages (crisis, bulletin,
 # sitrep, country) — never inside the SPA — and hidden for signed-in users.
-def _normalize_adsense_client(value: str) -> str:
-    """Accept both 'ca-pub-XXXX' and 'pub-XXXX' forms (AdSense dashboard shows
-    either depending on account age/UI); the adsbygoogle loader requires the
-    'ca-pub-' prefix, ads.txt uses the bare numeric segment."""
-    v = value.strip()
-    if not v:
-        return ""
-    if v.startswith("pub-") and not v.startswith("ca-pub-"):
-        return f"ca-{v}"
-    return v
 
-
-GOOGLE_ADSENSE_CLIENT: str = _normalize_adsense_client(os.getenv("GOOGLE_ADSENSE_CLIENT", ""))
-GOOGLE_ADSENSE_SLOT_ID: str = os.getenv("GOOGLE_ADSENSE_SLOT_ID", "").strip()
-GOOGLE_ADSENSE_CMP_READY: bool = os.getenv("GOOGLE_ADSENSE_CMP_READY", "false").lower() == "true"
 
 # CARTO basemap API key (free tier: 5M tile requests/month, https://carto.com/basemaps/apikey/).
 # CARTO raster basemaps require a key since Aug 2026 — keyless requests return a

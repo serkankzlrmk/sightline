@@ -39,9 +39,6 @@ while :; do
     else
       echo "[daily] content enrichment SKIPPED (SKIP_DIGESTS=${SKIP_DIGESTS:-0})"
     fi
-    # Ping IndexNow so the fresh digest URLs reach Bing/Seznam minutes
-    # after generation instead of waiting for discovery.
-    python scripts/notify_indexnow.py --days 3 || true
     rmdir /tmp/sightline-daily-ingest.lock 2>/dev/null || true
   fi
 done

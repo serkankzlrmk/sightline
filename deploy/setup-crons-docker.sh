@@ -63,7 +63,6 @@ cat > /etc/cron.d/sightline-deep-dives << 'EOF'
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
 45 6 * * 1 root docker exec sightline python /app/scripts/generate_deep_dives.py >> /var/log/reliefagent/deep-dives.log 2>&1
-50 6 * * 1 root docker exec sightline python /app/scripts/notify_indexnow.py --days 14 >> /var/log/reliefagent/indexnow.log 2>&1
 EOF
 chmod 644 /etc/cron.d/sightline-deep-dives
 echo "  Installed /etc/cron.d/sightline-deep-dives"
@@ -74,7 +73,6 @@ cat > /etc/cron.d/sightline-search-console << 'EOF'
 # Sightline - Weekly Search Console Sync (Docker)
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
-30 7 * * 1 root docker exec sightline python /app/scripts/sync_search_console.py >> /var/log/reliefagent/search-console.log 2>&1
 EOF
 chmod 644 /etc/cron.d/sightline-search-console
 echo "  Installed /etc/cron.d/sightline-search-console"
@@ -86,7 +84,6 @@ cat > /etc/cron.d/reliefagent-newsletter << 'EOF'
 # Monday 09:00 UTC: after 06:30 bulletin generation + 06:45 deep-dives.
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
-0 9 * * 1 root docker exec sightline python /app/scripts/send_weekly_bulletin.py >> /var/log/reliefagent/newsletter.log 2>&1
 EOF
 chmod 644 /etc/cron.d/reliefagent-newsletter
 echo "  ✓ Installed /etc/cron.d/reliefagent-newsletter"

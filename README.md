@@ -26,7 +26,7 @@ Real-time data aggregation · 10-stage SITREP pipeline · bring-your-own-key cha
 Humanitarian professionals spend a large share of their time collecting, synthesizing, and
 formatting information from scattered sources — ReliefWeb, HDX, GDACS, ACLED, FTS, UNHCR,
 news feeds, field reports. Sightline automates this workflow with direct API integrations,
-a 60-tool LangGraph agent, automated SITREP/bulletin/country intelligence generation, and a
+a 60-tool LangGraph agent, a 10-stage SITREP pipeline, and a
 donor-compliance-aware Proposal Studio.
 
 | What | How |
@@ -102,18 +102,8 @@ progress over a nonce-authenticated SSE endpoint:
 9. Cluster summaries + executive summary + narrative HTML
 10. JSON + Markdown report assembly
 
-Outputs live under `output/` (reports, clusters, questions, answers, summaries, bulletins,
-country summaries, daily digests, deep dives).
-
-### Weekly bulletin, country cards, digests
-
-- Weekly bulletin: top countries, severity, key figures, global overview.
-- Country intelligence cards: ReliefWeb + HDX + GDACS + World Bank, deterministic narrative,
-  map data for all countries, weekly freshness checks.
-- Daily digest + weekly deep-dives: SSR publication pages with structured JSON.
-- **Weekly newsletter email:** confirmed subscribers receive the latest bulletin every Monday
-  09:00 UTC (`scripts/send_weekly_bulletin.py`, installed by `deploy/setup-crons-docker.sh`;
-  Brevo transactional, double opt-in, one-click unsubscribe).
+Outputs live under `output/` (reports, clusters, questions, answers, summaries,
+data-quality reports).
 
 ### BYOK — bring your own AI key
 
@@ -134,11 +124,15 @@ file path, `{"name": {"command", "args", "env", "transport"}}`) and apply it liv
 removed servers' tools drop) without a restart. `GET /api/admin/mcp/status` reports servers,
 tools and readiness; the admin panel has an MCP tab with a reload button.
 
-### Public / SEO surface
+### Public surface
 
-Server-rendered pages for crisis/country/SITREP/bulletin/digest/deep-dive content, plus
-sitemap/robots/llms.txt/IndexNow. Public SSR pages are cache-friendly; the SPA at `/app` is
-`noindex`.
+The public site is intentionally small: the landing page, the app at `/app`, the
+MCP onboarding page at `/connect`, and the legal pages. Editorial publications
+(crisis/country/SITREP/bulletin/digest/deep-dive pages, AdSense, the newsletter
+and IndexNow/GSC sync) were retired and are preserved on the
+`archive/v1.3-content-products` branch; their old URLs answer **410 Gone**.
+`sitemap.xml` lists only the core pages and `robots.txt` keeps `/app` out of the
+index.
 
 ### Proposal Studio
 
@@ -152,18 +146,19 @@ API routes remain root-relative (`/api/proposals`, `/api/calls`, `/api/proposal-
 ## Architecture
 
 ```
-Browser
- ├── /               landing page (marketing)
- ├── /app            SPA (map, chat, database, SITREP, bulletin, admin)
- ├── /crisis ...     SSR publication pages (SEO)
- └── /proposal       Proposal Studio SPA (separate repo, same process)
+Browser                       AI assistants (Claude / ChatGPT / agents)
+ ├── /            landing        └── /connect   onboarding
+ ├── /app         SPA (map, chat, database, SITREP, admin)   └── /mcp  MCP server (OAuth 2.1 / API keys)
+ ├── /connect     MCP onboarding
+ ├── /privacy /terms
+ └── /proposal    Proposal Studio SPA (separate repo, same process)
 
 Flask — server.py (~600 lines: app init, request IDs, error handlers, middleware)
 ├── blueprints/     14 route modules + helpers.py (~120 routes)
 ├── auth.py         Firebase + RBAC (role source of truth: users table)
 ├── agent/          LangGraph agent, models, memory, tool resilience
 ├── reliefweb_api/  13+ external data clients + tools
-├── sitrep/         10-stage pipeline, bulletin, country summaries, digests
+├── sitrep/         10-stage pipeline, country summaries, assembly
 ├── observability/  turn telemetry, eval scores, error tracking
 └── proposal/       embedded Proposal Studio (separate repo)
 
@@ -173,7 +168,7 @@ Storage
 ├── obs.db          turns, tool calls, feedback, eval scores, retrieval eval
 ├── errors.db       error events, request stats, alert state
 ├── chroma/         embeddings (384-dim) + agent memory collections
-└── output/         generated reports, bulletins, summaries, digests, caches
+└── output/         generated reports, SITREPs, data-quality reports, caches
 ```
 
 **Runtime:** gunicorn 1 worker / 4 threads (SQLite + Chroma single-process constraint),
@@ -230,14 +225,13 @@ Key variables:
 | `CHAT_MAX_CONCURRENT` | Optional | Chat SSE concurrency guard (keep ≤ gunicorn threads; default 4) |
 | `CREDENTIAL_MASTER_KEY` | Recommended | AES-256-GCM master key for user BYOK keys (0600 key file auto-generated if unset) |
 | `MCP_SERVERS_JSON` | Optional | Custom MCP servers (inline JSON or file path); apply live via `POST /api/admin/mcp/reload` |
-| `GOOGLE_ADSENSE_CLIENT` / `GOOGLE_ADSENSE_SLOT_ID` / `GOOGLE_ADSENSE_CMP_READY` | Optional | AdSense verification snippet + slots (CMP flag required for serving) |
 | `DAILY_MESSAGE_LIMIT` / `PREMIUM_MESSAGE_LIMIT` | Optional | Chat quotas (free 20/day, premium 100/day) |
 | `RELEASE_SHA` | Optional | Release identifier in health/errors |
 
 **Chat models** (current): `flash` → `google/gemini-3.8-flash` (free),
 `deep_think` → `google/gemini-3.1-pro-preview` (premium, sequential reasoning),
 `vision` → `google/gemini-3.8-flash` (premium), plus 7 premium custom models.
-Synthesis pipelines (bulletin, digests, deep dives) follow `LLM_MODEL` and pass `reasoning_effort=low` with generous completion budgets — thinking models (gemini-3-flash-preview) burn completion tokens reasoning, which previously truncated JSON synthesis (verified live).
+Synthesis calls follow `LLM_MODEL` and pass `reasoning_effort=low` with generous completion budgets — thinking models (gemini-3-flash-preview) burn completion tokens reasoning, which previously truncated JSON output (verified live).
 
 ---
 
@@ -256,8 +250,9 @@ Role resolution order: `ADMIN_UIDS` → `chats.db users.role` (source of truth) 
 custom claim → `free`. Decorators: `@require_auth`, `@require_admin`,
 `@require_role("premium")`, `@optional_auth`.
 
-Freemium gating (current code): gated tabs are **agent chat, database, admin**; SITREP and
-bulletin lists are publicly browsable, while SITREP generation remains premium.
+Freemium gating (current code): gated tabs are **agent chat, database, admin**;
+SITREP generation remains premium. MCP access is read-only and quota-limited for
+everyone (see [docs/MCP_ONBOARDING.md](docs/MCP_ONBOARDING.md)).
 
 ---
 

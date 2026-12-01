@@ -52,14 +52,12 @@ def _frontend_version() -> str:
 
 @main_bp.route("/")
 def landing():
-    from blueprints.seo_bp import _adsense_head_client
     from config import GOOGLE_ANALYTICS_ID
 
     return render_template(
         "landing.html",
         v=_frontend_version(),
         analytics_id=GOOGLE_ANALYTICS_ID,
-        adsense_head_client=_adsense_head_client(),
         site_url=SITE_URL,
     )
 
@@ -101,12 +99,7 @@ def connect_page():
 
 @main_bp.route("/privacy")
 def privacy_policy():
-    from config import (
-        GOOGLE_ADSENSE_CLIENT,
-        GOOGLE_ADSENSE_CMP_READY,
-        GOOGLE_ADSENSE_SLOT_ID,
-        GOOGLE_ANALYTICS_ID,
-    )
+    from config import GOOGLE_ANALYTICS_ID
 
     return render_template(
         "legal.html",
@@ -116,7 +109,6 @@ def privacy_policy():
         contact_email=CONTACT_EMAIL,
         analytics_id=GOOGLE_ANALYTICS_ID,
         analytics_enabled=bool(GOOGLE_ANALYTICS_ID),
-        ads_enabled=bool(GOOGLE_ADSENSE_CLIENT and GOOGLE_ADSENSE_SLOT_ID and GOOGLE_ADSENSE_CMP_READY),
     )
 
 
@@ -132,7 +124,6 @@ def terms_of_use():
         contact_email=CONTACT_EMAIL,
         analytics_id=GOOGLE_ANALYTICS_ID,
         analytics_enabled=bool(GOOGLE_ANALYTICS_ID),
-        ads_enabled=False,
     )
 
 

@@ -1,6 +1,5 @@
 import json
 import sqlite3
-from copy import deepcopy
 from datetime import UTC, datetime
 
 import pytest
@@ -113,39 +112,3 @@ def test_data_freshness_buckets_are_deterministic():
     assert _data_freshness("2026-07-01", now)["status"] == "aging"
     assert _data_freshness("2026-01-01", now)["status"] == "stale"
     assert _data_freshness("", now)["status"] == "unknown"
-
-
-def test_crisis_publication_requires_traceable_country_evidence():
-    from blueprints.seo_bp import _is_crisis_publishable
-
-    entry = {
-        "report_count": 5,
-        "primary_report_count": 2,
-        "recent_reports": [{"title": "Report", "url": "https://example.org/report"}],
-        "top_sources": [{"name": "Source", "count": 2}],
-        "gdacs_alerts": [],
-    }
-    assert _is_crisis_publishable(entry)
-
-    no_link = deepcopy(entry)
-    no_link["recent_reports"][0]["url"] = ""
-    assert not _is_crisis_publishable(no_link)
-
-    no_primary_evidence = deepcopy(entry)
-    no_primary_evidence["primary_report_count"] = 0
-    assert not _is_crisis_publishable(no_primary_evidence)
-
-    live_alert = deepcopy(no_link)
-    live_alert["gdacs_alerts"] = [{"alert_level": "red"}]
-    assert _is_crisis_publishable(live_alert)
-
-
-def test_crisis_lastmod_uses_source_coverage_date():
-    from blueprints.seo_bp import _crisis_entry_lastmod
-
-    entry = {
-        "data_freshness": {"coverage_through": "2026-08-31"},
-        "date_range": {"max_date": "2026-08-29"},
-        "last_updated": "2026-09-05T12:00:00+00:00",
-    }
-    assert _crisis_entry_lastmod(entry) == "2026-08-31"

@@ -53,7 +53,7 @@ Sightline can store a weekly, read-only Search Console snapshot in `growth.db`. 
 2. Add the service-account email as a user of the exact Search Console property.
 3. Set `GSC_SITE_URL` to the property identifier, for example `sc-domain:sightlinehumanitarian.com`.
 4. Configure `GSC_CREDENTIALS_PATH` and set `GSC_ENABLED=true`.
-5. Run `python scripts/sync_search_console.py` once and verify the Search Console section in Admin Analytics.
+5. Search Console sync was retired with the publication surface; use Google Search Console directly if needed.
 
 The Search Analytics API can return only leading rows rather than every row. Property totals therefore come from a separate aggregate request and must not be reconstructed by summing the displayed query table.
 

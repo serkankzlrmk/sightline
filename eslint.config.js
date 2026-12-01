@@ -40,7 +40,6 @@ export default [
     files: [
       'static/app.js',
       'static/analytics.js',
-      'static/adsense-loader.js',
       'static/shared.js',
       'static/error-reporter.js',
       'static/lead-form.js',

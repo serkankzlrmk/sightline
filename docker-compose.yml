@@ -48,11 +48,6 @@ services:
       OUTPUT_DIR: /app/output
       # Google Analytics 4 Measurement ID (empty = tag not rendered)
       GOOGLE_ANALYTICS_ID: ${GOOGLE_ANALYTICS_ID:-G-SJMDY64ZKG}
-      # Google AdSense publisher ID (empty = no ad code; public SSR pages only)
-      GOOGLE_ADSENSE_CLIENT: ${GOOGLE_ADSENSE_CLIENT:-}
-      GOOGLE_ADSENSE_SLOT_ID: ${GOOGLE_ADSENSE_SLOT_ID:-}
-      # Keep disabled until the site's Google-certified CMP is verified.
-      GOOGLE_ADSENSE_CMP_READY: ${GOOGLE_ADSENSE_CMP_READY:-false}
       # CARTO basemap API key (empty = crisis map falls back to OpenStreetMap tiles)
       CARTO_API_KEY: ${CARTO_API_KEY:-}
       # MCP OAuth/usage state — shared with the mcp service so the product app can

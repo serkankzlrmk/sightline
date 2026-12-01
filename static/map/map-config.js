@@ -3,7 +3,7 @@
 //
 // CSP forbids inline scripts, so the Flask route injects the CARTO basemap
 // API key via a data attribute on the <script> tag (same pattern as
-// adsense-loader.js / analytics.js). This file must load BEFORE the app
+// analytics.js). This file must load BEFORE the app
 // bundle (defer order in index.html).
 //
 // CARTO requires an API key for basemaps.cartocdn.com since Aug 2026

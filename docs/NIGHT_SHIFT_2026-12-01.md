@@ -54,15 +54,34 @@ prod untouched and healthy:         status ok · version 1.3 · digest_fresh tru
 2. **Real connector tests + directory submissions (T8 close)** — needs live
    `/mcp` plus a Claude and a ChatGPT developer-mode account.
 
-3. **SSR/SEO surface removal** (roadmap Phase 3) — the last large structural
-   item. Deliberately **not** done autonomously overnight: it deletes ~22 public
-   routes, AdSense, newsletter and GSC/IndexNow wiring (archived in
-   `archive/v1.3-content-products`), changes what Google sees, and is best done
-   with an explicit go/no-go while awake. Plan is in `docs/ROADMAP_CORE_FOCUS.md`.
+3. ~~SSR/SEO surface removal~~ — **done** (see below); restored on demand from
+   `archive/v1.3-content-products`.
 
 4. **New data sources** — waiting on keys: IPC (`IPC_API_KEY`), ACAPS
    (`ACAPS_API_KEY`), UCDP (`UCDP_API_TOKEN`), FEWS NET (`FEWSNET_TOKEN`),
    Cloudflare Radar (`CLOUDFLARE_RADAR_TOKEN`), IATI (`IATI_API_KEY`).
+
+## Phase 3 completion — publication surface removed
+
+`seo_bp` (22 routes), publication templates, AdSense (snippet/loader/ads.txt/config),
+newsletter (public + admin + Brevo module + landing form + SPA cards),
+GSC/IndexNow scripts and their crons were removed from `main`:
+**47 files changed, 6,639 lines deleted.**
+
+- New `blueprints/site_bp.py`: `sitemap.xml` (landing/app/connect/legal only),
+  `robots.txt` (SPA noindex), and explicit **410 Gone** rules for every retired
+  path (no catch-all, so real typos still 404).
+- Landing now promotes `/app` + `/connect`; legal keeps the MCP disclosure but no
+  advertising section; `docker-compose`/`.env.example` lost the AdSense knobs.
+- Content generators (bulletin/digest/deep-dive/newsletter/country-summary) left
+  `main`; the ingest path is untouched.
+- Verified live against a local server **and the built container**: core routes
+  200 (`/`, `/app`, `/connect`, `/privacy`, `/terms`, `/sitemap.xml`,
+  `/robots.txt`), retired routes 410 (`/crisis`, `/countries`, `/digest`,
+  `/bulletins`, `/sitreps`, `/demo`, `/map`, `/solutions/*`, `/llms.txt`,
+  `/ads.txt`, `/deep-dive/*`), landing free of ad/newsletter markup.
+- Tests: 642 passed (removed-surface tests deleted, `tests/test_site_surface.py`
+  added with per-path 410 assertions).
 
 ## Deviations / notes worth knowing
 

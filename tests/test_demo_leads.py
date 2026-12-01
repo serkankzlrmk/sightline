@@ -11,13 +11,13 @@ def lead_env(tmp_path, monkeypatch):
     return leads
 
 
-def test_demo_page_is_public():
+def test_demo_page_is_gone():
+    """The /demo marketing page retired with the publication surface (410)."""
     import server
 
     client = server.app.test_client()
     r = client.get("/demo")
-    assert r.status_code == 200
-    assert b"Lead" in r.data or b"live" in r.data.lower()
+    assert r.status_code == 410
 
 
 def test_lead_capture_and_admin_list(lead_env):
