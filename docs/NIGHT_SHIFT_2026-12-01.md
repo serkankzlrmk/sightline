@@ -1,0 +1,76 @@
+# Night shift report — 2026-12-01/02
+
+Autonomous local-completion pass. **Nothing was pushed to production** (repo
+rule: push needs owner approval). Everything below is committed locally,
+verified, and ready for the rollout checkpoint.
+
+## Verified state at hand-off
+
+```
+707 tests passed, 21 skipped        (ruff + ruff format clean)
+16 commits ahead of deploy/main     Docker image builds; new modules import
+prod untouched and healthy:         status ok · version 1.3 · digest_fresh true
+                                    sightline + daily-ingest healthy, Caddy up
+                                    backups present (chroma 2026-11-30, 12-01)
+```
+
+## What shipped in this session (MCP program + data layer)
+
+| Area | Delivered | Evidence |
+|---|---|---|
+| MCP service | ASGI sibling service, streamable HTTP `/mcp`, `/healthz`, origin guard, DNS-rebinding hosts | handshake verified over HTTP |
+| OAuth 2.1 | RFC 9728/8414 metadata, DCR, PKCE S256, single-use codes, rotating refresh, family revocation, hashed storage | 14/14 step local smoke (`scripts/mcp_e2e_smoke.py`) |
+| Consent | `/app/consent` page, approve/deny API, connection list + disconnect | tests + scripted flow |
+| Read layer | FTS5 corpus search with LIKE fallback, report/SITREP metadata, tier-aware indicators, cached country briefs, response envelope (untrusted data, caps, cursors) | cited result over real HTTP |
+| Tool catalogue | 12 tools (search, reports, funding/displacement, SITREPs, brief, index status, quota, donor template, SMART, consistency) | tools/list + handler tests |
+| Resources/prompts | 6 resources (SITREP format, SMART rubric, 4 donor templates) + 2 prompts | registered + content tests |
+| Quotas/audit | tier quotas, burst, TTL cache, circuit breaker, `mcp_events` audit, admin usage view | live: 2 allowed → quota message, audit rows |
+| Security | output sanitiser, injection fixtures, read-only proof, audit privacy, concurrency | 14 security tests |
+| **API keys** | `sk_sl_...` hashed keys, 5/user, scopes, revoke, MCP bearer without OAuth | live: create → MCP 200 → revoke → 401 |
+| Deployment | Caddy routes, compose service, deploy+rollback wiring, Caddy reload, `python -m mcp_server` container | docker build + container run with cited result |
+| Onboarding | `/connect` page, `docs/MCP_ONBOARDING.md`, `docs/MCP_DIRECTORY_SUBMISSION.md` | page tests |
+| Data quality | `datasources/quality.py` (10 gates), CLI, admin endpoint, `prepare_corpus.py` | healthy 10/10 exit 0; stale fails with threshold |
+| Data model | curated views (`v_*`), `reports(date, source)` index, `docs/DATA_MODEL.md` | view + prepare tests |
+| SITREP eval | deterministic harness, CLI, `docs/SITREP_EVAL.md`, baseline | real Afghanistan artifact 97.1/100 |
+| Data sources | IOM DTM (remote MCP) + OCHA FTS into `indicators.db` (tier_1) | live AFG 3,061,922 / NGA 2,368,731; FTS 72 points |
+| Ops | backup now includes `indicators.db` + `mcp_state`; SRE runbook sections; `preflight_deploy.py` | preflight run locally + remote |
+
+## What remains (both need the owner)
+
+1. **Prod rollout (T9)** — requires the push approval:
+   ```bash
+   git push deploy main
+   # watch Actions → then on the host:
+   docker exec sightline python scripts/prepare_corpus.py
+   docker exec sightline python scripts/data_quality_report.py --write
+   docker exec sightline python scripts/preflight_deploy.py --remote  # inside container env
+   curl -s https://sightlinehumanitarian.com/.well-known/oauth-authorization-server
+   python scripts/mcp_e2e_smoke.py --mcp https://sightlinehumanitarian.com
+   ```
+   Expected before deploy: `preflight --remote` fails on `oauth metadata`,
+   `resource metadata`, `mcp_requires_auth` (service not yet deployed). After
+   deploy all three must pass and `/mcp` must answer **401** (never 200).
+
+2. **Real connector tests + directory submissions (T8 close)** — needs live
+   `/mcp` plus a Claude and a ChatGPT developer-mode account.
+
+3. **SSR/SEO surface removal** (roadmap Phase 3) — the last large structural
+   item. Deliberately **not** done autonomously overnight: it deletes ~22 public
+   routes, AdSense, newsletter and GSC/IndexNow wiring (archived in
+   `archive/v1.3-content-products`), changes what Google sees, and is best done
+   with an explicit go/no-go while awake. Plan is in `docs/ROADMAP_CORE_FOCUS.md`.
+
+4. **New data sources** — waiting on keys: IPC (`IPC_API_KEY`), ACAPS
+   (`ACAPS_API_KEY`), UCDP (`UCDP_API_TOKEN`), FEWS NET (`FEWSNET_TOKEN`),
+   Cloudflare Radar (`CLOUDFLARE_RADAR_TOKEN`), IATI (`IATI_API_KEY`).
+
+## Deviations / notes worth knowing
+
+- The MCP SDK **ignores unknown tool arguments**; safety rests on typed schemas
+  and the absence of raw-SQL tools (test proves an injected `sql` key is inert).
+- Scope-level tool gating is advisory in v1 (`sightline:read` and
+  `sightline:proposal` both accepted by read-only tools).
+- `sightline-mcp` runs the same image with a different entrypoint; the corpus is
+  mounted read-only and only `mcp_state` is writable.
+- Ingest remains the only writer of evidence; views/indexes are derived and
+  recreated by `prepare_corpus.py`.
