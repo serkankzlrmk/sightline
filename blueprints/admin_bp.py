@@ -779,3 +779,12 @@ def admin_mcp_usage():
             "tier_limits": quota.tier_limits(),
         }
     )
+
+
+@admin_bp.route("/data-quality", methods=["GET"])
+@require_admin
+def admin_data_quality():
+    """Corpus/indicator quality gates (roadmap Phase 1)."""
+    from datasources import quality
+
+    return jsonify(quality.report())

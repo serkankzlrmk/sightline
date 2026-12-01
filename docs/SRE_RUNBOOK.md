@@ -61,6 +61,22 @@ curl -sf http://127.0.0.1:5001/api/health
 docker ps --filter name=sightline-daily-ingest   # scheduler healthy (process check)
 ```
 
+## Data quality gates
+
+Run after every ingest or before a deploy that touches data paths:
+
+```bash
+docker exec sightline python scripts/data_quality_report.py          # human summary
+docker exec sightline python scripts/data_quality_report.py --json   # machine output
+docker exec sightline python scripts/data_quality_report.py --write  # persist for the admin view
+curl -s https://sightlinehumanitarian.com/api/admin/data-quality      # admin JSON
+```
+
+Exit code 1 means a gate failed; the failing check names its threshold in the
+detail (e.g. `corpus_fresh: newest report 2026-11-01 (30 days old, max 7)`).
+Thresholds: `DQ_MAX_STALE_DAYS`, `DQ_MIN_PUBLISHERS`, `DQ_MIN_CONTENT_RATIO`,
+`DQ_MIN_CHUNK_COVERAGE`, `DQ_MAX_DUP_TITLES`, `DQ_MAX_INDICATOR_STALE_DAYS`.
+
 ## MCP service (sightline-mcp)
 
 The public agent endpoint is a **separate ASGI container** behind Caddy:

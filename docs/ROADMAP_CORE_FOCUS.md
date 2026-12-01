@@ -57,6 +57,11 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
       three tiers enforced in code, mandatory metadata (source_tier, as_of_date,
       measure_type, place), idempotent upserts, tier-conflict/staleness quality
       report, admin surfaces. 30 sources declared (12 integrated, 18 roadmap).
+- [x] **Data-quality gates** (`datasources/quality.py`, `scripts/data_quality_report.py`,
+      `GET /api/admin/data-quality`): corpus freshness, publisher diversity, content
+      extraction, chunk coverage, duplicate-title surplus, orphan chunks, FTS index
+      completeness, indicator staleness and tier conflicts — env-tunable thresholds,
+      exit code 1 on failure (usable as an ingest/deploy gate).
 - [ ] DB schema review: indexes on hot paths, integrity checks, dedupe rules.
 - [ ] `docs/DATA_MODEL.md` + daily data-quality report in admin.
 - [ ] Agent SQL tool re-scoped to curated read-only views (no raw tables).
