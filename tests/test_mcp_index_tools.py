@@ -54,7 +54,15 @@ def corpus_db(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
-def app_with_corpus(corpus_db):
+def app_with_corpus(corpus_db, tmp_path, monkeypatch):
+    # Keep quota/audit state out of the repo (same DB file, temp directory).
+    from mcp_server import audit, quota
+
+    events_db = tmp_path / "mcp_events.db"
+    monkeypatch.setattr(quota, "db_path", lambda: str(events_db), raising=False)
+    monkeypatch.setattr(audit, "db_path", lambda: str(events_db), raising=False)
+    quota.reset_schema_cache()
+    audit.reset_schema_cache()
     return create_app(Settings(dev_mode=True, corpus_db_path=str(corpus_db)))
 
 

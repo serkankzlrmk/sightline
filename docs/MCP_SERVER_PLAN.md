@@ -142,5 +142,16 @@ checks and resources/prompts).
   returned a cited passage (source, URL, dates, snippet) in FTS mode with the
   untrusted-data note and index status.
   Index build tool: `scripts/build_fts_index.py` (`--check` for CI/ops).
-- Next: T5 quotas/audit (so the catalogue is safe to expose), then T2
-  deployment wiring (container + Caddy route), then T6/T7/T8.
+- 2026-12-01 — **T5 shipped**: per-user daily quotas per group (tier defaults
+  free 200 index / 10 live, verified_org 1000/50, sponsored, byok), rolling
+  burst limit, TTL cache whose hits are free, per-upstream daily budget with a
+  90 % warning and a 100 % circuit breaker, spec-defined quota messages, one
+  audit row per tool call (`mcp_events`: uid, client, tool, allowlisted arg
+  summary, latency, result count, cache hit, group, status, cost) and
+  `GET /api/admin/mcp/usage` aggregates (calls by tool/day, quota rejections,
+  p95). `get_quota_status` now reads real counters.
+  **Live proof:** with `MCP_QUOTA_FREE_INDEX=2`, calls 1-2 succeeded, call 3
+  returned the quota message, `get_quota_status` reported 2/2 used, and the
+  audit table held three rows (ok, ok, quota).
+- Next: T2 deployment wiring (container + Caddy route) — auth, catalogue and
+  quotas are all in place, so /mcp can be exposed; then T6/T7/T8.

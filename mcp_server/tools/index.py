@@ -6,15 +6,20 @@ else's assistant: cited evidence search, report metadata, country briefs and
 tier-labelled numbers. Every response is wrapped in the untrusted-data envelope
 and size-capped with a cursor (see sightline_read/response.py).
 
-Owner decisions recorded in docs/MCP_SERVER_PLAN.md §4: no crisis tools
-(D2), no weekly digest (D1), index-only v1 (D4).
+Every call is quota-checked and audited (T5): the caller's uid comes from the
+ASGI scope that BearerAuth populated, never from tool arguments.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from typing import Literal
 
+from mcp.server.fastmcp import Context
+
+from mcp_server import audit, quota
+from mcp_server.identity import context_identity as resolve_identity
 from mcp_server.settings import Settings
 from sightline_read import briefs as brief_mod
 from sightline_read import corpus, indicators, reports, response
@@ -29,6 +34,57 @@ def register(app, settings: Settings) -> None:
     def _envelope(items: list[dict], **kw) -> str:
         return response.as_text(response.envelope(items, max_chars=max_chars, extra=kw.pop("extra", None), **kw))
 
+    def _guarded(tool: str, group: str, ctx: Context | None, args: dict, fn, count=None) -> str:
+        """Quota gate + audit around a tool body."""
+        uid, client, tier, _byok = resolve_identity(ctx, settings)
+        decision = quota.check_and_consume(uid, group, tier=tier)
+        if not decision.allowed:
+            audit.log_event(
+                uid=uid,
+                tool=tool,
+                client=client,
+                args=args,
+                quota_group=group,
+                status=decision.reason or "denied",
+            )
+            return json.dumps(
+                {"ok": False, "error": decision.message, "quota": decision.as_dict()},
+                ensure_ascii=False,
+            )
+        started = time.perf_counter()
+        try:
+            out = fn()
+        except Exception as exc:  # noqa: BLE001 — audit then re-raise for the client
+            audit.log_event(
+                uid=uid,
+                tool=tool,
+                client=client,
+                args=args,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                quota_group=group,
+                status="error",
+                error=str(exc),
+            )
+            raise
+        audit.log_event(
+            uid=uid,
+            tool=tool,
+            client=client,
+            args=args,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            result_count=count(out) if count else 0,
+            quota_group=group,
+            status="ok",
+        )
+        return out
+
+    def _count_items(out: str) -> int:
+        try:
+            data = json.loads(out)
+            return int(len(data.get("data") or []))
+        except (ValueError, TypeError):
+            return 0
+
     # ── search_evidence ────────────────────────────────────────────────────
     @app.tool(
         description=(
@@ -41,6 +97,7 @@ def register(app, settings: Settings) -> None:
         )
     )
     def search_evidence(
+        ctx: Context,
         query: str,
         countries: str = "",
         sources: str = "",
@@ -56,24 +113,34 @@ def register(app, settings: Settings) -> None:
         date_to: optional YYYY-MM-DD upper bound on publication date.
         limit: 1-10 passages (default 5).
         """
-        countries_list = [c.strip() for c in (countries or "").split(",") if c.strip()]
-        sources_list = [s.strip() for s in (sources or "").split(",") if s.strip()]
-        result = corpus.search(
-            (query or "")[:300],
-            filters=corpus.SearchFilters(
-                countries=countries_list,
-                sources=sources_list,
-                date_from=date_from,
-                date_to=date_to,
-            ),
-            limit=limit,
-            max_snippet=max_snippet,
-        )
-        return _envelope(
-            result["items"],
-            total=result.get("total_estimate"),
-            extra={"mode": result.get("mode"), "index": result.get("index")},
-        )
+        args = {
+            "query": query,
+            "countries": countries,
+            "sources": sources,
+            "date_from": date_from,
+            "date_to": date_to,
+            "limit": limit,
+        }
+
+        def run() -> str:
+            result = corpus.search(
+                (query or "")[:300],
+                filters=corpus.SearchFilters(
+                    countries=[c.strip() for c in (countries or "").split(",") if c.strip()],
+                    sources=[s.strip() for s in (sources or "").split(",") if s.strip()],
+                    date_from=date_from,
+                    date_to=date_to,
+                ),
+                limit=limit,
+                max_snippet=max_snippet,
+            )
+            return _envelope(
+                result["items"],
+                total=result.get("total_estimate"),
+                extra={"mode": result.get("mode"), "index": result.get("index")},
+            )
+
+        return _guarded("search_evidence", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
     # ── list_reports / get_report ──────────────────────────────────────────
     @app.tool(
@@ -84,6 +151,7 @@ def register(app, settings: Settings) -> None:
         )
     )
     def list_reports(
+        ctx: Context,
         country: str = "",
         publisher: str = "",
         date_from: str = "",
@@ -98,21 +166,33 @@ def register(app, settings: Settings) -> None:
         limit: 1-25 (default 10).
         cursor: pagination cursor from a previous call.
         """
-        offset = response.decode_cursor(cursor)
-        result = reports.list_reports(
-            country=country,
-            publisher=publisher,
-            date_from=date_from,
-            date_to=date_to,
-            limit=limit,
-            offset=offset,
-        )
-        return _envelope(
-            result["items"],
-            total=result.get("total"),
-            cursor_offset=offset,
-            extra={"next_offset": offset + len(result["items"])},
-        )
+        args = {
+            "countries": country,
+            "sources": publisher,
+            "date_from": date_from,
+            "date_to": date_to,
+            "limit": limit,
+            "cursor": cursor,
+        }
+
+        def run() -> str:
+            offset = response.decode_cursor(cursor)
+            result = reports.list_reports(
+                country=country,
+                publisher=publisher,
+                date_from=date_from,
+                date_to=date_to,
+                limit=limit,
+                offset=offset,
+            )
+            return _envelope(
+                result["items"],
+                total=result.get("total"),
+                cursor_offset=offset,
+                extra={"next_offset": offset + len(result["items"])},
+            )
+
+        return _guarded("list_reports", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
     @app.tool(
         description=(
@@ -121,14 +201,19 @@ def register(app, settings: Settings) -> None:
             "cite the source. Full text is not returned."
         )
     )
-    def get_report(report_id: int) -> str:
+    def get_report(ctx: Context, report_id: int) -> str:
         """Args:
         report_id: numeric id from search_evidence or list_reports.
         """
-        item = reports.get_report(report_id)
-        if not item:
-            return json.dumps({"ok": False, "error": f"report {report_id} not found in the corpus"})
-        return _envelope([item])
+        args = {"report_id": report_id}
+
+        def run() -> str:
+            item = reports.get_report(report_id)
+            if not item:
+                return json.dumps({"ok": False, "error": f"report {report_id} not found in the corpus"})
+            return _envelope([item])
+
+        return _guarded("get_report", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
     # ── funding & displacement numbers ─────────────────────────────────────
     @app.tool(
@@ -141,6 +226,7 @@ def register(app, settings: Settings) -> None:
         )
     )
     def get_funding_and_displacement(
+        ctx: Context,
         country_iso3: str,
         indicators_filter: str = "",
         tier: TierName | Literal[""] = "",
@@ -151,23 +237,28 @@ def register(app, settings: Settings) -> None:
             (e.g. "dtm_idp_caseload,fts_requirements_revised").
         tier: optional tier filter: tier_1_core | tier_2_context | tier_3_telemetry.
         """
-        wanted = tuple(i.strip() for i in (indicators_filter or "").split(",") if i.strip())
-        result = indicators.series(
-            indicators.SeriesQuery(
-                country_iso3=(country_iso3 or "").strip().upper(),
-                indicators=wanted,
-                tier=tier or "",
+        args = {"country_iso3": country_iso3, "indicator": indicators_filter, "tier": tier}
+
+        def run() -> str:
+            wanted = tuple(i.strip() for i in (indicators_filter or "").split(",") if i.strip())
+            result = indicators.series(
+                indicators.SeriesQuery(
+                    country_iso3=(country_iso3 or "").strip().upper(),
+                    indicators=wanted,
+                    tier=tier or "",
+                )
             )
-        )
-        return _envelope(
-            result["points"],
-            extra={
-                "country_iso3": (country_iso3 or "").strip().upper(),
-                "tiers": result["tiers"],
-                "mixed_tiers": result["mixed_tiers"],
-                "tier_note": result["tier_note"],
-            },
-        )
+            return _envelope(
+                result["points"],
+                extra={
+                    "country_iso3": (country_iso3 or "").strip().upper(),
+                    "tiers": result["tiers"],
+                    "mixed_tiers": result["mixed_tiers"],
+                    "tier_note": result["tier_note"],
+                },
+            )
+
+        return _guarded("get_funding_and_displacement", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
     # ── SITREP artifacts ───────────────────────────────────────────────────
     @app.tool(
@@ -176,13 +267,18 @@ def register(app, settings: Settings) -> None:
             "wants an existing structured analysis rather than fresh evidence search."
         )
     )
-    def list_sitreps(country: str = "", limit: int = 10) -> str:
+    def list_sitreps(ctx: Context, country: str = "", limit: int = 10) -> str:
         """Args:
         country: optional country name filter.
         limit: 1-25 (default 10).
         """
-        result = reports.list_sitreps(country=country, limit=limit)
-        return _envelope(result["items"], total=result.get("total"))
+        args = {"countries": country, "limit": limit}
+
+        def run() -> str:
+            result = reports.list_sitreps(country=country, limit=limit)
+            return _envelope(result["items"], total=result.get("total"))
+
+        return _guarded("list_sitreps", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
     @app.tool(
         description=(
@@ -190,14 +286,19 @@ def register(app, settings: Settings) -> None:
             "citations. Use it to quote or summarise an existing analysis."
         )
     )
-    def get_sitrep(sitrep_id: str) -> str:
+    def get_sitrep(ctx: Context, sitrep_id: str) -> str:
         """Args:
         sitrep_id: id from list_sitreps.
         """
-        item = reports.get_sitrep(sitrep_id)
-        if not item:
-            return json.dumps({"ok": False, "error": f"sitrep {sitrep_id!r} not found"})
-        return _envelope([item])
+        args = {"sitrep_id": sitrep_id}
+
+        def run() -> str:
+            item = reports.get_sitrep(sitrep_id)
+            if not item:
+                return json.dumps({"ok": False, "error": f"sitrep {sitrep_id!r} not found"})
+            return _envelope([item])
+
+        return _guarded("get_sitrep", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
     # ── country brief ──────────────────────────────────────────────────────
     @app.tool(
@@ -208,19 +309,27 @@ def register(app, settings: Settings) -> None:
             "flagged with cache_hit."
         )
     )
-    def get_country_brief(country: str) -> str:
+    def get_country_brief(ctx: Context, country: str) -> str:
         """Args:
         country: ISO3 code, e.g. "SDN".
         """
-        result = brief_mod.country_brief(country)
-        if not result.get("ok"):
-            return json.dumps({"ok": False, "country": result.get("country"), "error": result.get("error")})
-        return _envelope(
-            [result["brief"]],
-            extra={"country_iso3": result["country"], "cache_hit": result.get("cache_hit", False)},
-        )
+        args = {"country_iso3": country}
 
-    # ── corpus status (handy for troubleshooting / onboarding) ─────────────
+        def run() -> str:
+            result = brief_mod.country_brief(country)
+            if not result.get("ok"):
+                return json.dumps({"ok": False, "country": result.get("country"), "error": result.get("error")})
+            return _envelope(
+                [result["brief"]],
+                extra={
+                    "country_iso3": result["country"],
+                    "cache_hit": result.get("cache_hit", False),
+                },
+            )
+
+        return _guarded("get_country_brief", quota.GROUP_INDEX, ctx, args, run, _count_items)
+
+    # ── corpus status (troubleshooting / onboarding) ───────────────────────
     @app.tool(
         description=(
             "Report what Sightline's index currently contains: corpus size, publishers, "
@@ -228,30 +337,32 @@ def register(app, settings: Settings) -> None:
             "nothing, or when the user asks what data Sightline has."
         )
     )
-    def get_index_status() -> str:
-        try:
-            conn = corpus.connect(readonly=True)
+    def get_index_status(ctx: Context) -> str:
+        def run() -> str:
             try:
-                status = corpus.index_status(conn)
-            finally:
-                conn.close()
-        except Exception:  # noqa: BLE001
-            status = {"available": False, "chunks": 0, "indexed": 0}
-        from datasources import corpus_stats
+                conn = corpus.connect(readonly=True)
+                try:
+                    status = corpus.index_status(conn)
+                finally:
+                    conn.close()
+            except Exception:  # noqa: BLE001
+                status = {"available": False, "chunks": 0, "indexed": 0}
+            from datasources import corpus_stats
 
-        # Use this service's configured corpus path (the read-only mount), not
-        # the product default, so the report is about the data we actually serve.
-        stats = corpus_stats(settings.corpus_db_path)
-        return json.dumps(
-            {
-                "ok": True,
-                "corpus": {
-                    "reports": stats.get("total_reports", 0),
-                    "publishers": stats.get("publishers_total", 0),
-                    "latest_date": stats.get("latest_date", ""),
-                    "top_publishers": stats.get("top_publishers", [])[:5],
+            stats = corpus_stats(settings.corpus_db_path)
+            return json.dumps(
+                {
+                    "ok": True,
+                    "corpus": {
+                        "reports": stats.get("total_reports", 0),
+                        "publishers": stats.get("publishers_total", 0),
+                        "latest_date": stats.get("latest_date", ""),
+                        "top_publishers": stats.get("top_publishers", [])[:5],
+                    },
+                    "search_index": status,
+                    "indicators": indicators.available(),
                 },
-                "search_index": status,
-                "indicators": indicators.available(),
-            }
-        )
+                ensure_ascii=False,
+            )
+
+        return _guarded("get_index_status", quota.GROUP_INDEX, ctx, {}, run)

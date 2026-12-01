@@ -760,3 +760,22 @@ def admin_indicator_latest():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify({"count": len(rows), "points": rows})
+
+
+@admin_bp.route("/mcp/usage", methods=["GET"])
+@require_admin
+def admin_mcp_usage():
+    """MCP usage aggregates: calls by tool/day, quota rejections, p95 latency."""
+    from mcp_server import audit, quota
+
+    try:
+        days = max(1, min(int(request.args.get("days", 7)), 90))
+    except (TypeError, ValueError):
+        days = 7
+    return jsonify(
+        {
+            "usage": audit.stats(days=days),
+            "burst_limit_per_minute": quota.burst_limit(),
+            "tier_limits": quota.tier_limits(),
+        }
+    )

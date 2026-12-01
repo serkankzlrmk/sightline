@@ -1,17 +1,23 @@
 """
 Group D — account tools (spec §5).
 
-`get_quota_status` is the user's self-service view: tier, remaining daily
-quota per group, whether BYOK is active. Real counters land in T5; this module
-already exposes the shape so clients can rely on it from day one.
+`get_quota_status` is the user's self-service view: tier, remaining daily quota
+per group, whether BYOK is active. Counters come from the real quota store (T5),
+so the answer matches what the gate actually enforces.
 """
 
 from __future__ import annotations
 
 import json
 
+from mcp.server.fastmcp import Context
 
-def register(app, settings) -> None:
+from mcp_server import quota as quota_store
+from mcp_server.identity import context_identity
+from mcp_server.settings import Settings
+
+
+def register(app, settings: Settings) -> None:
     @app.tool(
         description=(
             "Show this connection's Sightline tier, remaining daily quota for indexed "
@@ -19,18 +25,12 @@ def register(app, settings) -> None:
             "user asks how much they can query today, or before heavy research batches."
         )
     )
-    def get_quota_status() -> str:
-        # T5 replaces these with real per-user counters from mcp_quota.
+    def get_quota_status(ctx: Context) -> str:
+        uid, _client, tier, byok = context_identity(ctx, settings)
+        status = quota_store.status(uid, tier=tier, byok=byok)
         payload = {
             "ok": True,
-            "tier": "free",
-            "quota": {
-                "index": {"limit": 200, "used": 0, "remaining": 200, "group": "indexed evidence"},
-                "live": {"limit": 10, "used": 0, "remaining": 10, "group": "live search"},
-            },
-            "burst": {"limit_per_minute": 30},
-            "byok_active": False,
-            "resets_at": "00:00 UTC",
+            **status,
             "note": "Read-only access. Sightline logs tool calls, never your chat.",
         }
-        return json.dumps(payload)
+        return json.dumps(payload, ensure_ascii=False)
