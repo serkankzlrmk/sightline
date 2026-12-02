@@ -41,6 +41,12 @@ GROUP_LIVE = "live"
 GROUP_GENERATE = "generate"
 GROUPS = (GROUP_INDEX, GROUP_LIVE, GROUP_GENERATE)
 
+# Admin is configured in the app as an operator: no quota, no burst gate.
+# Premium limits are set by an administrator (tier change or per-group override).
+TIER_ADMIN = "admin"
+TIER_PREMIUM = "premium"
+_UNLIMITED = 10**9
+
 QUOTA_EXHAUSTED_MESSAGE = (
     "Live search quota for today is used up (resets at 00:00 UTC). Continuing with "
     "Sightline's indexed evidence is possible; tell the user live results are "
@@ -100,6 +106,18 @@ def tier_limits() -> dict[str, dict[str, int]]:
             GROUP_LIVE: 10**9,
             GROUP_GENERATE: _env_int("MCP_QUOTA_BYOK_GENERATE", 10),
         },
+        # Premium: an administrator assigns this to an account when the limits are
+        # raised; every value stays env-tunable.
+        TIER_PREMIUM: {
+            GROUP_INDEX: _env_int("MCP_QUOTA_PREMIUM_INDEX", 5000),
+            GROUP_LIVE: _env_int("MCP_QUOTA_PREMIUM_LIVE", 300),
+            GROUP_GENERATE: _env_int("MCP_QUOTA_PREMIUM_GENERATE", 10),
+        },
+        TIER_ADMIN: {
+            GROUP_INDEX: _UNLIMITED,
+            GROUP_LIVE: _UNLIMITED,
+            GROUP_GENERATE: _UNLIMITED,
+        },
     }
 
 
@@ -145,6 +163,17 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             return
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS mcp_user_tiers (
+                uid         TEXT PRIMARY KEY,
+                tier        TEXT NOT NULL,
+                updated_at  REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS mcp_quota_overrides (
+                uid        TEXT NOT NULL,
+                grp        TEXT NOT NULL,
+                max_limit  INTEGER NOT NULL,
+                PRIMARY KEY (uid, grp)
+            );
             CREATE TABLE IF NOT EXISTS mcp_quota_daily (
                 uid   TEXT NOT NULL,
                 day   TEXT NOT NULL,
@@ -205,14 +234,126 @@ class Decision:
         }
 
 
+def user_tier(uid: str) -> str:
+    """Administrator-assigned tier for a uid (empty when not set)."""
+    if not uid:
+        return ""
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT tier FROM mcp_user_tiers WHERE uid = ?", (uid,)).fetchone()
+        return str(row["tier"]) if row else ""
+    finally:
+        conn.close()
+
+
+def set_user_tier(uid: str, tier: str) -> bool:
+    """Assign a tier (premium/admin/free/...) to a uid. Returns False if unknown."""
+    if tier not in tier_limits():
+        return False
+    conn = _connect()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO mcp_user_tiers (uid, tier, updated_at) VALUES (?,?,?) "
+                "ON CONFLICT(uid) DO UPDATE SET tier = excluded.tier, updated_at = excluded.updated_at",
+                (uid, tier, time.time()),
+            )
+        return True
+    finally:
+        conn.close()
+
+
+def clear_user_tier(uid: str) -> bool:
+    conn = _connect()
+    try:
+        with conn:
+            cur = conn.execute("DELETE FROM mcp_user_tiers WHERE uid = ?", (uid,))
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def override_limit(uid: str, group: str) -> int | None:
+    if not uid:
+        return None
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT max_limit FROM mcp_quota_overrides WHERE uid = ? AND grp = ?", (uid, group)
+        ).fetchone()
+        return int(row["max_limit"]) if row else None
+    finally:
+        conn.close()
+
+
+def set_override(uid: str, group: str, limit: int) -> bool:
+    if group not in GROUPS or limit < 0:
+        return False
+    conn = _connect()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO mcp_quota_overrides (uid, grp, max_limit) VALUES (?,?,?) "
+                "ON CONFLICT(uid, grp) DO UPDATE SET max_limit = excluded.max_limit",
+                (uid, group, int(limit)),
+            )
+        return True
+    finally:
+        conn.close()
+
+
+def clear_override(uid: str, group: str) -> bool:
+    conn = _connect()
+    try:
+        with conn:
+            cur = conn.execute("DELETE FROM mcp_quota_overrides WHERE uid = ? AND grp = ?", (uid, group))
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def list_overrides() -> dict:
+    conn = _connect()
+    try:
+        tiers = {
+            r["uid"]: r["tier"]
+            for r in conn.execute("SELECT uid, tier FROM mcp_user_tiers ORDER BY updated_at DESC").fetchall()
+        }
+        overrides: dict[str, dict] = {}
+        for r in conn.execute("SELECT uid, grp, max_limit FROM mcp_quota_overrides").fetchall():
+            overrides.setdefault(r["uid"], {})[r["grp"]] = int(r["max_limit"])
+        return {"tiers": tiers, "overrides": overrides}
+    finally:
+        conn.close()
+
+
+def effective_limits(uid: str, tier: str) -> tuple[str, dict[str, int]]:
+    """Resolve the tier actually applied (admin > assigned tier > token tier)."""
+    limits = tier_limits()
+    if tier == TIER_ADMIN:
+        return TIER_ADMIN, limits[TIER_ADMIN]
+    assigned = user_tier(uid)
+    chosen = assigned or tier
+    resolved = dict(limits.get(chosen) or limits["free"])
+    for group in GROUPS:
+        override = override_limit(uid, group)
+        if override is not None:
+            resolved[group] = override
+    return chosen, resolved
+
+
 def check_and_consume(uid: str, group: str = GROUP_INDEX, *, tier: str = "free", cost: int = 1) -> Decision:
     """Atomically check quotas and consume one unit when allowed."""
-    limits = tier_limits()
-    tier_limits_for_user = limits.get(tier) or limits["free"]
-    limit = int(tier_limits_for_user.get(group, 0))
     group = group if group in GROUPS else GROUP_INDEX
     if not uid:
-        return Decision(False, "unauthenticated", "Authentication required.", tier, group, limit, 0, 0)
+        return Decision(False, "unauthenticated", "Authentication required.", tier, group, 0, 0, 0)
+
+    effective_tier, tier_limits_for_user = effective_limits(uid, tier)
+    limit = int(tier_limits_for_user.get(group, 0))
+    tier = effective_tier
+    if tier == TIER_ADMIN:
+        # Operators are not metered at all — no daily count, no burst gate.
+        return Decision(True, "", "", tier, group, _UNLIMITED, 0, _UNLIMITED)
 
     now = time.time()
     day = _today()
@@ -260,7 +401,9 @@ def check_and_consume(uid: str, group: str = GROUP_INDEX, *, tier: str = "free",
 
 def status(uid: str, *, tier: str = "free", byok: bool = False) -> dict:
     """Quota snapshot for `get_quota_status`."""
-    limits = tier_limits().get(tier) or tier_limits()["free"]
+    effective_tier, resolved = effective_limits(uid, tier)
+    limits = resolved
+    tier = effective_tier
     day = _today()
     conn = _connect()
     try:

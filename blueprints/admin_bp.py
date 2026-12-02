@@ -721,6 +721,82 @@ def api_admin_sitrep_quality():
         return jsonify({"error": "Failed to load SITREP quality summary"}), 500
 
 
+@admin_bp.route("/mcp/quotas", methods=["GET"])
+@require_admin
+def api_admin_mcp_quotas():
+    """Tier limits plus administrator-assigned tiers and per-user overrides."""
+    import os
+
+    from mcp_server import quota
+
+    quota.configure(os.getenv("MCP_EVENTS_DB_PATH", "/app/mcpdata/mcp_events.db"))
+    return jsonify({"tiers": quota.tier_limits(), "assigned": quota.list_overrides()})
+
+
+@admin_bp.route("/mcp/user-tier", methods=["POST"])
+@require_admin
+def api_admin_mcp_set_tier():
+    """Assign a tier to a user (premium/admin/...). Premium raises their limits."""
+    import os
+
+    from mcp_server import quota
+
+    quota.configure(os.getenv("MCP_EVENTS_DB_PATH", "/app/mcpdata/mcp_events.db"))
+    data = request.get_json(silent=True) or {}
+    uid = str(data.get("uid") or "").strip()
+    tier = str(data.get("tier") or "").strip()
+    if not uid or not tier:
+        return jsonify({"error": "uid and tier are required"}), 400
+    if not quota.set_user_tier(uid, tier):
+        return jsonify({"error": f"unknown tier {tier!r}", "tiers": sorted(quota.tier_limits())}), 400
+    _log_event(current_uid(), "mcp_user_tier_set", {"uid": uid[:64], "tier": tier[:32]})
+    return jsonify({"ok": True, "uid": uid, "tier": tier})
+
+
+@admin_bp.route("/mcp/user-tier/<uid>", methods=["DELETE"])
+@require_admin
+def api_admin_mcp_clear_tier(uid: str):
+    import os
+
+    from mcp_server import quota
+
+    quota.configure(os.getenv("MCP_EVENTS_DB_PATH", "/app/mcpdata/mcp_events.db"))
+    return jsonify({"ok": quota.clear_user_tier(uid)})
+
+
+@admin_bp.route("/mcp/quota-overrides", methods=["POST"])
+@require_admin
+def api_admin_mcp_set_override():
+    """Set an explicit per-user limit for one group (index/live/generate)."""
+    import os
+
+    from mcp_server import quota
+
+    quota.configure(os.getenv("MCP_EVENTS_DB_PATH", "/app/mcpdata/mcp_events.db"))
+    data = request.get_json(silent=True) or {}
+    uid = str(data.get("uid") or "").strip()
+    group = str(data.get("group") or "").strip()
+    try:
+        limit = int(data.get("limit"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "limit must be an integer"}), 400
+    if not uid or not quota.set_override(uid, group, limit):
+        return jsonify({"error": "uid, group (index|live|generate) and a non-negative limit are required"}), 400
+    _log_event(current_uid(), "mcp_quota_override_set", {"uid": uid[:64], "group": group, "limit": limit})
+    return jsonify({"ok": True, "uid": uid, "group": group, "limit": limit})
+
+
+@admin_bp.route("/mcp/quota-overrides/<uid>/<group>", methods=["DELETE"])
+@require_admin
+def api_admin_mcp_clear_override(uid: str, group: str):
+    import os
+
+    from mcp_server import quota
+
+    quota.configure(os.getenv("MCP_EVENTS_DB_PATH", "/app/mcpdata/mcp_events.db"))
+    return jsonify({"ok": quota.clear_override(uid, group)})
+
+
 @admin_bp.route("/access-requests", methods=["GET"])
 @require_admin
 def api_admin_access_requests():

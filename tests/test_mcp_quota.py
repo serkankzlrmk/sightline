@@ -242,3 +242,64 @@ def test_generate_group_has_one_per_day_on_free(tmp_path, monkeypatch):
     assert first.allowed is True
     assert second.allowed is False
     assert "SITREP bundle quota" in (second.message or "")
+
+
+def test_admin_tier_is_unlimited_and_unmetered(tmp_path, monkeypatch):
+    """Operators are not metered at all: no daily count, no burst gate."""
+    from mcp_server import quota
+
+    monkeypatch.setattr(quota, "db_path", lambda: str(tmp_path / "events.db"), raising=False)
+    quota.reset_schema_cache()
+    for _ in range(50):
+        decision = quota.check_and_consume("admin-uid", quota.GROUP_LIVE, tier=quota.TIER_ADMIN)
+        assert decision.allowed is True
+        assert decision.limit == 10**9
+    # Nothing was consumed for the admin.
+    snapshot = quota.status("admin-uid", tier=quota.TIER_ADMIN)
+    assert snapshot["tier"] == quota.TIER_ADMIN
+    assert snapshot["quota"]["live"]["used"] == 0
+    assert snapshot["quota"]["generate"]["limit"] == 10**9
+
+
+def test_admin_assigned_tier_raises_limits(tmp_path, monkeypatch):
+    """An administrator assigns premium; the token still says free."""
+    from mcp_server import quota
+
+    monkeypatch.setattr(quota, "db_path", lambda: str(tmp_path / "events.db"), raising=False)
+    quota.reset_schema_cache()
+    assert quota.set_user_tier("uid-premium", quota.TIER_PREMIUM) is True
+    decision = quota.check_and_consume("uid-premium", quota.GROUP_GENERATE, tier="free")
+    assert decision.allowed is True
+    assert decision.tier == quota.TIER_PREMIUM
+    assert decision.limit == quota.tier_limits()[quota.TIER_PREMIUM][quota.GROUP_GENERATE]
+    snapshot = quota.status("uid-premium", tier="free")
+    assert snapshot["tier"] == quota.TIER_PREMIUM
+    assert snapshot["quota"]["index"]["limit"] == quota.tier_limits()[quota.TIER_PREMIUM][quota.GROUP_INDEX]
+
+
+def test_explicit_override_beats_tier_limit(tmp_path, monkeypatch):
+    from mcp_server import quota
+
+    monkeypatch.setattr(quota, "db_path", lambda: str(tmp_path / "events.db"), raising=False)
+    quota.reset_schema_cache()
+    assert quota.set_override("uid-override", quota.GROUP_GENERATE, 7) is True
+    limits = quota.tier_limits()["free"]
+    for i in range(7):
+        assert quota.check_and_consume("uid-override", quota.GROUP_GENERATE, tier="free").allowed
+    eighth = quota.check_and_consume("uid-override", quota.GROUP_GENERATE, tier="free")
+    assert eighth.allowed is False
+    assert eighth.limit == 7
+    assert quota.clear_override("uid-override", quota.GROUP_GENERATE) is True
+    assert (
+        quota.check_and_consume("uid-override", quota.GROUP_GENERATE, tier="free").limit == limits[quota.GROUP_GENERATE]
+    )
+
+
+def test_unknown_tier_and_group_are_rejected(tmp_path, monkeypatch):
+    from mcp_server import quota
+
+    monkeypatch.setattr(quota, "db_path", lambda: str(tmp_path / "events.db"), raising=False)
+    quota.reset_schema_cache()
+    assert quota.set_user_tier("uid-x", "platinum") is False
+    assert quota.set_override("uid-x", "nope", 5) is False
+    assert quota.set_override("uid-x", quota.GROUP_INDEX, -1) is False
