@@ -113,7 +113,7 @@ async with streamablehttp_client(
 | Client | Path | Notes |
 |---|---|---|
 | Claude (web/desktop/Code) | OAuth | verified end-to-end |
-| ChatGPT | OAuth | developer mode or admin-enabled workspace; plan/region dependent |
+| ChatGPT | OAuth | **verified with a personal account** (developer mode); managed workspaces need admin enablement |
 | Gemini | static client | organisation-level credentials |
 | Cursor / VS Code / Cline | OAuth or API key | standard remote MCP |
 | Scripts, agents, n8n | API key | keyed, quota-limited, revocable |

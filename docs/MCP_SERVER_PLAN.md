@@ -214,6 +214,9 @@ checks and resources/prompts).
   registration also accepts any https callback on ChatGPT/Claude hosts
   (`chatgpt.com`, `chat.openai.com`, `claude.ai`, `claude.com`), since their
   callback paths change between releases; PKCE still protects the exchange.
+- 2026-12-02 — **Live client verification**: Claude (web/desktop) connects and
+  uses all read tools; **ChatGPT personal account connects via developer mode**;
+  Gemini path is server-ready (static client) pending the owner's UI run.
 - Next: **prod rollout** (needs owner approval to push): run
   `scripts/preflight_deploy.py --remote` after deploy, `prepare_corpus.py` for
   the real corpus, then the real connector tests and directory submissions.

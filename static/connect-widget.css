@@ -99,3 +99,44 @@
   .conn-modal { padding: 20px 18px 18px; border-radius: 16px; }
   .conn-head h2 { font-size: 18px; }
 }
+
+/* ── Connection test row ─────────────────────────────────────────────── */
+.conn-test {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid #23232b;
+}
+.conn-btn-outline {
+  background: transparent; color: #bae6fd; border: 1px solid #1e4a63;
+  padding: 9px 14px; font-size: 13px;
+}
+.conn-btn-outline:hover { background: rgba(14,165,233,.10); border-color: #0EA5E9; }
+.conn-test .conn-hint { margin: 0; font-size: 13px; color: #a1a1aa; }
+.conn-test .conn-hint.is-ok { color: #86efac; }
+.conn-test .conn-hint.is-off { color: #fca5a5; }
+
+/* ── In-chat suggestion card ─────────────────────────────────────────── */
+.conn-inline {
+  margin: 14px auto 4px; max-width: 760px;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  background: linear-gradient(180deg, rgba(14,165,233,.10), rgba(14,165,233,.04));
+  border: 1px solid rgba(14,165,233,.28); border-radius: 14px;
+  padding: 12px 14px;
+  font-family: 'Outfit', system-ui, sans-serif;
+}
+.conn-inline .conn-inline-icon {
+  width: 30px; height: 30px; border-radius: 9px; flex: 0 0 auto;
+  background: rgba(14,165,233,.16); color: #7dd3fc;
+  display: flex; align-items: center; justify-content: center;
+}
+.conn-inline .conn-inline-text { flex: 1; min-width: 200px; font-size: 13.5px; color: #cbd5e1; }
+.conn-inline .conn-inline-text b { display: block; color: #e2e8f0; font-size: 13.8px; }
+.conn-inline button { font-family: inherit; cursor: pointer; }
+.conn-inline .conn-inline-go {
+  background: #0EA5E9; color: #04121c; border: 0; border-radius: 9px;
+  padding: 8px 13px; font-size: 13px; font-weight: 700;
+}
+.conn-inline .conn-inline-x {
+  background: transparent; border: 0; color: #64748b; font-size: 16px;
+  padding: 2px 6px; border-radius: 6px;
+}
+.conn-inline .conn-inline-x:hover { color: #e2e8f0; }

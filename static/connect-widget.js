@@ -113,4 +113,113 @@
   if ((window.location.hash || '').toLowerCase() === '#connect') {
     setTimeout(open, 400);
   }
+
+  // ── Connection test ────────────────────────────────────────────────────
+  var testBtn = document.getElementById('conn-test-btn');
+  var testOut = document.getElementById('conn-test-result');
+
+  function authToken() {
+    try {
+      return localStorage.getItem('id_token') || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function setTestResult(text, kind) {
+    if (!testOut) return;
+    testOut.textContent = text;
+    testOut.classList.remove('is-ok', 'is-off');
+    if (kind) testOut.classList.add(kind);
+  }
+
+  function runTest() {
+    var token = authToken();
+    if (!token) {
+      setTestResult('Sign in first, then test.', 'is-off');
+      return;
+    }
+    setTestResult('Checking…', '');
+    fetch('/api/mcp/connection-status', {
+      headers: { Authorization: 'Bearer ' + token },
+    })
+      .then(function (resp) {
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+      })
+      .then(function (data) {
+        var calls = (data && data.tool_calls) || {};
+        if (calls.total > 0) {
+          setTestResult(
+            '✓ Working — ' + calls.total + ' tool call' + (calls.total === 1 ? '' : 's') +
+            (calls.last_tool ? ' (last: ' + calls.last_tool + ')' : ''),
+            'is-ok'
+          );
+        } else if (data && data.connected) {
+          setTestResult('✓ Connected — ask one question to confirm.', 'is-ok');
+        } else {
+          setTestResult('No connection seen yet for this account.', 'is-off');
+        }
+        track('connect_test', { result: calls.total > 0 ? 'calls' : (data && data.connected ? 'connected' : 'none') });
+      })
+      .catch(function () {
+        setTestResult('Could not check right now — try again.', 'is-off');
+      });
+  }
+
+  if (testBtn) testBtn.addEventListener('click', runTest);
+
+  // ── In-chat suggestion card ────────────────────────────────────────────
+  var DISMISS_KEY = 'sl_connect_card_dismissed';
+  var chatLog = document.getElementById('chat-messages');
+  var cardTimer = null;
+
+  function addChatCard() {
+    if (!chatLog || document.querySelector('.conn-inline')) return;
+    try {
+      if (localStorage.getItem(DISMISS_KEY) === '1') return;
+    } catch {
+      return;
+    }
+    if (!chatLog.querySelector('.msg.assistant')) return;
+
+    var card = document.createElement('div');
+    card.className = 'conn-inline';
+    card.setAttribute('role', 'note');
+    card.innerHTML =
+      '<div class="conn-inline-icon" aria-hidden="true">' +
+      '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">' +
+      '<path d="M9 7V4h6v3"/><path d="M8 7h8a2 2 0 0 1 2 2v1a5 5 0 0 1-5 5 5 5 0 0 1-5-5V9a2 2 0 0 1 2-2z"/>' +
+      '<path d="M12 15v4M9 21h6"/></svg></div>' +
+      '<div class="conn-inline-text"><b>Keep this work in your own assistant</b>' +
+      'Connect Claude, ChatGPT or Gemini to Sightline and cite the same evidence there.</div>' +
+      '<button type="button" class="conn-inline-go" data-open-connect>Connect</button>' +
+      '<button type="button" class="conn-inline-x" aria-label="Dismiss">×</button>';
+
+    chatLog.appendChild(card);
+    card.querySelector('[data-open-connect]').addEventListener('click', function (event) {
+      event.preventDefault();
+      open();
+      track('connect_open', { location: 'chat_card' });
+    });
+    card.querySelector('.conn-inline-x').addEventListener('click', function () {
+      try {
+        localStorage.setItem(DISMISS_KEY, '1');
+      } catch {
+        /* private mode */
+      }
+      card.remove();
+    });
+  }
+
+  function scheduleCard() {
+    clearTimeout(cardTimer);
+    cardTimer = setTimeout(addChatCard, 600);
+  }
+
+  if (chatLog && window.MutationObserver) {
+    new MutationObserver(scheduleCard).observe(chatLog, { childList: true, subtree: true });
+    scheduleCard();
+  }
+
 })();

@@ -83,6 +83,20 @@ def test_app_exposes_connect_entry_and_modal(client):
     assert "/static/connect-widget.js" in client.get("/app").data.decode()
 
 
+def test_app_has_connection_test_and_chat_card(client):
+    app_html = client.get("/app").data.decode()
+    assert 'id="conn-test-btn"' in app_html
+    widget = client.get("/static/connect-widget.js").data.decode()
+    assert "connection-status" in widget
+    assert "conn-inline" in widget  # in-chat suggestion card
+    assert "data-open-connect" in widget
+
+
+def test_landing_hero_offers_connect(client):
+    html = client.get("/").data.decode()
+    assert 'data-track-name="connect_ai" data-track-location="landing_hero"' in html
+
+
 def test_connect_widget_assets_are_served(client):
     css = client.get("/static/connect-widget.css")
     js = client.get("/static/connect-widget.js")

@@ -177,6 +177,7 @@ from blueprints.error_bp import error_bp
 from blueprints.hdx_bp import hdx_bp
 from blueprints.ingest_bp import ingest_bp
 from blueprints.keys_bp import keys_bp
+from blueprints.mcp_status_bp import mcp_status_bp
 from blueprints.news_bp import news_bp
 from blueprints.obs_bp import obs_bp
 from blueprints.public_bp import public_bp
@@ -191,6 +192,7 @@ app.register_blueprint(credentials_bp)
 app.register_blueprint(public_bp)
 app.register_blueprint(consent_bp)
 app.register_blueprint(keys_bp)
+app.register_blueprint(mcp_status_bp)
 app.register_blueprint(hdx_bp)
 app.register_blueprint(news_bp)
 app.register_blueprint(db_bp)
