@@ -1,0 +1,68 @@
+# SITREP bundles: the user's own model writes, Sightline supplies the evidence
+
+Third-party assistants (Claude, ChatGPT, Gemini) can now assemble a **complete
+SITREP for any country** without Sightline paying for inference. The server's job
+is evidence, structure and verification; the report is written by the assistant's
+own model.
+
+## The flow (visible to the user)
+
+`build_sitrep_bundle(country_iso3, focus?, sections?)` and the assistant shows its
+work through the returned `pipeline` array:
+
+1. **resolve country** — ISO3 → country name
+2. **retrieve section evidence** — cited passages per section (situation, needs,
+   displacement/protection, funding/access by default), each with title, source,
+   date, URL and snippet
+3. **attach tiered indicators** — funding requirements, IDPs, refugees
+   hosted/origin, returnees, each with `source_tier` and `as_of_date`
+4. **load SITREP format + SMART rubric** — the same deterministic guide used in
+   the app
+5. **write** — by the assistant's model, following the citation contract
+6. **check_sitrep_citations(draft)** — deterministic scan for numeric sentences
+   without a citation; score ≥80 passes
+
+The bundle carries `citation_required: true` and `server_llm_used: false`, so the
+client cannot mistake it for a finished report.
+
+## The citation contract (anti-hallucination)
+
+- Every number and factual claim needs `[n]` with the URL list or the URL itself.
+- Empty sections must be declared empty, never filled with invented figures.
+- Tier rules: `tier_1_core` may be quoted as fact, `tier_2_context` as context,
+  `tier_3_telemetry` only as "live operational signals — awaiting field
+  verification".
+- `check_sitrep_citations` returns the flagged sentences so the model fixes them
+  instead of deleting numbers.
+
+## Quotas (defaults, env-tunable)
+
+| Tier | Indexed reads/day | Live reads/day | SITREP bundles/day |
+|---|---|---|---|
+| free | 500 | 30 | **1** |
+| verified_org | 2000 | 120 | 5 |
+| sponsored | 2000 | 120 | 5 |
+| byok | 2000 | unlimited (your key) | 10 |
+
+Reading is quasi-free (local FTS/SQLite, no upstream cost), so limits are
+generous on purpose. The bundle is capped because it is the front door to a full
+report; a second attempt returns the quota message and suggests using
+`search_evidence` + `get_country_brief` for ad-hoc evidence, or contacting
+Sightline for a higher limit.
+
+Cached responses do not consume quota; a quota denial is audited.
+
+## Read everything, write nothing
+
+Full read access is intentional and safe: `browse_corpus` enumerates all reports,
+`search_evidence` searches every chunk, `get_report` returns any report in full,
+and `list_indicators` returns every indicator row. All of it is opened read-only
+and every response carries `read_only: true` plus the citation requirement. What
+is not exposed is any write/update/delete path or raw SQL — the risk there is
+silent mutation and unverifiable output, not reading.
+
+## Why not raw SQL
+
+Hallucination and cost. A model with raw SQL drifts from sourced fact, and
+unbounded scans are both a security and a quality risk. The curated tool surface
+plus mandatory citations produces better reports than open access would.

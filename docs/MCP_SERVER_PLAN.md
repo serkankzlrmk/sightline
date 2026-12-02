@@ -217,6 +217,14 @@ checks and resources/prompts).
 - 2026-12-02 — **Live client verification**: Claude (web/desktop) connects and
   uses all read tools; **ChatGPT personal account connects via developer mode**;
   Gemini path is server-ready (static client) pending the owner's UI run.
+- 2026-12-02 — **SITREP bundle + citation gate** (client-side generation):
+  `build_sitrep_bundle` returns visible pipeline steps, cited section evidence,
+  tiered indicators and the format guide; `check_sitrep_citations` is the
+  deterministic anti-hallucination check (numeric sentences need a citation,
+  score >= 80 passes). New `generate` quota group: free 1/day, verified 5/day,
+  BYOK 10/day; read quotas raised (500 index / 30 live) because local reads have
+  no upstream cost. docs/MCP_SITREP_BUNDLE.md documents the contract and the
+  deliberate decision not to expose raw database access.
 - Next: **prod rollout** (needs owner approval to push): run
   `scripts/preflight_deploy.py --remote` after deploy, `prepare_corpus.py` for
   the real corpus, then the real connector tests and directory submissions.

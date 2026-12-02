@@ -231,6 +231,42 @@ def check_consistency(sections: dict[str, str]) -> dict:
     }
 
 
+# ── Citation discipline (deterministic, no LLM) ────────────────────────────
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+_CITATION_RE = re.compile(r"\[\d+\]|https?://|reliefweb\.int/|hdx|source:", re.IGNORECASE)
+
+
+def citation_audit(text: str) -> dict:
+    """Flag numeric sentences that carry no citation ([n] or URL).
+
+    The product contract is that any figure in a SITREP must be traceable. This
+    is a deterministic heuristic: it counts sentences containing numbers and
+    checks for a citation marker in the same sentence.
+    """
+    sentences = [s.strip() for s in _SENTENCE_SPLIT.split(text or "") if s.strip()]
+    numeric: list[dict] = []
+    uncited: list[dict] = []
+    for sentence in sentences:
+        numbers = [m.group(0) for m in _NUMBER_RE.finditer(sentence)]
+        if not numbers:
+            continue
+        entry = {"sentence": sentence[:240], "numbers": len(numbers)}
+        numeric.append(entry)
+        if not _CITATION_RE.search(sentence):
+            uncited.append(entry)
+    ratio = 1.0 - (len(uncited) / len(numeric)) if numeric else 1.0
+    score = round(100 * ratio)
+    return {
+        "sentences": len(sentences),
+        "numeric_sentences": len(numeric),
+        "uncited": uncited[:10],
+        "citation_ratio": round(ratio, 3),
+        "score": score,
+        "pass": score >= 80,
+        "note": "Deterministic citation heuristic; a human still judges the report.",
+    }
+
+
 def register(app, settings: Settings) -> None:
     @app.tool(
         description=(
@@ -278,6 +314,28 @@ def register(app, settings: Settings) -> None:
             status="ok",
         )
         return json.dumps(payload, ensure_ascii=False)
+
+    @app.tool(
+        description=(
+            "Check a draft SITREP for citation discipline: every sentence containing a number "
+            "must carry a citation ([n] or a URL). Returns the uncited sentences, a citation "
+            "ratio and a pass/fail score (>=80). Run it on the draft before delivering it; fix "
+            "flagged sentences rather than deleting the numbers."
+        )
+    )
+    def check_sitrep_citations(ctx: Context, text: str) -> str:
+        """Args:
+        text: the drafted SITREP text (markdown or plain).
+        """
+        uid, _client, tier, _byok = context_identity(ctx, settings)
+        decision = quota.check_and_consume(uid, quota.GROUP_INDEX, tier=tier)
+        if not decision.allowed:
+            return json.dumps({"ok": False, "error": decision.message})
+        try:
+            result = citation_audit(text)
+        except Exception as exc:  # noqa: BLE001 — never crash a check
+            return json.dumps({"ok": False, "error": f"citation check failed: {type(exc).__name__}"})
+        return json.dumps({"ok": True, **result}, ensure_ascii=False)
 
     @app.tool(
         description=(

@@ -166,7 +166,7 @@ def test_tool_call_returns_json():
                 body = json.loads(text)
                 assert body["ok"] is True
                 assert body["tier"] == "free"
-                assert body["quota"]["index"]["limit"] == 200
+                assert body["quota"]["index"]["limit"] == 500
                 assert body["byok_active"] is False
 
     _run(go())

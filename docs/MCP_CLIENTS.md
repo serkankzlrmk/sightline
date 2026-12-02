@@ -108,6 +108,25 @@ async with streamablehttp_client(
         tools = await session.list_tools()
 ```
 
+## Full read access, zero write access
+
+The connector can see the whole dataset — every indexed report, every chunk via
+search, every indicator row — through curated read-only tools:
+
+| Tool | What it reads |
+|---|---|
+`browse_corpus` | every report, newest first, with filters (country, publisher, theme, dates), pagination and corpus stats |
+`search_evidence` | every chunk (BM25 over 241k chunks) with citations |
+`get_report` | the full text of any report by id |
+`list_indicators` | every tiered indicator row (funding, IDPs, refugees, returnees) |
+`get_country_brief`, `get_funding_and_displacement`, `list_sitreps`, `get_sitrep` | country cards, indicator summaries, existing analyses |
+`build_sitrep_bundle` | the evidence bundle for a report, with visible pipeline steps |
+`check_sitrep_citations` | deterministic citation audit of a draft |
+
+There is **no write, update, delete or raw-SQL path** anywhere in the connector:
+the database is opened read-only, so "see everything, change nothing, cite
+everything" is enforced by construction rather than by policy.
+
 ## Support matrix
 
 | Client | Path | Notes |

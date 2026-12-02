@@ -343,6 +343,45 @@ def latest(
         conn.close()
 
 
+def read_points(
+    *,
+    country_iso3: str = "",
+    source: str = "",
+    indicator: str = "",
+    limit: int = 100,
+    offset: int = 0,
+) -> dict:
+    """Read every indicator row, filtered and paginated (read-only access)."""
+    limit = max(1, min(int(limit or 100), 300))
+    conn = _connect()
+    try:
+        where = " WHERE 1=1"
+        params: list = []
+        if country_iso3:
+            where += " AND country_iso3 = ?"
+            params.append(_validate_iso3(country_iso3) or country_iso3.upper())
+        if source:
+            where += " AND source = ?"
+            params.append(source)
+        if indicator:
+            where += " AND indicator = ?"
+            params.append(indicator)
+        total = conn.execute(f"SELECT COUNT(*) FROM indicator_points{where}", params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT source, indicator, country_iso3, admin_pcode, measure_type, value, unit, "
+            f"source_tier, as_of_date, round, meta FROM indicator_points{where} "
+            "ORDER BY as_of_date DESC, country_iso3 LIMIT ? OFFSET ?",
+            [*params, limit, max(0, int(offset or 0))],
+        ).fetchall()
+        return {
+            "items": [dict(r) for r in rows],
+            "total": int(total),
+            "next_offset": offset + limit if offset + limit < total else None,
+        }
+    finally:
+        conn.close()
+
+
 def summary() -> dict:
     """Store snapshot for the admin view: volumes, tiers, freshness."""
     conn = _connect()

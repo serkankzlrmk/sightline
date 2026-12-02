@@ -35,7 +35,11 @@ _SCHEMA_READY = False
 
 GROUP_INDEX = "index"
 GROUP_LIVE = "live"
-GROUPS = (GROUP_INDEX, GROUP_LIVE)
+# SITREP bundle: the server does no LLM work, the client's own model writes the
+# report. Capped because a bundle is the front door to a full report, and one
+# deliberate report a day is the free contract.
+GROUP_GENERATE = "generate"
+GROUPS = (GROUP_INDEX, GROUP_LIVE, GROUP_GENERATE)
 
 QUOTA_EXHAUSTED_MESSAGE = (
     "Live search quota for today is used up (resets at 00:00 UTC). Continuing with "
@@ -52,6 +56,11 @@ BURST_MESSAGE = (
     "Sightline applies a per-user burst limit to keep the service available for everyone."
 )
 BREAKER_MESSAGE = "Live search is temporarily unavailable. Use search_evidence instead."
+GENERATE_EXHAUSTED_MESSAGE = (
+    "Today's SITREP bundle quota is used up (resets at 00:00 UTC). Use "
+    "search_evidence and get_country_brief to assemble evidence directly, or "
+    "contact Sightline for a higher limit."
+)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -63,20 +72,34 @@ def _env_int(name: str, default: int) -> int:
 
 # Tier defaults (spec §6.2). Env overrides keep deployments tunable.
 def tier_limits() -> dict[str, dict[str, int]]:
-    free_index = _env_int("MCP_QUOTA_FREE_INDEX", 200)
-    free_live = _env_int("MCP_QUOTA_FREE_LIVE", 10)
-    verified_index = _env_int("MCP_QUOTA_VERIFIED_INDEX", 1000)
-    verified_live = _env_int("MCP_QUOTA_VERIFIED_LIVE", 50)
+    # Reading is cheap (local FTS/SQLite, no upstream cost), so the limits are
+    # generous on purpose: the product bet is that reading widely with mandatory
+    # citations produces better reports than a narrow quota would.
+    free_index = _env_int("MCP_QUOTA_FREE_INDEX", 500)
+    free_live = _env_int("MCP_QUOTA_FREE_LIVE", 30)
+    verified_index = _env_int("MCP_QUOTA_VERIFIED_INDEX", 2000)
+    verified_live = _env_int("MCP_QUOTA_VERIFIED_LIVE", 120)
+    free_generate = _env_int("MCP_QUOTA_FREE_GENERATE", 1)
+    verified_generate = _env_int("MCP_QUOTA_VERIFIED_GENERATE", 5)
     return {
-        "free": {GROUP_INDEX: free_index, GROUP_LIVE: free_live},
-        "verified_org": {GROUP_INDEX: verified_index, GROUP_LIVE: verified_live},
+        "free": {GROUP_INDEX: free_index, GROUP_LIVE: free_live, GROUP_GENERATE: free_generate},
+        "verified_org": {
+            GROUP_INDEX: verified_index,
+            GROUP_LIVE: verified_live,
+            GROUP_GENERATE: verified_generate,
+        },
         "sponsored": {
             GROUP_INDEX: _env_int("MCP_QUOTA_SPONSORED_INDEX", verified_index),
             GROUP_LIVE: _env_int("MCP_QUOTA_SPONSORED_LIVE", verified_live),
+            GROUP_GENERATE: _env_int("MCP_QUOTA_SPONSORED_GENERATE", verified_generate),
         },
         # BYOK users are limited by their own provider key, not by Sightline live
-        # quota; index quota still applies to our storage.
-        "byok": {GROUP_INDEX: _env_int("MCP_QUOTA_BYOK_INDEX", verified_index), GROUP_LIVE: 10**9},
+        # quota; index/generate quota still applies to our storage and evidence.
+        "byok": {
+            GROUP_INDEX: _env_int("MCP_QUOTA_BYOK_INDEX", verified_index),
+            GROUP_LIVE: 10**9,
+            GROUP_GENERATE: _env_int("MCP_QUOTA_BYOK_GENERATE", 10),
+        },
     }
 
 
@@ -213,7 +236,12 @@ def check_and_consume(uid: str, group: str = GROUP_INDEX, *, tier: str = "free",
             ).fetchone()
             used = int(row["used"]) if row else 0
             if used + cost > limit:
-                message = QUOTA_EXHAUSTED_MESSAGE if group == GROUP_LIVE else INDEX_EXHAUSTED_MESSAGE
+                if group == GROUP_GENERATE:
+                    message = GENERATE_EXHAUSTED_MESSAGE
+                elif group == GROUP_LIVE:
+                    message = QUOTA_EXHAUSTED_MESSAGE
+                else:
+                    message = INDEX_EXHAUSTED_MESSAGE
                 return Decision(False, "quota", message, tier, group, limit, used, 0)
             if row:
                 conn.execute(

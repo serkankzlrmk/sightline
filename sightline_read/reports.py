@@ -85,6 +85,92 @@ def list_reports(
     return {"items": [_row_to_item(r) for r in rows], "total": int(total)}
 
 
+def browse_corpus(
+    *,
+    country: str = "",
+    publisher: str = "",
+    theme: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """Full-corpus read access: every indexed report, newest first, with stats.
+
+    Read-only by construction (the connection is opened readonly). Returns the
+    page of reports plus corpus aggregates so a model can see the whole dataset
+    deliberately before it writes.
+    """
+    limit = max(1, min(int(limit or 50), 100))
+    try:
+        conn = connect(readonly=True)
+    except sqlite3.OperationalError:
+        return {"items": [], "total": 0, "stats": {}, "next_offset": None}
+    try:
+        where = " WHERE 1=1"
+        params: list = []
+        if country:
+            where += " AND (countries LIKE ? OR countries LIKE ?)"
+            params.extend([f"%{country}%", f"%{country.upper()}%"])
+        if publisher:
+            where += " AND source = ?"
+            params.append(publisher)
+        if theme:
+            where += " AND themes LIKE ?"
+            params.append(f"%{theme}%")
+        if date_from:
+            where += " AND date >= ?"
+            params.append(date_from)
+        if date_to:
+            where += " AND date <= ?"
+            params.append(date_to)
+
+        try:
+            total = conn.execute(f"SELECT COUNT(*) FROM reports{where}", params).fetchone()[0]
+        except sqlite3.Error:
+            return {"items": [], "total": 0, "stats": {}, "next_offset": None}
+        rows = conn.execute(
+            f"SELECT * FROM reports{where} ORDER BY date DESC, report_id DESC LIMIT ? OFFSET ?",
+            [*params, limit, max(0, int(offset or 0))],
+        ).fetchall()
+        items = [
+            {
+                "report_id": r["report_id"],
+                "title": (r["title"] or "")[:250],
+                "date": (r["date"] or "")[:10],
+                "source": r["source"] or "",
+                "url": r["url"] or "",
+                "countries": _json_list(r["countries"]),
+                "themes": _json_list(r["themes"])[:8],
+                "format_type": r["format_type"] or "",
+                "total_chunks": r["total_chunks"] or 0,
+                "has_content": bool(r["has_content"]),
+            }
+            for r in rows
+        ]
+        stats = {
+            "reports": total,
+            "publishers": [
+                {"publisher": r[0], "reports": r[1]}
+                for r in conn.execute(
+                    f"SELECT source, COUNT(*) FROM reports{where} GROUP BY source ORDER BY 2 DESC LIMIT 15",
+                    params,
+                ).fetchall()
+            ],
+            "date_range": dict(
+                zip(
+                    ("min", "max"),
+                    conn.execute(f"SELECT MIN(date), MAX(date) FROM reports{where}", params).fetchone(),
+                    strict=False,
+                )
+            ),
+        }
+        next_offset = offset + limit if offset + limit < total else None
+        return {"items": items, "total": total, "stats": stats, "next_offset": next_offset}
+    finally:
+        conn.close()
+
+
 def get_report(report_id: int) -> dict | None:
     try:
         conn = connect(readonly=True)

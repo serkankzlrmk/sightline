@@ -314,6 +314,272 @@ def register(app, settings: Settings) -> None:
 
         return _guarded("get_sitrep", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
+    # ── SITREP bundle (client-side generation, zero server LLM cost) ───────
+    @app.tool(
+        description=(
+            "Build a complete, cited evidence bundle for writing a SITREP with the user's own "
+            "model. Returns the pipeline steps it ran, section-level evidence with URLs, tiered "
+            "indicator rows and the SITREP format guide. The server does NOT write the report — "
+            "the assistant writes it from this bundle and MUST cite every number. One bundle per "
+            "day on the free tier; run check_sitrep_citations on the draft before delivering it."
+        )
+    )
+    def build_sitrep_bundle(
+        ctx: Context,
+        country_iso3: str,
+        focus: str = "",
+        sections: str = "",
+    ) -> str:
+        """Args:
+        country_iso3: ISO3 code, e.g. "SDN".
+        focus: optional angle, e.g. "cholera outbreak" or "flood response funding".
+        sections: optional comma-separated section topics; defaults cover situation,
+            needs, displacement/protection and funding/access.
+        """
+        args = {"country_iso3": country_iso3, "focus": focus, "sections": sections}
+
+        def run() -> str:
+            import time as _time
+
+            from sitrep.countries import _COUNTRY_TO_ISO3
+
+            iso = (country_iso3 or "").strip().upper()
+            if len(iso) != 3:
+                return json.dumps({"ok": False, "error": "country_iso3 must be a 3-letter ISO3 code"})
+            name = next((n for n, code in _COUNTRY_TO_ISO3.items() if code == iso), "")
+            focus_text = (focus or "").strip()
+            topics = [t.strip() for t in (sections or "").split(",") if t.strip()] or [
+                "situation overview",
+                "humanitarian needs",
+                "displacement and protection",
+                "funding and access",
+            ]
+
+            pipeline: list[dict] = []
+
+            def step(label: str, fn):
+                t0 = _time.perf_counter()
+                out = fn()
+                pipeline.append(
+                    {
+                        "step": label,
+                        "status": "ok",
+                        "ms": int((_time.perf_counter() - t0) * 1000),
+                    }
+                )
+                return out
+
+            step("resolve country", lambda: name)
+
+            def gather_evidence() -> dict:
+                from sightline_read import corpus as _corpus
+
+                collected: dict[str, list] = {}
+                filters = _corpus.SearchFilters(countries=[iso] + ([name] if name else []))
+                import re as _re
+
+                def _or_query(text: str) -> str:
+                    """FTS ANDs terms; OR them so one unmatched word cannot empty a section."""
+                    words = [w for w in _re.findall(r"[\w\u00c0-\u024f]+", text) if len(w) > 2]
+                    return " OR ".join(words[:8]) or text
+
+                for topic in topics:
+                    # Progressively looser: OR-ed topic with country filter, then
+                    # unfiltered, then the country name itself.
+                    candidates = [
+                        (_or_query(f"{focus_text} {topic}"), filters),
+                        (_or_query(topic), filters),
+                        (_or_query(f"{focus_text} {topic}"), None),
+                        (_or_query(topic), None),
+                        (name or iso, None),
+                    ]
+                    items: list = []
+                    for query, flt in candidates:
+                        result = _corpus.search(query, filters=flt, limit=5)
+                        items = result.get("items") or []
+                        if items:
+                            break
+                    collected[topic] = [
+                        {
+                            "title": (it.get("title") or "")[:250],
+                            "url": it.get("url") or "",
+                            "date": it.get("date") or "",
+                            "source": it.get("source") or "",
+                            "snippet": (it.get("snippet") or "")[:400],
+                        }
+                        for it in items
+                    ]
+                pipeline.append(
+                    {
+                        "step": "retrieve section evidence",
+                        "status": "ok",
+                        "detail": f"{sum(len(v) for v in collected.values())} cited passages "
+                        f"across {len(collected)} sections",
+                    }
+                )
+                return collected
+
+            evidence = step("retrieve section evidence", gather_evidence)
+
+            def gather_indicators() -> dict:
+                from sightline_read import indicators as _ind
+
+                result = _ind.series(_ind.SeriesQuery(country_iso3=iso, limit=50))
+                pipeline.append(
+                    {
+                        "step": "attach tiered indicators",
+                        "status": "ok",
+                        "detail": f"{len(result.get('points', []))} indicator rows",
+                    }
+                )
+                return result
+
+            indicator_data = step("attach tiered indicators", gather_indicators)
+
+            def gather_templates() -> dict:
+                from mcp_server import resources as _res
+
+                pipeline.append({"step": "load SITREP format + rubric", "status": "ok"})
+                return {
+                    "sitrep_format": _res.SITREP_FORMAT_GUIDE,
+                    "smart_rubric": _res.SMART_RUBRIC,
+                }
+
+            templates = step("load SITREP format + rubric", gather_templates)
+
+            instructions = (
+                "Write the SITREP from this bundle only. Mandatory: every number and every "
+                "factual claim must carry a source citation ([n] with the URL list, or the URL "
+                "itself). Do not invent figures; if the bundle has no data for a section, say so "
+                "explicitly. Indicators are tiered: quote tier_1_core as fact, present "
+                "tier_2_context as context, and list tier_3_telemetry separately as "
+                "'live operational signals — awaiting field verification'. After writing, call "
+                "check_sitrep_citations with the draft and fix any uncited numeric sentence "
+                "before delivering the report."
+            )
+
+            payload = {
+                "country_iso3": iso,
+                "country": name or iso,
+                "focus": focus_text,
+                "pipeline": pipeline,
+                "evidence": evidence,
+                "indicators": indicator_data.get("points", []),
+                "indicator_tier_note": indicator_data.get("tier_note", ""),
+                "templates": templates,
+                "instructions": instructions,
+            }
+            return _envelope(
+                [payload],
+                extra={
+                    "bundle_version": 1,
+                    "citation_required": True,
+                    "server_llm_used": False,
+                    "sections": topics,
+                },
+            )
+
+        return _guarded("build_sitrep_bundle", quota.GROUP_GENERATE, ctx, args, run, _count_items)
+
+    # ── full-corpus read access (read-only, cited) ─────────────────────────
+    @app.tool(
+        description=(
+            "Browse the ENTIRE indexed corpus, newest first, with filters and aggregate stats "
+            "(publisher counts, date range, total). Read-only: Sightline never exposes writes. "
+            "Use it to see what exists for a country/publisher/theme before asking for evidence, "
+            "then cite reports by their URLs in anything you write."
+        )
+    )
+    def browse_corpus(
+        ctx: Context,
+        country: str = "",
+        publisher: str = "",
+        theme: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> str:
+        """Args:
+        country: optional country name or ISO3.
+        publisher: optional publisher, e.g. "ACAPS".
+        theme: optional theme substring, e.g. "Health".
+        date_from / date_to: optional YYYY-MM-DD bounds.
+        limit: 1-100 per page.
+        offset: pagination offset (next_offset is returned).
+        """
+        args = {"country": country, "publisher": publisher, "theme": theme, "limit": limit, "offset": offset}
+
+        def run() -> str:
+            data = reports.browse_corpus(
+                country=country,
+                publisher=publisher,
+                theme=theme,
+                date_from=date_from,
+                date_to=date_to,
+                limit=limit,
+                offset=offset,
+            )
+            return _envelope(
+                data["items"],
+                total=data["total"],
+                extra={
+                    "stats": data.get("stats", {}),
+                    "next_offset": data.get("next_offset"),
+                    "read_only": True,
+                    "citation_required": True,
+                },
+            )
+
+        return _guarded("browse_corpus", quota.GROUP_INDEX, ctx, args, run, _count_items)
+
+    @app.tool(
+        description=(
+            "List every tiered indicator row (funding, IDPs, refugees hosted/origin, returnees), "
+            "filtered by country/source/indicator and paginated. Read-only. Each row carries "
+            "source_tier and as_of_date — quote tier_1_core as fact, tier_2_context as context, "
+            "tier_3_telemetry only as an unverified signal."
+        )
+    )
+    def list_indicators(
+        ctx: Context,
+        country_iso3: str = "",
+        source: str = "",
+        indicator: str = "",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> str:
+        """Args:
+        country_iso3: optional ISO3, e.g. "SDN".
+        source: optional source key, e.g. "fts", "hdx", "iom_dtm".
+        indicator: optional indicator name, e.g. "hdx_idps_total".
+        limit: 1-300 per page.
+        offset: pagination offset (next_offset is returned).
+        """
+        args = {"country_iso3": country_iso3, "source": source, "indicator": indicator, "limit": limit}
+
+        def run() -> str:
+            from datasources import indicators as _store
+
+            data = _store.read_points(
+                country_iso3=country_iso3,
+                source=source,
+                indicator=indicator,
+                limit=limit,
+                offset=offset,
+            )
+            return _envelope(
+                data["items"],
+                total=data["total"],
+                extra={
+                    "next_offset": data.get("next_offset"),
+                    "read_only": True,
+                    "citation_required": True,
+                },
+            )
+
+        return _guarded("list_indicators", quota.GROUP_INDEX, ctx, args, run, _count_items)
+
     # ── country brief ──────────────────────────────────────────────────────
     @app.tool(
         description=(

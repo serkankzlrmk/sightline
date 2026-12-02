@@ -221,3 +221,24 @@ def test_admin_usage_endpoint(store, monkeypatch):
     body = resp.get_json()
     assert body["usage"]["by_tool"][0]["tool"] == "search_evidence"
     assert "index" in body["tier_limits"]["free"]
+
+
+def test_generate_group_has_one_per_day_on_free(tmp_path, monkeypatch):
+    """The SITREP bundle is free to serve (no server LLM) but capped at 1/day."""
+    from mcp_server import quota
+
+    monkeypatch.setattr(quota, "db_path", lambda: str(tmp_path / "events.db"), raising=False)
+    quota.reset_schema_cache()
+    limits = quota.tier_limits()
+    assert limits["free"][quota.GROUP_GENERATE] == 1
+    assert limits["verified_org"][quota.GROUP_GENERATE] >= 3
+    assert limits["byok"][quota.GROUP_GENERATE] >= limits["free"][quota.GROUP_GENERATE]
+    # Read limits are deliberately generous: local reads carry no upstream cost.
+    assert limits["free"][quota.GROUP_INDEX] >= 500
+    assert limits["free"][quota.GROUP_LIVE] >= 30
+
+    first = quota.check_and_consume("uid-gen", quota.GROUP_GENERATE, tier="free")
+    second = quota.check_and_consume("uid-gen", quota.GROUP_GENERATE, tier="free")
+    assert first.allowed is True
+    assert second.allowed is False
+    assert "SITREP bundle quota" in (second.message or "")

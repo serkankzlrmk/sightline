@@ -99,6 +99,10 @@ def test_tool_catalogue_complete(app_with_corpus):
         "get_country_brief",
         "get_index_status",
         "get_quota_status",
+        "build_sitrep_bundle",
+        "check_sitrep_citations",
+        "browse_corpus",
+        "list_indicators",
     }
     assert expected <= names
 
@@ -167,3 +171,72 @@ def test_country_brief_error_is_actionable(app_with_corpus):
     assert payload["ok"] is True or "error" in payload
     if not payload.get("ok"):
         assert isinstance(payload["error"], str) and payload["error"]
+
+
+def test_build_sitrep_bundle_returns_pipeline_and_citations(app_with_corpus):
+    """Client-side generation: the bundle carries steps, cited evidence, tiers."""
+    payload = _call(
+        app_with_corpus,
+        "build_sitrep_bundle",
+        {"country_iso3": "SDN", "sections": "cholera response"},
+    )
+    assert payload["citation_required"] is True
+    assert payload["server_llm_used"] is False
+    bundle = payload["data"][0]
+    assert bundle["country_iso3"] == "SDN"
+    assert bundle["pipeline"], "pipeline steps must be visible"
+    step_names = [s["step"] for s in bundle["pipeline"]]
+    assert "retrieve section evidence" in step_names
+    assert "attach tiered indicators" in step_names
+    assert "cholera response" in bundle["evidence"]
+    passages = bundle["evidence"]["cholera response"]
+    assert passages and passages[0]["url"].startswith("https://")
+    assert "every number" in bundle["instructions"].lower()
+    assert bundle["templates"]["sitrep_format"]
+
+
+def test_build_sitrep_bundle_rejects_bad_iso3(app_with_corpus):
+    payload = _call(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "Sudan"})
+    assert payload["ok"] is False
+    assert "ISO3" in payload["error"]
+
+
+def test_check_sitrep_citations_flags_uncited_numbers(app_with_corpus):
+    payload = _call(
+        app_with_corpus,
+        "check_sitrep_citations",
+        {"text": "8.9 million people are displaced. Funding covers 42% of needs [1]."},
+    )
+    assert payload["ok"] is True
+    assert payload["numeric_sentences"] == 2
+    assert len(payload["uncited"]) == 1
+    assert payload["score"] == 50
+    assert payload["pass"] is False
+
+
+def test_check_sitrep_citations_passes_cited_text(app_with_corpus):
+    payload = _call(
+        app_with_corpus,
+        "check_sitrep_citations",
+        {"text": "Displacement reached 8.9 million [1]. Funding covers 42% [2]."},
+    )
+    assert payload["pass"] is True
+    assert payload["score"] == 100
+
+
+def test_browse_corpus_reads_whole_dataset_with_stats(app_with_corpus):
+    payload = _call(app_with_corpus, "browse_corpus", {"limit": 10})
+    assert payload["read_only"] is True
+    assert payload["citation_required"] is True
+    assert payload["total"] >= 1
+    item = payload["data"][0]
+    assert item["url"].startswith("https://")
+    assert any(p["publisher"] == "OCHA" for p in payload["stats"]["publishers"])
+
+
+def test_browse_corpus_filters_and_paginates(app_with_corpus):
+    page = _call(app_with_corpus, "browse_corpus", {"publisher": "OCHA", "limit": 1})
+    assert page["total"] == 1
+    assert page["next_offset"] is None
+    empty = _call(app_with_corpus, "browse_corpus", {"publisher": "NOPE"})
+    assert empty["total"] == 0 and empty["data"] == []
