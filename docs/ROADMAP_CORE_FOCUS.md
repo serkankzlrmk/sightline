@@ -74,6 +74,12 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
 
 ### Phase 2 — More data sources  *(owner research drives the list)*
 - Candidates and access notes: docs/DATA_SOURCES.md §Candidate sources.
+- [x] **Data quality scorecard** (2026-12-02): `datasources/scorecard.py`
+  grades each indicator source A-D on coverage (30-country caseload),
+  freshness, validity, tier discipline and duplication; CLI with CI exit code,
+  admin endpoint and `docs/DATA_QUALITY.md`. Production baseline after the
+  coverage runs: FTS 89.5 (A), HDX 86.0 (A), IOM DTM 79.0 (B) — overall 84.8 (B);
+  DTM coverage raised 6 -> 12 countries.
 - [x] **Country overview & freshness views** (2026-12-02):
   `v_country_indicator_overview` pivots funding/IDP/refugee/returnee per country;
   `v_indicator_freshness` exposes per-indicator age and feeds a new

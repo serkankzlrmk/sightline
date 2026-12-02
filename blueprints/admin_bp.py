@@ -704,6 +704,19 @@ def admin_indicator_latest():
     return jsonify({"count": len(rows), "points": rows})
 
 
+@admin_bp.route("/data-quality/scorecard", methods=["GET"])
+@require_admin
+def api_admin_data_quality_scorecard():
+    """Per-source usability scorecard (coverage, freshness, validity, duplicates)."""
+    from datasources.scorecard import build_scorecard
+
+    try:
+        return jsonify(build_scorecard())
+    except Exception as exc:  # noqa: BLE001
+        logger.error("api_admin_data_quality_scorecard failed: %s", exc, exc_info=True)
+        return jsonify({"error": "Failed to build scorecard"}), 500
+
+
 @admin_bp.route("/mcp/static-client", methods=["GET"])
 @require_admin
 def api_admin_mcp_static_client():

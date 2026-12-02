@@ -26,7 +26,7 @@ while :; do
     if [ "$(date +%u)" = "7" ]; then
       python -m datasources.ingest --source hdx || true
       python -m datasources.ingest --source dtm \
-        --countries "${DTM_INGEST_COUNTRIES:-AFG,NGA,SDN,UKR,YEM,SYR,SSD,COD,ETH,PAK}" || true
+        --countries "${DTM_INGEST_COUNTRIES:-AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN}" || true
     fi
 
     if python scripts/daily_ingest.py --date "$yesterday" --no-purge; then
