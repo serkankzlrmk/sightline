@@ -258,6 +258,37 @@ def test_sitrep_artifacts(tmp_path, monkeypatch):
     assert reports.get_sitrep("../etc/passwd") is None
 
 
+def test_country_brief_maps_iso3_and_reports_missing_data(monkeypatch):
+    """generate_country_summary expects a country NAME; None means 'no data yet'."""
+    from sightline_read import briefs
+
+    seen = {}
+
+    def fake_generate(name, force_hdx=False):
+        seen["name"] = name
+        return None
+
+    monkeypatch.setattr("sitrep.country_summary.generate_country_summary", fake_generate)
+    briefs._CACHE.clear()
+    result = briefs.country_brief("UKR")
+    assert seen["name"] == "Ukraine"
+    assert result["ok"] is False
+    assert "insufficient indexed data" in result["error"]
+
+
+def test_country_brief_rejects_unknown_iso3(monkeypatch):
+    from sightline_read import briefs
+
+    monkeypatch.setattr(
+        "sitrep.country_summary.generate_country_summary",
+        lambda *a, **k: {"should": "not be called"},
+    )
+    briefs._CACHE.clear()
+    result = briefs.country_brief("ZZZ")
+    assert result["ok"] is False
+    assert "unknown ISO3" in result["error"]
+
+
 def test_sitrep_list_ignores_raw_chunk_dumps(tmp_path, monkeypatch):
     """output/reports also holds multi-MB *_chunks_raw.json arrays; they must be
     ignored instead of crashing the listing (production failure 2026-12-02)."""

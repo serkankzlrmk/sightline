@@ -48,9 +48,26 @@ def country_brief(country: str) -> dict:
     if cached is not None:
         return {**cached, "cache_hit": True}
     try:
+        from sitrep.countries import _COUNTRY_TO_ISO3
         from sitrep.country_summary import generate_country_summary
 
-        brief = generate_country_summary(iso)
+        # generate_country_summary expects a country NAME ("Ukraine"), not ISO3.
+        name = next((n for n, code in _COUNTRY_TO_ISO3.items() if code == iso), "")
+        if not name:
+            return {
+                "ok": False,
+                "country": iso,
+                "brief": None,
+                "error": f"unknown ISO3 code {iso!r}",
+            }
+        brief = generate_country_summary(name)
+        if brief is None:
+            return {
+                "ok": False,
+                "country": iso,
+                "brief": None,
+                "error": "no country summary could be generated (insufficient indexed data yet)",
+            }
         if not isinstance(brief, dict):
             raise TypeError("country summary returned an unexpected shape")
         payload = {"ok": True, "country": iso, "brief": brief, "error": ""}

@@ -316,11 +316,20 @@ def main(argv: list[str] | None = None) -> int:
         if not countries:
             print("dtm: --countries required")
             return 2
-        from mcp_integration import MCP_TOOLS
+        import time
 
+        from mcp_integration import MCP_TOOLS, init_mcp_tools
+
+        # Remote MCP tools initialise on a background thread; wait briefly so a
+        # cron/manual run does not fail just because it started a second early.
+        init_mcp_tools()
+        deadline = time.monotonic() + 120
         by_name = {t.name: t for t in MCP_TOOLS}
+        while "get_current_caseload" not in by_name and time.monotonic() < deadline:
+            time.sleep(2)
+            by_name = {t.name: t for t in MCP_TOOLS}
         if "get_current_caseload" not in by_name:
-            print("dtm: get_current_caseload tool not loaded (MCP not ready?)")
+            print("dtm: get_current_caseload tool not loaded (MCP not ready after 120s)")
             return 2
 
         def call_tool(name, call_args):

@@ -258,15 +258,19 @@ def register(app, settings: Settings) -> None:
                     tier=tier or "",
                 )
             )
-            return _envelope(
-                result["points"],
-                extra={
-                    "country_iso3": (country_iso3 or "").strip().upper(),
-                    "tiers": result["tiers"],
-                    "mixed_tiers": result["mixed_tiers"],
-                    "tier_note": result["tier_note"],
-                },
-            )
+            extra = {
+                "country_iso3": (country_iso3 or "").strip().upper(),
+                "tiers": result["tiers"],
+                "mixed_tiers": result["mixed_tiers"],
+                "tier_note": result["tier_note"],
+            }
+            if not result["points"]:
+                extra["empty_reason"] = (
+                    "No stored indicator rows for this country yet. The store is filled by the "
+                    "daily ingest (OCHA FTS funding, IOM DTM displacement); use search_evidence "
+                    "for narrative evidence in the meantime."
+                )
+            return _envelope(result["points"], extra=extra)
 
         return _guarded("get_funding_and_displacement", quota.GROUP_INDEX, ctx, args, run, _count_items)
 

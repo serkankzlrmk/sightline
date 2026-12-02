@@ -19,6 +19,9 @@ while :; do
     # Do NOT gate the downstream steps on the ingest exit code. Enrichment has
     # its own ingest-success gate (_ingest_succeeded_recently), and a single
     # flaky report previously aborted the whole day's digests via `set -e`/if.
+    # Tier-1 indicators (keyless OCHA FTS plans) — feeds funding/displacement tools.
+    python -m datasources.ingest --source fts || true
+
     if python scripts/daily_ingest.py --date "$yesterday" --no-purge; then
       ingest_status=ok
     else

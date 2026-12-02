@@ -61,8 +61,21 @@ def configure(path: str) -> None:
 
 
 def db_path() -> str:
-    """Indicator DB path (explicit override, else env, else repo default)."""
-    return _DB_OVERRIDE or os.getenv("INDICATORS_DB_PATH", "indicators.db")
+    """Indicator DB path: explicit override > INDICATORS_DB_PATH > DB_PATH sibling > default.
+
+    The DB_PATH sibling rule matters in containers: the evidence volume is mounted
+    at /app/data, and a bare "indicators.db" would land in the working directory
+    where the MCP reader never looks.
+    """
+    if _DB_OVERRIDE:
+        return _DB_OVERRIDE
+    explicit = os.getenv("INDICATORS_DB_PATH", "").strip()
+    if explicit:
+        return explicit
+    corpus = os.getenv("DB_PATH", "").strip()
+    if corpus:
+        return str(Path(corpus).with_name("indicators.db"))
+    return "indicators.db"
 
 
 def _connect() -> sqlite3.Connection:
