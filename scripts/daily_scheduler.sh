@@ -22,6 +22,12 @@ while :; do
     # Tier-1 indicators (keyless OCHA FTS plans) — feeds funding/displacement tools.
     python -m datasources.ingest --source fts || true
 
+    # Displacement caseload from IOM DTM (remote MCP) — weekly, Sundays only.
+    if [ "$(date +%u)" = "7" ]; then
+      python -m datasources.ingest --source dtm \
+        --countries "${DTM_INGEST_COUNTRIES:-AFG,NGA,SDN,UKR,YEM,SYR,SSD,COD,ETH,PAK}" || true
+    fi
+
     if python scripts/daily_ingest.py --date "$yesterday" --no-purge; then
       ingest_status=ok
     else

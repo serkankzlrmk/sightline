@@ -121,6 +121,25 @@ def fts_plan_points(year: int, client=None) -> list[IndicatorPoint]:
 # ── IOM DTM (MCP) ──────────────────────────────────────────────────────────
 
 
+def wait_for_mcp_tool(module, tool_name: str, timeout_s: float = 120.0) -> dict:
+    """Wait for a remote MCP tool, reading the module attribute each poll.
+
+    `mcp_integration` rebinds its `MCP_TOOLS` list when the background init
+    finishes, so an imported reference stays empty forever. Returns {name: tool}.
+    """
+    import time
+
+    module.init_mcp_tools()
+    deadline = time.monotonic() + max(1.0, float(timeout_s))
+    by_name: dict = {}
+    while time.monotonic() < deadline:
+        by_name = {t.name: t for t in getattr(module, "MCP_TOOLS", [])}
+        if tool_name in by_name:
+            return by_name
+        time.sleep(0.2 if timeout_s < 10 else 2)
+    return by_name
+
+
 def dtm_caseload_points(call_tool, iso3s: list[str], as_of_date: str) -> list[IndicatorPoint]:
     """IDP caseload per country via the DTM MCP `get_current_caseload` tool.
 
@@ -316,18 +335,9 @@ def main(argv: list[str] | None = None) -> int:
         if not countries:
             print("dtm: --countries required")
             return 2
-        import time
+        import mcp_integration
 
-        from mcp_integration import MCP_TOOLS, init_mcp_tools
-
-        # Remote MCP tools initialise on a background thread; wait briefly so a
-        # cron/manual run does not fail just because it started a second early.
-        init_mcp_tools()
-        deadline = time.monotonic() + 120
-        by_name = {t.name: t for t in MCP_TOOLS}
-        while "get_current_caseload" not in by_name and time.monotonic() < deadline:
-            time.sleep(2)
-            by_name = {t.name: t for t in MCP_TOOLS}
+        by_name = wait_for_mcp_tool(mcp_integration, "get_current_caseload", timeout_s=120)
         if "get_current_caseload" not in by_name:
             print("dtm: get_current_caseload tool not loaded (MCP not ready after 120s)")
             return 2
