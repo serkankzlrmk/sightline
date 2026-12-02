@@ -360,13 +360,17 @@ def register(app, settings: Settings) -> None:
             def step(label: str, fn):
                 t0 = _time.perf_counter()
                 out = fn()
-                pipeline.append(
-                    {
-                        "step": label,
-                        "status": "ok",
-                        "ms": int((_time.perf_counter() - t0) * 1000),
-                    }
-                )
+                detail = ""
+                if isinstance(out, tuple) and len(out) == 2 and isinstance(out[1], str):
+                    out, detail = out
+                entry = {
+                    "step": label,
+                    "status": "ok",
+                    "ms": int((_time.perf_counter() - t0) * 1000),
+                }
+                if detail:
+                    entry["detail"] = detail
+                pipeline.append(entry)
                 return out
 
             step("resolve country", lambda: name)
@@ -404,20 +408,13 @@ def register(app, settings: Settings) -> None:
                             "title": (it.get("title") or "")[:250],
                             "url": it.get("url") or "",
                             "date": it.get("date") or "",
-                            "source": it.get("source") or "",
+                            "source": it.get("source_name") or it.get("source") or "",
                             "snippet": (it.get("snippet") or "")[:400],
                         }
                         for it in items
                     ]
-                pipeline.append(
-                    {
-                        "step": "retrieve section evidence",
-                        "status": "ok",
-                        "detail": f"{sum(len(v) for v in collected.values())} cited passages "
-                        f"across {len(collected)} sections",
-                    }
-                )
-                return collected
+                passages = sum(len(v) for v in collected.values())
+                return collected, f"{passages} cited passages across {len(collected)} sections"
 
             evidence = step("retrieve section evidence", gather_evidence)
 
@@ -425,25 +422,20 @@ def register(app, settings: Settings) -> None:
                 from sightline_read import indicators as _ind
 
                 result = _ind.series(_ind.SeriesQuery(country_iso3=iso, limit=50))
-                pipeline.append(
-                    {
-                        "step": "attach tiered indicators",
-                        "status": "ok",
-                        "detail": f"{len(result.get('points', []))} indicator rows",
-                    }
-                )
-                return result
+                return result, f"{len(result.get('points', []))} indicator rows"
 
             indicator_data = step("attach tiered indicators", gather_indicators)
 
             def gather_templates() -> dict:
                 from mcp_server import resources as _res
 
-                pipeline.append({"step": "load SITREP format + rubric", "status": "ok"})
-                return {
-                    "sitrep_format": _res.SITREP_FORMAT_GUIDE,
-                    "smart_rubric": _res.SMART_RUBRIC,
-                }
+                return (
+                    {
+                        "sitrep_format": _res.SITREP_FORMAT_GUIDE,
+                        "smart_rubric": _res.SMART_RUBRIC,
+                    },
+                    "format guide + SMART rubric",
+                )
 
             templates = step("load SITREP format + rubric", gather_templates)
 

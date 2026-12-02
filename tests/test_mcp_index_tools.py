@@ -186,8 +186,11 @@ def test_build_sitrep_bundle_returns_pipeline_and_citations(app_with_corpus):
     assert bundle["country_iso3"] == "SDN"
     assert bundle["pipeline"], "pipeline steps must be visible"
     step_names = [s["step"] for s in bundle["pipeline"]]
-    assert "retrieve section evidence" in step_names
-    assert "attach tiered indicators" in step_names
+    assert step_names.count("retrieve section evidence") == 1
+    assert step_names.count("attach tiered indicators") == 1
+    evidence_step = next(s for s in bundle["pipeline"] if s["step"] == "retrieve section evidence")
+    assert "cited passages" in evidence_step["detail"]
+    assert bundle["evidence"]["cholera response"][0]["source"]
     assert "cholera response" in bundle["evidence"]
     passages = bundle["evidence"]["cholera response"]
     assert passages and passages[0]["url"].startswith("https://")
