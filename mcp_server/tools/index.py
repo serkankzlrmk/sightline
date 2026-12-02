@@ -461,6 +461,8 @@ def register(app, settings: Settings) -> None:
                 "templates": templates,
                 "instructions": instructions,
             }
+            uid, _client, tier, byok = resolve_identity(ctx, settings)
+            quota_snapshot = quota.status(uid, tier=tier, byok=byok)
             return _envelope(
                 [payload],
                 extra={
@@ -468,6 +470,8 @@ def register(app, settings: Settings) -> None:
                     "citation_required": True,
                     "server_llm_used": False,
                     "sections": topics,
+                    "quota": quota_snapshot.get("quota", {}),
+                    "quota_resets_at": quota_snapshot.get("resets_at", "00:00 UTC"),
                 },
             )
 

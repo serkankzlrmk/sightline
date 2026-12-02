@@ -83,6 +83,22 @@ def test_app_exposes_connect_entry_and_modal(client):
     assert "/static/connect-widget.js" in client.get("/app").data.decode()
 
 
+def test_connect_page_explains_capabilities_and_sitrep_flow(client):
+    html = client.get("/connect").data.decode()
+    assert "What your assistant can do with Sightline" in html
+    assert "No writes, ever" in html
+    assert "Write a complete SITREP" in html
+    assert "check_sitrep_citations" in html
+    assert "1 SITREP bundle per day" in html
+    assert "read-only" in html.lower()
+
+
+def test_app_modal_explains_sitrep_flow(client):
+    html = client.get("/app").data.decode()
+    assert "build a SITREP bundle" in html
+    assert "citation check" in html
+
+
 def test_app_has_connection_test_and_chat_card(client):
     app_html = client.get("/app").data.decode()
     assert 'id="conn-test-btn"' in app_html

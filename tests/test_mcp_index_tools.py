@@ -195,6 +195,9 @@ def test_build_sitrep_bundle_returns_pipeline_and_citations(app_with_corpus):
     passages = bundle["evidence"]["cholera response"]
     assert passages and passages[0]["url"].startswith("https://")
     assert "every number" in bundle["instructions"].lower()
+    assert payload["quota"]["generate"]["limit"] >= 1
+    assert payload["quota"]["generate"]["remaining"] >= 0
+    assert payload["quota_resets_at"] == "00:00 UTC"
     assert bundle["templates"]["sitrep_format"]
 
 

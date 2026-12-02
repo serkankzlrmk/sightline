@@ -276,7 +276,11 @@ def status(uid: str, *, tier: str = "free", byok: bool = False) -> dict:
             "limit": limit,
             "used": used_n,
             "remaining": max(0, limit - used_n),
-            "group": "indexed evidence" if group == GROUP_INDEX else "live search",
+            "group": {
+                GROUP_INDEX: "indexed evidence",
+                GROUP_LIVE: "live search",
+                GROUP_GENERATE: "SITREP bundle",
+            }.get(group, group),
         }
     return {
         "tier": tier,

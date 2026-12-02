@@ -18,15 +18,23 @@ logger = logging.getLogger(__name__)
 
 _SITREP_PROMPT = """You are drafting a humanitarian situation report (SITREP) for {country} covering {period}.
 
-Follow this workflow with the Sightline tools:
-1. `search_evidence` — 2-3 queries covering the country and period (situation, needs, response).
-2. `get_funding_and_displacement` — fetch numbers for {country_iso3}.
-3. `get_country_brief` — country orientation (if available).
-4. Only if indexed evidence is insufficient: say so explicitly; do not invent data.
+Follow this workflow with the Sightline tools (read-only; Sightline never writes):
+1. `build_sitrep_bundle` for {country_iso3} — one call returns the pipeline steps, cited
+   section evidence (URLs), tiered indicator rows, the SITREP format guide and the
+   citation contract. The bundle is capped at one per day on the free tier.
+2. Read the bundle and tell the user what each pipeline step produced (evidence counts,
+   indicator rows) — the steps are visible by design.
+3. If a section is empty in the bundle, run `search_evidence` yourself for that angle and
+   cite what you find. You may also call `list_reports`, `get_report`, `browse_corpus`,
+   `list_indicators` and `get_country_brief` as much as needed — reading is generous.
+4. Only if indexed evidence is genuinely missing: say so explicitly; do not invent data.
+5. Draft the report, then run `check_sitrep_citations` on your draft and fix every uncited
+   numeric sentence before delivering it (score >= 80 required).
 
 Then write the report using the Sightline SITREP format:
 - Sections: situation overview, key figures, needs by sector, response and access, operational signals, sources.
 - Cite every factual claim inline as [[n]](url) using the URLs returned by the tools.
+  `check_sitrep_citations` must pass (>=80) — uncited numbers are a defect, not a preference.
 - Numbers must come from tier_1_core indicator rows; include the as_of date.
 - Put tier_3_telemetry (early-warning/news) ONLY in "Operational signals", labelled
   "awaiting field verification", never in the key figures.
