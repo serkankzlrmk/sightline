@@ -84,7 +84,8 @@ def spa():
 
 @main_bp.route("/connect")
 def connect_page():
-    """Public onboarding page for connecting an AI assistant over MCP."""
+    """Public onboarding wizard for connecting an AI assistant over MCP."""
+    from config import GOOGLE_ANALYTICS_ID
     from config import SITE_URL as _site
 
     base = _site.rstrip("/")
@@ -94,6 +95,8 @@ def connect_page():
         canonical=f"{base}/connect",
         mcp_url=f"{base}/mcp",
         contact_email=CONTACT_EMAIL,
+        analytics_id=GOOGLE_ANALYTICS_ID,
+        analytics_enabled=bool(GOOGLE_ANALYTICS_ID),
     )
 
 

@@ -704,6 +704,34 @@ def admin_indicator_latest():
     return jsonify({"count": len(rows), "points": rows})
 
 
+@admin_bp.route("/mcp/static-client", methods=["GET"])
+@require_admin
+def api_admin_mcp_static_client():
+    """Client id/secret for assistants that cannot do dynamic registration.
+
+    Gemini asks users for an OAuth client id + secret. Administrators copy these
+    from here once per organisation; they are not exposed on the public page.
+    """
+    import os
+
+    configured = bool(os.getenv("MCP_OAUTH_STATIC_CLIENT_SECRET", "").strip())
+    return jsonify(
+        {
+            "enabled": configured,
+            "client_id": os.getenv("MCP_OAUTH_STATIC_CLIENT_ID", "sightline-gemini"),
+            "client_name": os.getenv("MCP_OAUTH_STATIC_CLIENT_NAME", "Google Gemini"),
+            "client_secret": os.getenv("MCP_OAUTH_STATIC_CLIENT_SECRET", ""),
+            "redirect_hosts": os.getenv("MCP_OAUTH_STATIC_REDIRECT_HOSTS", "googleusercontent.com,google.com").split(
+                ","
+            ),
+            "note": "Share only with your organisation's administrators; rotate by changing "
+            "MCP_OAUTH_STATIC_CLIENT_SECRET and redeploying."
+            if configured
+            else "Static client disabled: set MCP_OAUTH_STATIC_CLIENT_SECRET to enable Gemini.",
+        }
+    )
+
+
 @admin_bp.route("/mcp/usage", methods=["GET"])
 @require_admin
 def admin_mcp_usage():
