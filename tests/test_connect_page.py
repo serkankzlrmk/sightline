@@ -92,9 +92,14 @@ def test_app_has_connection_test_and_chat_card(client):
     assert "data-open-connect" in widget
 
 
-def test_landing_hero_offers_connect(client):
+def test_landing_offers_quiet_top_connect_link(client):
+    """Product stays the hero: Connect is a small top-right link, not a big CTA."""
     html = client.get("/").data.decode()
-    assert 'data-track-name="connect_ai" data-track-location="landing_hero"' in html
+    assert 'data-track-name="connect_ai" data-track-location="landing_top"' in html
+    assert "lp-top-connect" in html
+    assert 'data-track-location="landing_hero"' in html
+    # The large hero CTA must be gone.
+    assert 'data-track-name="connect_ai" data-track-location="landing_hero"' not in html
 
 
 def test_connect_widget_assets_are_served(client):

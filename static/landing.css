@@ -1334,3 +1334,22 @@ body.hero-light .lp-hero-copy .lp-btn-ghost:hover {
 @media (max-width: 600px) {
   .lp-hero-shell { align-content: center; }
 }
+
+/* ── Quiet top-right connect link (hero stays product-first) ───────────── */
+.lp-hero-section { position: relative; }
+.lp-top-connect {
+  position: absolute; top: 22px; right: 26px; z-index: 30;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 14px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .16);
+  background: rgba(10, 12, 16, .42);
+  color: var(--lp-text); font-size: 13px; font-weight: 600;
+  text-decoration: none; backdrop-filter: blur(8px);
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.lp-top-connect:hover {
+  border-color: var(--lp-accent); color: #fff; background: rgba(10, 12, 16, .6);
+}
+@media (max-width: 640px) {
+  .lp-top-connect { top: 12px; right: 12px; padding: 7px 12px; font-size: 12px; }
+}
