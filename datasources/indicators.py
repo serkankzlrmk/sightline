@@ -121,6 +121,15 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             CREATE INDEX IF NOT EXISTS idx_ind_tier ON indicator_points(source_tier);
             CREATE INDEX IF NOT EXISTS idx_ind_country ON indicator_points(country_iso3);
 
+            -- Country displacement board: newest row per displacement indicator.
+            CREATE VIEW IF NOT EXISTS v_country_displacement AS
+            SELECT country_iso3, indicator, value, unit, as_of_date, source, source_tier
+            FROM v_latest_indicator
+            WHERE indicator IN (
+                'dtm_idp_caseload', 'hdx_idps_total',
+                'hdx_refugees_hosted', 'hdx_refugees_origin', 'hdx_returnees_total'
+            );
+
             -- Latest point per (source, indicator, place, round): what reports
             -- and the agent read. Never aggregates across tiers.
             CREATE VIEW IF NOT EXISTS v_latest_indicator AS

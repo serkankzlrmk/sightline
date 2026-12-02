@@ -19,11 +19,12 @@ while :; do
     # Do NOT gate the downstream steps on the ingest exit code. Enrichment has
     # its own ingest-success gate (_ingest_succeeded_recently), and a single
     # flaky report previously aborted the whole day's digests via `set -e`/if.
-    # Tier-1 indicators (keyless OCHA FTS plans) — feeds funding/displacement tools.
+    # Tier-1 funding indicators (keyless OCHA FTS plans) — daily.
     python -m datasources.ingest --source fts || true
 
-    # Displacement caseload from IOM DTM (remote MCP) — weekly, Sundays only.
+    # Displacement is slower and rate-limited: weekly, Sundays only.
     if [ "$(date +%u)" = "7" ]; then
+      python -m datasources.ingest --source hdx || true
       python -m datasources.ingest --source dtm \
         --countries "${DTM_INGEST_COUNTRIES:-AFG,NGA,SDN,UKR,YEM,SYR,SSD,COD,ETH,PAK}" || true
     fi

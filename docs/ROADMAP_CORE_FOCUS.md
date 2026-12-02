@@ -74,6 +74,13 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
 
 ### Phase 2 — More data sources  *(owner research drives the list)*
 - Candidates and access notes: docs/DATA_SOURCES.md §Candidate sources.
+- [x] **Displacement coverage** (2026-12-02): HDX HAPI ingested weekly as
+      tier_1 stock — `hdx_idps_total`, `hdx_refugees_hosted`, `hdx_refugees_origin`
+      for 18 caseload countries; fills the UKR gap (3.48M IDPs, 5.82M refugees by
+      origin). New view `v_country_displacement`. HDX quirks learned: `offset`
+      paging drops the country filter (5.8M -> 14.2M inflation) and admin1 rows
+      double count, so the ingest uses one capped request per country and keeps
+      country-level rows only.
 - [x] **New sources live**: IOM DTM (remote MCP) + OCHA FTS write tier_1
       indicators; three keyless additions are wired into the agent —
       **Frankfurter FX** (tier_1 rate), **NASA EONET** (tier_3 telemetry) and

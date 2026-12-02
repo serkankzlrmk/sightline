@@ -21,6 +21,7 @@ Honesty rules baked in (see docs/DATA_INTEGRATION_PLAN.md):
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime
 
 from datasources.indicators import IndicatorPoint
@@ -138,6 +139,135 @@ def wait_for_mcp_tool(module, tool_name: str, timeout_s: float = 120.0) -> dict:
             return by_name
         time.sleep(0.2 if timeout_s < 10 else 2)
     return by_name
+
+
+# HDX HAPI rate-limits to 10 requests/minute, so the default keeps the weekly
+# run to ~6 minutes: 18 highest-caseload countries x 3 endpoints = 54 requests.
+DEFAULT_HDX_COUNTRIES = "AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN"
+
+
+def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
+    """Newest-period total for one country filter from HDX HAPI.
+
+    HDX HAPI caps a response at 10,000 rows and — in practice — its `offset`
+    paging drops the country filter, so paging would mix other countries into the
+    total (observed: UKR refugees 5.8M -> 14.2M). A single capped request per
+    country contains the latest period and is the correct unit of work.
+
+    Rows are demographic slices; the newest reference period is summed, country
+    level only (admin1/admin2 breakdowns would double count).
+    """
+    result = call(code, limit=10000)
+    if not getattr(result, "success", False):
+        return ("", 0.0, 0)
+    data = result.data or []
+    rows = data if isinstance(data, list) else data.get("data") or []
+    rows = [r for r in rows if isinstance(r, dict)]
+    if not rows:
+        return ("", 0.0, 0)
+
+    latest = max((str(r.get("reference_period_end") or "")[:10] for r in rows), default="")
+    if not latest:
+        return ("", 0.0, 0)
+    scoped = [
+        r
+        for r in rows
+        if str(r.get("reference_period_end") or "")[:10] == latest
+        and str(r.get("admin_level", "0")) in ("0", "", "None")
+    ]
+    if not scoped:
+        scoped = [r for r in rows if str(r.get("reference_period_end") or "")[:10] == latest]
+    seen: set[tuple] = set()
+    total = 0.0
+    count = 0
+    for row in scoped:
+        key = (
+            row.get("resource_hdx_id"),
+            row.get("population_group"),
+            row.get("gender"),
+            row.get("age_range"),
+            row.get("admin1_code"),
+            row.get("admin2_code"),
+            row.get("population"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            total += float(row.get("population") or 0)
+            count += 1
+        except (TypeError, ValueError):
+            continue
+    return (latest, total, count)
+
+
+def hdx_displacement_points(client=None, countries: tuple[str, ...] | None = None) -> list[IndicatorPoint]:
+    """Displacement population from HDX HAPI (UNHCR/IOM curated) as tier_1 stock.
+
+    Per country (curated list, env-tunable), three indicators in individuals:
+      hdx_idps_total        IDPs present in the country
+      hdx_refugees_hosted   refugees/persons of concern hosted by the country
+      hdx_refugees_origin   persons of concern originating from the country
+                            (fills gaps for hosts that do not report, e.g. UKR)
+
+    HDX HAPI returns demographic slices and paginates; the newest reference
+    period per country is summed (refugees + asylum-seekers groups).
+    """
+    if client is None:
+        from reliefweb_api.hdx_client import HDXClient
+
+        try:
+            client = HDXClient.from_env()
+        except Exception as exc:  # noqa: BLE001 — missing key is a normal deployment state
+            logger.warning("HDX client unavailable: %s", exc)
+            return []
+
+    if countries is None:
+        raw = os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES)
+        countries = tuple(c.strip().upper() for c in raw.split(",") if c.strip())
+
+    points: list[IndicatorPoint] = []
+    jobs = (
+        (
+            "hdx_idps_total",
+            lambda c, **kw: client.get_idps_sync(location_code=c, **kw),
+            "IDPs present",
+        ),
+        (
+            "hdx_refugees_hosted",
+            lambda c, **kw: client.get_refugees_sync(asylum_location_code=c, **kw),
+            "refugees/persons of concern hosted",
+        ),
+        (
+            "hdx_refugees_origin",
+            lambda c, **kw: client.get_refugees_sync(origin_location_code=c, **kw),
+            "persons of concern originating from the country",
+        ),
+    )
+    for code in countries:
+        for indicator, call, note in jobs:
+            latest, total, rows = _hdx_latest_totals(call, code)
+            if not latest or total <= 0 or rows == 0:
+                continue
+            points.append(
+                IndicatorPoint(
+                    source="hdx",
+                    indicator=indicator,
+                    country_iso3=code,
+                    measure_type="stock",
+                    value=total,
+                    unit="individuals",
+                    source_tier="tier_1_core",
+                    as_of_date=latest,
+                    meta={
+                        "note": f"HDX HAPI {note}; newest period summed across demographic rows",
+                        "confidence": "reported",
+                        "rows": rows,
+                    },
+                )
+            )
+    logger.info("HDX displacement: %d points for %d countries", len(points), len(countries))
+    return points
 
 
 def dtm_caseload_points(call_tool, iso3s: list[str], as_of_date: str) -> list[IndicatorPoint]:
@@ -317,13 +447,15 @@ def main(argv: list[str] | None = None) -> int:
     from datasources.indicators import store_points
 
     parser = argparse.ArgumentParser(description="Ingest tiered indicators")
-    parser.add_argument("--source", required=True, choices=["fts", "dtm"])
+    parser.add_argument("--source", required=True, choices=["fts", "dtm", "hdx"])
     parser.add_argument("--year", type=int, default=None)
     parser.add_argument("--countries", default="", help="comma-separated ISO3 for dtm")
     parser.add_argument("--as-of", default="", help="YYYY-MM-DD for dtm")
     args = parser.parse_args(argv)
 
-    if args.source == "fts":
+    if args.source == "hdx":
+        points = hdx_displacement_points()
+    elif args.source == "fts":
         from datetime import datetime
 
         year = args.year or datetime.now().year

@@ -54,7 +54,11 @@ with insert/update/delete triggers on `chunks`. Maintained by
 `scripts/prepare_corpus.py` / `scripts/build_fts_index.py`; searched by
 `sightline_read.corpus.search` (BM25) with a LIKE fallback when absent.
 
-### Curated views (`sightline_read/views.py`)
+### Curated views
+
+- `v_country_displacement` — newest row per country for displacement indicators
+  (`dtm_idp_caseload`, `hdx_idps_total`, `hdx_refugees_hosted`, `hdx_refugees_origin`,
+  `hdx_returnees_total`), used by the funding/displacement tool and the brief. (`sightline_read/views.py`)
 
 | View | Purpose |
 |---|---|

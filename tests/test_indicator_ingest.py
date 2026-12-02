@@ -226,3 +226,88 @@ def test_dtm_no_data_message_is_skipped(monkeypatch):
         }
     ]
     assert dtm_caseload_points(lambda *_a: payload, ["YEM"], "2026-12-01") == []
+
+
+# ── HDX displacement ingest ────────────────────────────────────────────────
+
+
+class _HDXResult:
+    def __init__(self, rows):
+        self.success = True
+        self.data = {"data": rows}
+        self.error = None
+
+
+class _FakeHDXClient:
+    """One country with two periods; the newest period has two demographic rows."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def _rows(self, code):
+        if code != "UKR":
+            return []
+        return [
+            {
+                "location_code": "UKR",
+                "asylum_location_code": "POL",
+                "origin_location_code": "UKR",
+                "population": 100,
+                "reference_period_end": "2024-12-31T23:59:59",
+            },
+            {
+                "location_code": "UKR",
+                "asylum_location_code": "POL",
+                "origin_location_code": "UKR",
+                "population": 3_000_000,
+                "reference_period_end": "2026-06-30T00:00:00",
+            },
+            {
+                "location_code": "UKR",
+                "asylum_location_code": "POL",
+                "origin_location_code": "UKR",
+                "population": 2_000_000,
+                "reference_period_end": "2026-06-30T00:00:00",
+            },
+        ]
+
+    def get_idps_sync(self, limit=10000, offset=0, location_code=None):
+        self.calls += 1
+        return _HDXResult(self._rows(location_code)[offset : offset + limit])
+
+    def get_refugees_sync(self, limit=10000, offset=0, asylum_location_code=None, origin_location_code=None):
+        self.calls += 1
+        return _HDXResult(self._rows(asylum_location_code or origin_location_code)[offset : offset + limit])
+
+
+def test_hdx_displacement_points_sums_newest_period_per_country():
+    from datasources.ingest import hdx_displacement_points
+
+    points = hdx_displacement_points(client=_FakeHDXClient(), countries=("UKR", "SDN"))
+    by_key = {(p.indicator, p.country_iso3): p for p in points}
+    # Newest period (2026-06-30) summed: 3.0M + 2.0M — the older 100 row is ignored.
+    assert by_key[("hdx_idps_total", "UKR")].value == 5_000_000
+    assert by_key[("hdx_idps_total", "UKR")].as_of_date == "2026-06-30"
+    assert by_key[("hdx_idps_total", "UKR")].source_tier == "tier_1_core"
+    assert by_key[("hdx_idps_total", "UKR")].measure_type == "stock"
+    assert by_key[("hdx_refugees_hosted", "UKR")].value == 5_000_000
+    assert by_key[("hdx_refugees_origin", "UKR")].value == 5_000_000
+    assert not any(p.country_iso3 == "SDN" for p in points)
+
+
+def test_hdx_displacement_points_without_data_is_empty():
+    from datasources.ingest import hdx_displacement_points
+
+    class _Failing:
+        success = False
+        data = None
+        error = "no key"
+
+    class _Client:
+        def get_idps_sync(self, **kw):
+            return _Failing()
+
+        def get_refugees_sync(self, **kw):
+            return _Failing()
+
+    assert hdx_displacement_points(client=_Client(), countries=("UKR",)) == []
