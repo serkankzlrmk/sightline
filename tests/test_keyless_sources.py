@@ -104,3 +104,42 @@ def test_unhcr_population_summarise_latest_year():
     assert summary["UKR"]["refugees"] == 500
     assert summary["UKR"]["idps"] == 70
     assert "-" not in summary
+
+
+# ── FIRMS ──────────────────────────────────────────────────────────────────
+
+
+def test_firms_uses_bounding_box_and_falls_back_feeds():
+    from reliefweb_api import firms_client
+
+    class _FirmsResp:
+        def __init__(self, text, status=200):
+            self.text = text
+            self.status_code = status
+
+    class _FirmsSession:
+        def __init__(self):
+            self.urls = []
+
+        def get(self, url):
+            self.urls.append(url)
+            if "VIIRS_SNPP_NRT" in url:
+                return _FirmsResp("latitude,longitude\n")  # header only: no detections
+            return _FirmsResp(
+                "latitude,longitude,acq_date,frp,confidence,satellite\n-3.61,-55.56,2026-11-28,7.6,85,MODIS\n"
+            )
+
+    client = firms_client.FIRMSClient(map_key="KEY123")
+    session = _FirmsSession()
+    client._client = session
+    result = client.get_fires(lat=-5.0, lon=-60.0, radius_km=500, days=9)
+    assert result["ok"] is True
+    assert result["count"] == 1
+    assert result["source"] == "MODIS_NRT"  # fell through from empty VIIRS
+    # Area API shape: /csv/{key}/{source}/{bbox}/dayRange (days clamped to 5)
+    assert "/KEY123/" in session.urls[0]
+    bbox_part = session.urls[0].split("/KEY123/")[1].split("/")
+    assert bbox_part[1].count(",") == 3
+    assert bbox_part[2] == "5"
+    assert client.get_fires(lat=-5.0, lon=-60.0, radius_km=500, days=9)["count"] == 1
+    assert len(session.urls) == 2  # second call served from cache

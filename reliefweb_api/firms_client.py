@@ -92,29 +92,49 @@ class FIRMSClient:
                 self._rl_times = [t for t in self._rl_times if now - t < self._rl_period]
             self._rl_times.append(time.time())
 
-    def get_fires(
-        self, lat: float, lon: float, radius_km: int = 50, days: int = 1, source: str = "VIIRS_SNPP_NRT"
-    ) -> dict:
-        """Koordinat çevresinde aktif yangın/termal anomali ara.
+    FALLBACK_SOURCES = ("VIIRS_SNPP_NRT", "MODIS_NRT", "VIIRS_NOAA20_NRT")
 
-        Döner: {"ok": bool, "fires": [...], "count": int, "error": str?}
-        Her yangın: lat, lon, acq_date, frp, confidence, satellite.
+    FALLBACK_SOURCES = ("VIIRS_SNPP_NRT", "MODIS_NRT", "VIIRS_NOAA20_NRT")
+
+    def get_fires(self, lat: float, lon: float, radius_km: int = 50, days: int = 1, source: str = "") -> dict:
+        """Active fires/thermal anomalies around a coordinate.
+
+        FIRMS' area endpoint takes a bounding box and a 1-5 day window; feeds
+        differ in coverage (a region can be empty in VIIRS while MODIS has
+        detections), so the feed list is tried until one returns rows.
+        Returns {"ok", "fires", "count", "source", "error"?}.
         """
-        cache_key = f"fires:{lat}:{lon}:{radius_km}:{days}:{source}"
+        sources = (source,) if source else self.FALLBACK_SOURCES
+        cache_key = f"fires:{lat}:{lon}:{radius_km}:{days}:{','.join(sources)}"
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
-        url = f"{self.base_url}/{self.map_key}/{source}/{min(days, 10)}/{lat},{lon}/{radius_km}"
+
+        span = max(0.05, float(radius_km) / 111.0)
+        bbox = f"{float(lon) - span:.4f},{float(lat) - span:.4f},{float(lon) + span:.4f},{float(lat) + span:.4f}"
+        day_range = max(1, min(int(days or 1), 5))
+
+        result: dict = {"ok": False, "fires": [], "error": "FIRMS request failed"}
         try:
-            self._rate_limit()
-            resp = self._client.get(url)
-            if resp.status_code == 200 and "latitude" in resp.text:
-                reader = csv.DictReader(io.StringIO(resp.text))
-                rows = list(reader)
+            for candidate in sources:
+                self._rate_limit()
+                resp = self._client.get(f"{self.base_url}/{self.map_key}/{candidate}/{bbox}/{day_range}")
+                if resp.status_code in (401, 403):
+                    result = {
+                        "ok": False,
+                        "fires": [],
+                        "error": f"FIRMS auth error ({resp.status_code}): {resp.text[:150]}",
+                    }
+                    break
+                if resp.status_code != 200 or "latitude" not in resp.text:
+                    continue
+                rows = list(csv.DictReader(io.StringIO(resp.text)))
+                if not rows:
+                    continue
                 fires = [
                     {
-                        "lat": float(r.get("latitude", 0)),
-                        "lon": float(r.get("longitude", 0)),
+                        "lat": float(r.get("latitude") or 0),
+                        "lon": float(r.get("longitude") or 0),
                         "date": r.get("acq_date", ""),
                         "frp": r.get("frp", ""),
                         "confidence": r.get("confidence", ""),
@@ -122,20 +142,15 @@ class FIRMSClient:
                     }
                     for r in rows[:100]
                 ]
-                result = {"ok": True, "fires": fires, "count": len(fires)}
-            elif resp.status_code in (400, 401, 403):
-                result = {
-                    "ok": False,
-                    "fires": [],
-                    "error": f"FIRMS auth/param hatası ({resp.status_code}): {resp.text[:200]}",
-                }
+                result = {"ok": True, "fires": fires, "count": len(fires), "source": candidate}
+                break
             else:
-                result = {"ok": False, "fires": [], "error": f"FIRMS HTTP {resp.status_code}: {resp.text[:200]}"}
+                # Every feed answered but none had detections for this window.
+                result = {"ok": True, "fires": [], "count": 0, "source": sources[-1]}
         except Exception as e:  # noqa: BLE001
             result = {"ok": False, "fires": [], "error": str(e)}
-        # Only successful responses enter the full-TTL cache — caching an
-        # error (transient network/HTTP/auth) would poison every retry for
-        # the whole TTL window (up to 24h for UNHCR).
+        # Only successful responses enter the full-TTL cache — caching an error
+        # (transient network/HTTP/auth) would poison every retry for the TTL.
         if result.get("ok"):
             self._cache.set(cache_key, result)
         return result
