@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, jsonify, make_response, render_template, request
 
 from auth import current_uid, require_auth
 
@@ -35,11 +35,16 @@ def _store():
 
 @consent_bp.route("/app/consent", methods=["GET"])
 def consent_page():
+    """Render the consent screen for an MCP authorization request.
+
+    The response is never cached: an assistant may open this page repeatedly and
+    a stale copy (e.g. the old inline-script version) would show dead buttons.
+    """
     req_id = request.args.get("req", "")
     store = _store()
     auth_request = store.get_request(req_id) if req_id else None
     if not auth_request:
-        return (
+        response = make_response(
             render_template(
                 "consent.html",
                 valid=False,
@@ -50,15 +55,21 @@ def consent_page():
             ),
             400,
         )
+        response.headers["Cache-Control"] = "no-store"
+        return response
     client = store.get_client(auth_request["client_id"])
-    return render_template(
-        "consent.html",
-        valid=True,
-        client_name=(client.client_name if client else "an AI assistant"),
-        scopes=auth_request["scopes"].split(),
-        req_id=req_id,
-        message="",
+    response = make_response(
+        render_template(
+            "consent.html",
+            valid=True,
+            client_name=(client.client_name if client else "an AI assistant"),
+            scopes=auth_request["scopes"].split(),
+            req_id=req_id,
+            message="",
+        )
     )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @consent_bp.route("/api/oauth/consent", methods=["POST"])

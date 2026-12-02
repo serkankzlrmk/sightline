@@ -49,6 +49,12 @@
       </ul>
     </div>
     <div class="err" id="consent-error" hidden></div>
+    <p class="note" id="consent-signed" hidden>
+      Signed in as <b id="consent-email">your account</b>.
+    </p>
+    <div class="actions">
+      <button class="allow" id="consent-signin" type="button">Sign in with Google</button>
+    </div>
     <div class="actions">
       <button class="allow" id="allow" type="button">Allow access</button>
       <button class="deny" id="deny" type="button">Deny</button>
@@ -64,6 +70,7 @@
     <p class="note"><a href="/app">Open Sightline</a></p>
   {% endif %}
 </main>
-<script defer src="/static/consent.js?v=1"></script>
+<script defer src="/static/firebase-config.js"></script>
+<script type="module" src="/static/consent.js?v=2"></script>
 </body>
 </html>
