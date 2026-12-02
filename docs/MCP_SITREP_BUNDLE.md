@@ -35,6 +35,20 @@ client cannot mistake it for a finished report.
 - `check_sitrep_citations` returns the flagged sentences so the model fixes them
   instead of deleting numbers.
 
+## Score the draft (quality tracking)
+
+`score_sitrep_draft(text, sources_json?)` runs two deterministic layers and
+records only the numbers (never the draft text):
+
+- **structure** — the SITREP eval harness (topic coverage, citations present,
+  numeric grounding, sections)
+- **citations** — every sentence containing a number must carry `[n]` or a URL
+
+Combined score = 50/50, passes at ≥70 with citations ≥80. Uncited sentences are
+returned so the model fixes them. Scores land in `sitrep_quality_scores` and are
+summarised for admins at `/api/admin/mcp/sitrep-quality` (average, median, pass
+rate, uncited count) so quality drift is visible over time.
+
 ## Quotas (defaults, env-tunable)
 
 | Tier | Indexed reads/day | Live reads/day | SITREP bundles/day |
@@ -51,6 +65,13 @@ report; a second attempt returns the quota message and suggests using
 Sightline for a higher limit.
 
 Cached responses do not consume quota; a quota denial is audited.
+
+## Requesting a higher limit
+
+The /connect page carries a short request form (name, email, organisation,
+role, what you produce, how much you need). Requests are stored in the growth DB
+and listed at `/api/admin/access-requests`; no call is required, and the free
+1/day limit stays in place until a request is approved.
 
 ## Read everything, write nothing
 

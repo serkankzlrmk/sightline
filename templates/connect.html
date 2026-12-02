@@ -179,6 +179,26 @@
     }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+    .access-box {
+      margin-top: 22px; padding-top: 18px; border-top: 1px dashed var(--line);
+    }
+    .access-box h3 { font-size: 16px; margin: 0 0 4px; }
+    .access-form { display: grid; gap: 10px; margin-top: 12px; }
+    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .access-form label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+    .access-form label.wide { grid-column: 1 / -1; }
+    .access-form input, .access-form textarea, .access-form select {
+      background: #FBF6F5; border: 1px solid var(--line-strong); border-radius: 10px;
+      color: var(--text); padding: 10px 12px; font: inherit; font-size: 14px;
+    }
+    .access-form textarea { resize: vertical; }
+    .access-form .hp { position: absolute; left: -9999px; height: 1px; opacity: 0; }
+    .access-form button { justify-self: start; margin-top: 4px; }
+    .access-form .is-ok { color: var(--ok); }
+    .access-form .is-error { color: #B42318; }
+    @media (max-width: 640px) {
+      .field-row { grid-template-columns: 1fr; }
+    }
     @media (max-width: 860px) {
       .grid { grid-template-columns: 1fr; }
       .wrap { padding: 6px 16px 56px; }
@@ -424,8 +444,38 @@
           sentences come back for fixing; a score of 80+ passes.</p></li>
       </ol>
       <p class="hint" style="margin-top:6px">Free tier: <strong>1 SITREP bundle per day</strong>.
-      Reading is generous (500 indexed + 30 live requests/day). Need more? Contact
-      <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.</p>
+      Reading is generous (500 indexed + 30 live requests/day).</p>
+
+      <div class="access-box" id="access-box">
+        <h3>Need more than one SITREP a day?</h3>
+        <p class="hint">Tell us what you produce and we will raise the limit for your account.
+        One short form, no call required.</p>
+        <form class="access-form" id="access-form" data-endpoint="/api/access-requests">
+          <div class="field-row">
+            <label>Name<input name="name" maxlength="120" autocomplete="name"></label>
+            <label>Work email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+          </div>
+          <div class="field-row">
+            <label>Organisation<input name="organization" maxlength="160" autocomplete="organization"></label>
+            <label>Role<input name="role" maxlength="120" autocomplete="organization-title"></label>
+          </div>
+          <label class="wide">What do you need to produce?
+            <textarea name="use_case" rows="3" required minlength="10" maxlength="2000"
+              placeholder="e.g. weekly SITREPs for 4 countries, donor proposals with cited needs figures."></textarea>
+          </label>
+          <label class="wide">How much do you need?
+            <select name="requested">
+              <option value="bundle_5_per_day">5 SITREP bundles per day</option>
+              <option value="bundle_20_per_day">20 SITREP bundles per day</option>
+              <option value="organisation">Team / organisation access</option>
+              <option value="other">Something else</option>
+            </select>
+          </label>
+          <input type="text" name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
+          <button class="btn btn-primary" type="submit">Request access</button>
+          <p class="hint" id="access-status" role="status" aria-live="polite"></p>
+        </form>
+      </div>
     </div>
   </div>
 

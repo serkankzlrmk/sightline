@@ -225,6 +225,13 @@ checks and resources/prompts).
   BYOK 10/day; read quotas raised (500 index / 30 live) because local reads have
   no upstream cost. docs/MCP_SITREP_BUNDLE.md documents the contract and the
   deliberate decision not to expose raw database access.
+- 2026-12-02 — **Draft scoring + quota requests**: `score_sitrep_draft`
+  combines the SITREP eval harness with the deterministic citation audit and
+  stores only scores (`sitrep_quality_scores`, admin summary at
+  `/api/admin/mcp/sitrep-quality`); `/connect` gained a trackable quota-increase
+  form posting to `/api/access-requests` (stored in the growth DB, admin listing
+  at `/api/admin/access-requests`). Bundle responses now include remaining quota
+  and the reset time.
 - Next: **prod rollout** (needs owner approval to push): run
   `scripts/preflight_deploy.py --remote` after deploy, `prepare_corpus.py` for
   the real corpus, then the real connector tests and directory submissions.

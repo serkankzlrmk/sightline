@@ -169,6 +169,9 @@ def create_app(settings: Settings | None = None) -> FastMCP:
     api_keys.configure(settings.oauth_db_path)
     quota.configure(settings.events_db_path)
     audit.configure(settings.events_db_path)
+    from mcp_server import quality_log
+
+    quality_log.configure(settings.events_db_path)
     from datasources import indicators as indicator_store
     from sightline_read import corpus as read_corpus
 

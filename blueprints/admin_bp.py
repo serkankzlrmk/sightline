@@ -704,6 +704,41 @@ def admin_indicator_latest():
     return jsonify({"count": len(rows), "points": rows})
 
 
+@admin_bp.route("/mcp/sitrep-quality", methods=["GET"])
+@require_admin
+def api_admin_sitrep_quality():
+    """Score distribution of SITREP drafts submitted by assistants (no text stored)."""
+    import os
+
+    from mcp_server import quality_log
+
+    try:
+        quality_log.configure(os.getenv("MCP_EVENTS_DB_PATH", "/app/mcpdata/mcp_events.db"))
+        days = int(request.args.get("days", 30))
+        return jsonify(quality_log.summary(days=days))
+    except Exception as exc:  # noqa: BLE001
+        logger.error("api_admin_sitrep_quality failed: %s", exc, exc_info=True)
+        return jsonify({"error": "Failed to load SITREP quality summary"}), 500
+
+
+@admin_bp.route("/access-requests", methods=["GET"])
+@require_admin
+def api_admin_access_requests():
+    """Quota-increase requests captured on /connect (newest first)."""
+    from growth import access_requests
+
+    try:
+        return jsonify(
+            {
+                "requests": access_requests.list_requests(limit=int(request.args.get("limit", 100))),
+                "total": access_requests.count(),
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.error("api_admin_access_requests failed: %s", exc, exc_info=True)
+        return jsonify({"error": "Failed to load access requests"}), 500
+
+
 @admin_bp.route("/data-quality/scorecard", methods=["GET"])
 @require_admin
 def api_admin_data_quality_scorecard():

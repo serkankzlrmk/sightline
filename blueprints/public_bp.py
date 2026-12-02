@@ -42,6 +42,40 @@ def _lead_allowed(ip: str) -> bool:
         return True
 
 
+@public_bp.route("/access-requests", methods=["POST"])
+def submit_access_request():
+    """Assistants' users ask for a higher SITREP bundle quota."""
+    from growth import access_requests
+
+    ip = request.remote_addr or "0.0.0.0"
+    if not _lead_allowed(ip):
+        return jsonify({"error": "Too many requests"}), 429
+    data = request.get_json(silent=True) or {}
+    if str(data.get("website") or "").strip():
+        return jsonify({"ok": True})  # honeypot
+    ok = access_requests.add_request(
+        email=data.get("email", ""),
+        name=data.get("name", ""),
+        organization=data.get("organization", ""),
+        role=data.get("role", ""),
+        use_case=data.get("use_case", ""),
+        requested=data.get("requested", ""),
+        source=str(data.get("source") or "connect_page")[:120],
+    )
+    if not ok:
+        return (
+            jsonify(
+                {
+                    "error": "A valid email and a short description of what you need "
+                    "(at least 10 characters) are required."
+                }
+            ),
+            400,
+        )
+    _log_event("anon", "access_request", {"source": str(data.get("source") or "")[:80]})
+    return jsonify({"ok": True})
+
+
 @public_bp.route("/leads", methods=["POST"])
 def submit_lead():
     """Consent-based lead capture (no email sent in this phase)."""

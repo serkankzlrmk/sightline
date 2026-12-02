@@ -12,6 +12,7 @@ If a future requirement needs LLM judgement, it belongs in an MCP **prompt**
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Literal
 
@@ -20,6 +21,8 @@ from mcp.server.fastmcp import Context
 from mcp_server import audit, quota
 from mcp_server.identity import context_identity
 from mcp_server.settings import Settings
+
+logger = logging.getLogger(__name__)
 
 Donor = Literal["ECHO", "USAID", "OCHA", "Generic", "USAID_BHA", "OCHA_CBPF"]
 
@@ -314,6 +317,77 @@ def register(app, settings: Settings) -> None:
             status="ok",
         )
         return json.dumps(payload, ensure_ascii=False)
+
+    @app.tool(
+        description=(
+            "Score a draft SITREP end-to-end: structural coverage via Sightline's SITREP eval "
+            "harness plus citation discipline (every number needs a source). Returns the combined "
+            "score (0-100), both components, the uncited sentences to fix and a pass flag "
+            "(>=70 and citations >=80). Pass sources_json with the URLs you used so the citation "
+            "checks can verify them. Only scores are stored — never the draft text."
+        )
+    )
+    def score_sitrep_draft(ctx: Context, text: str, sources_json: str = "") -> str:
+        """Args:
+        text: the drafted SITREP (markdown or plain text).
+        sources_json: optional JSON array of source URLs used, e.g. ["https://reliefweb.int/node/1"].
+        """
+        uid, client, tier, _byok = context_identity(ctx, settings)
+        decision = quota.check_and_consume(uid, quota.GROUP_INDEX, tier=tier)
+        if not decision.allowed:
+            return json.dumps({"ok": False, "error": decision.message})
+        try:
+            import json as _json
+
+            from mcp_server import quality_log
+            from sitrep_eval.harness import evaluate
+
+            urls: list[str] = []
+            if sources_json.strip():
+                parsed = _json.loads(sources_json)
+                if isinstance(parsed, list):
+                    urls = [str(u) for u in parsed if isinstance(u, str)]
+            artifact = {
+                "summary": text,
+                "narrative_sources": {str(i): {"url": url} for i, url in enumerate(urls)},
+            }
+            report = evaluate(artifact)
+            audit = citation_audit(text)
+            harness_score = round(float(report.score), 1)
+            citation_score = float(audit["score"])
+            final = round(0.5 * harness_score + 0.5 * citation_score, 1)
+            passed = final >= 70.0 and audit["pass"]
+            try:
+                quality_log.record(
+                    uid=uid,
+                    client=client,
+                    score=final,
+                    harness_score=harness_score,
+                    citation_score=citation_score,
+                    numeric_sentences=audit["numeric_sentences"],
+                    uncited_sentences=len(audit["uncited"]),
+                    passed=passed,
+                )
+            except Exception as exc:  # noqa: BLE001 — scoring must not fail on logging
+                logger.warning("quality score not stored: %s", exc)
+            return json.dumps(
+                {
+                    "ok": True,
+                    "score": final,
+                    "passed": passed,
+                    "components": {
+                        "structure_score": harness_score,
+                        "citation_score": citation_score,
+                    },
+                    "uncited_sentences": audit["uncited"],
+                    "numeric_sentences": audit["numeric_sentences"],
+                    "structure": report.as_dict(),
+                    "note": "Only scores are stored; the draft text is never saved.",
+                },
+                ensure_ascii=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"ok": False, "error": f"scoring failed: {type(exc).__name__}: {exc}"[:300]})
 
     @app.tool(
         description=(

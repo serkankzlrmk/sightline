@@ -246,3 +246,45 @@ def test_browse_corpus_filters_and_paginates(app_with_corpus):
     assert page["next_offset"] is None
     empty = _call(app_with_corpus, "browse_corpus", {"publisher": "NOPE"})
     assert empty["total"] == 0 and empty["data"] == []
+
+
+def test_score_sitrep_draft_combines_structure_and_citations(app_with_corpus, tmp_path, monkeypatch):
+    from mcp_server import quality_log
+
+    quality_log.configure(str(tmp_path / "mcp_events.db"))
+    quality_log.reset_schema_cache()
+    draft = (
+        "Situation overview: 8.9 million people are displaced [1]. "
+        "Needs rose sharply this quarter [2]. Funding covers 42% of requirements [1]. "
+        "Response and access remain constrained by insecurity [2]."
+    )
+    payload = _call(
+        app_with_corpus,
+        "score_sitrep_draft",
+        {"text": draft, "sources_json": '["https://reliefweb.int/node/1","https://reliefweb.int/node/2"]'},
+    )
+    assert payload["ok"] is True
+    assert 0 <= payload["score"] <= 100
+    assert payload["components"]["citation_score"] == 100
+    assert payload["numeric_sentences"] >= 2
+    assert payload["uncited_sentences"] == []
+    summary = quality_log.summary(days=1)
+    assert summary["submissions"] == 1
+    assert summary["average_citation_score"] == 100
+    quality_log.configure("")
+
+
+def test_score_sitrep_draft_flags_uncited_numbers(app_with_corpus, tmp_path, monkeypatch):
+    from mcp_server import quality_log
+
+    quality_log.configure(str(tmp_path / "mcp_events2.db"))
+    quality_log.reset_schema_cache()
+    payload = _call(
+        app_with_corpus,
+        "score_sitrep_draft",
+        {"text": "Displacement reached 8.9 million people. Funding is 42% covered."},
+    )
+    assert payload["ok"] is True
+    assert payload["passed"] is False
+    assert len(payload["uncited_sentences"]) == 2
+    quality_log.configure("")

@@ -52,6 +52,58 @@
   }
   if (initial) activate(initial);
 
+
+  // ── Quota/access request form ──────────────────────────────────────────
+  var accessForm = document.getElementById('access-form');
+  var accessStatus = document.getElementById('access-status');
+  if (accessForm) {
+    accessForm.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var button = accessForm.querySelector('button[type="submit"]');
+      var payload = {};
+      Array.prototype.forEach.call(accessForm.elements, function (el) {
+        if (el.name) payload[el.name] = el.value;
+      });
+      function say(text, kind) {
+        if (!accessStatus) return;
+        accessStatus.textContent = text;
+        accessStatus.classList.remove('is-ok', 'is-error');
+        if (kind) accessStatus.classList.add(kind);
+      }
+      if (typeof button !== 'undefined' && button) button.disabled = true;
+      say('Sending…');
+      fetch(accessForm.getAttribute('data-endpoint') || '/api/access-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+        .then(function (resp) {
+          return resp.json().catch(function () {
+            return {};
+          }).then(function (body) {
+            return { ok: resp.ok, body: body };
+          });
+        })
+        .then(function (result) {
+          if (result.ok && result.body.ok) {
+            say('Request received — we will reply to your email.', 'is-ok');
+            accessForm.reset();
+            if (typeof window.sightlineTrack === 'function') {
+              window.sightlineTrack('access_request', { requested: payload.requested || '' });
+            }
+          } else {
+            say(result.body.error || 'Could not send the request. Try again.', 'is-error');
+          }
+        })
+        .catch(function () {
+          say('Network error. Check your connection and retry.', 'is-error');
+        })
+        .finally(function () {
+          if (typeof button !== 'undefined' && button) button.disabled = false;
+        });
+    });
+  }
+
   // ── Copy ────────────────────────────────────────────────────────────────
   function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
