@@ -243,6 +243,11 @@ def hdx_displacement_points(client=None, countries: tuple[str, ...] | None = Non
             lambda c, **kw: client.get_refugees_sync(origin_location_code=c, **kw),
             "persons of concern originating from the country",
         ),
+        (
+            "hdx_returnees_total",
+            lambda c, **kw: client.get_returnees_sync(origin_location_code=c, **kw),
+            "returnees whose origin is the country",
+        ),
     )
     for code in countries:
         for indicator, call, note in jobs:

@@ -56,6 +56,9 @@ with insert/update/delete triggers on `chunks`. Maintained by
 
 ### Curated views
 
+- `v_country_indicator_overview` — one row per country: funding requirements,
+  IDPs (DTM/HDX), refugees hosted/origin, returnees, latest as-of and source count.
+- `v_indicator_freshness` — per source/indicator: countries, latest as-of, age in days.
 - `v_country_displacement` — newest row per country for displacement indicators
   (`dtm_idp_caseload`, `hdx_idps_total`, `hdx_refugees_hosted`, `hdx_refugees_origin`,
   `hdx_returnees_total`), used by the funding/displacement tool and the brief. (`sightline_read/views.py`)

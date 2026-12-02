@@ -190,3 +190,43 @@ def client_fixture_factory():
 
     server.app.config["TESTING"] = True
     return lambda: server.app.test_client()
+
+
+def test_indicator_row_staleness_gate(tmp_path, monkeypatch):
+    """A current-looking source can still hide a rotted indicator."""
+    import os
+    import sqlite3
+
+    from datasources import indicators, quality
+
+    db = tmp_path / "indicators.db"
+    monkeypatch.setenv("INDICATORS_DB_PATH", str(db))
+    indicators.configure(str(db))
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS indicator_points (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, indicator TEXT,
+                country_iso3 TEXT, admin_pcode TEXT DEFAULT '', measure_type TEXT,
+                value REAL, unit TEXT, source_tier TEXT, as_of_date TEXT,
+                round TEXT DEFAULT '', value_text TEXT DEFAULT '', meta TEXT DEFAULT '{}'
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO indicator_points (source, indicator, country_iso3, measure_type, "
+            "value, unit, source_tier, as_of_date) VALUES "
+            "('hdx','hdx_returnees_total','AFG','stock',1,'individuals','tier_1_core','2020-01-01')"
+        )
+        conn.execute("CREATE VIEW v_latest_indicator AS SELECT * FROM indicator_points")
+        conn.execute(
+            "CREATE VIEW v_indicator_freshness AS SELECT source, indicator, "
+            "COUNT(DISTINCT country_iso3) AS countries, MAX(as_of_date) AS latest_as_of, "
+            "CAST(julianday('now') - julianday(MAX(as_of_date)) AS INTEGER) AS age_days "
+            "FROM indicator_points GROUP BY source, indicator"
+        )
+    stale = quality.stale_indicator_rows(max_days=365)
+    assert stale and stale[0]["indicator"] == "hdx_returnees_total"
+    assert quality.stale_indicator_rows(max_days=100000) == []
+    os.environ.pop("INDICATORS_DB_PATH", None)
+    indicators.configure("")

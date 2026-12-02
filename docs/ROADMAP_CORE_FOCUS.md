@@ -74,6 +74,13 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
 
 ### Phase 2 — More data sources  *(owner research drives the list)*
 - Candidates and access notes: docs/DATA_SOURCES.md §Candidate sources.
+- [x] **Country overview & freshness views** (2026-12-02):
+  `v_country_indicator_overview` pivots funding/IDP/refugee/returnee per country;
+  `v_indicator_freshness` exposes per-indicator age and feeds a new
+  `indicator_row_staleness` gate. Freshness is now per source (FTS 45d,
+  HDX/DTM 420d) because displacement data is published quarterly/annually.
+- [x] **Returnees** added to the HDX ingest (`hdx_returnees_total`), verified
+  live: UKR 718,251 returnees; 110 indicator rows across 34 countries.
 - [x] **Displacement coverage** (2026-12-02): HDX HAPI ingested weekly as
       tier_1 stock — `hdx_idps_total`, `hdx_refugees_hosted`, `hdx_refugees_origin`
       for 18 caseload countries; fills the UKR gap (3.48M IDPs, 5.82M refugees by

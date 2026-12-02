@@ -236,16 +236,26 @@ def evaluate(snapshot: dict, indicators: dict) -> list[dict]:
         + ("" if snapshot.get("fts_available") else " (index missing — run scripts/build_fts_index.py)"),
     )
 
-    max_ind_stale = _env_int("DQ_MAX_INDICATOR_STALE_DAYS", 45)
     stale = indicators.get("stale_sources", []) if isinstance(indicators, dict) else []
     add(
         "indicator_freshness",
         not stale,
-        f"all indicator sources current (max age {max_ind_stale} days)"
+        "all indicator sources within their per-source freshness window"
         if not stale
-        else f"{len(stale)} source(s) older than {max_ind_stale} days: "
-        + ", ".join(f"{s.get('source')}@{s.get('latest')}" for s in stale[:5]),
+        else f"{len(stale)} source(s) past their freshness window: "
+        + ", ".join(f"{s.get('source')}@{s.get('latest')} (max {s.get('max_days', '?')}d)" for s in stale[:5]),
     )
+    max_row_days = _env_int("DQ_MAX_INDICATOR_ROW_STALE_DAYS", 365)
+    stale_rows = stale_indicator_rows(max_row_days)
+    add(
+        "indicator_row_staleness",
+        not stale_rows,
+        f"no indicator older than {max_row_days} days"
+        if not stale_rows
+        else f"{len(stale_rows)} indicator(s) older than {max_row_days} days: "
+        + ", ".join(f"{r.get('indicator')}@{r.get('latest_as_of')}" for r in stale_rows[:5]),
+    )
+
     conflicts = indicators.get("tier_conflicts", 0) if isinstance(indicators, dict) else 0
     add(
         "indicator_tier_conflicts",
@@ -253,6 +263,30 @@ def evaluate(snapshot: dict, indicators: dict) -> list[dict]:
         f"{conflicts} cross-tier conflict(s) needing adjudication",
     )
     return checks
+
+
+def stale_indicator_rows(max_days: int = 365) -> list[dict]:
+    """Indicators whose newest reading is older than max_days (ages in days)."""
+    import sqlite3
+
+    from datasources import indicators as _ind
+
+    try:
+        conn = sqlite3.connect(_ind.db_path(), timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            return [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT source, indicator, latest_as_of, age_days FROM v_indicator_freshness "
+                    "WHERE age_days > ? ORDER BY age_days DESC",
+                    (max_days,),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 — missing indicator DB is handled elsewhere
+        return []
 
 
 def report(*, db_path: str | None = None) -> dict:

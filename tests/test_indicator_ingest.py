@@ -279,6 +279,10 @@ class _FakeHDXClient:
         self.calls += 1
         return _HDXResult(self._rows(asylum_location_code or origin_location_code)[offset : offset + limit])
 
+    def get_returnees_sync(self, limit=10000, offset=0, origin_location_code=None):
+        self.calls += 1
+        return _HDXResult(self._rows(origin_location_code)[offset : offset + limit])
+
 
 def test_hdx_displacement_points_sums_newest_period_per_country():
     from datasources.ingest import hdx_displacement_points
@@ -292,6 +296,7 @@ def test_hdx_displacement_points_sums_newest_period_per_country():
     assert by_key[("hdx_idps_total", "UKR")].measure_type == "stock"
     assert by_key[("hdx_refugees_hosted", "UKR")].value == 5_000_000
     assert by_key[("hdx_refugees_origin", "UKR")].value == 5_000_000
+    assert by_key[("hdx_returnees_total", "UKR")].value == 5_000_000
     assert not any(p.country_iso3 == "SDN" for p in points)
 
 
@@ -308,6 +313,9 @@ def test_hdx_displacement_points_without_data_is_empty():
             return _Failing()
 
         def get_refugees_sync(self, **kw):
+            return _Failing()
+
+        def get_returnees_sync(self, **kw):
             return _Failing()
 
     assert hdx_displacement_points(client=_Client(), countries=("UKR",)) == []

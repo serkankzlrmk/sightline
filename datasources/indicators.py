@@ -130,6 +130,32 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                 'hdx_refugees_hosted', 'hdx_refugees_origin', 'hdx_returnees_total'
             );
 
+            -- One row per country: the numbers the read layer/brief needs, pivoted.
+            CREATE VIEW IF NOT EXISTS v_country_indicator_overview AS
+            SELECT
+                country_iso3,
+                MAX(CASE WHEN indicator = 'fts_requirements_revised' THEN value END) AS funding_requirements_usd,
+                MAX(CASE WHEN indicator = 'dtm_idp_caseload' THEN value END) AS idp_dtm,
+                MAX(CASE WHEN indicator = 'hdx_idps_total' THEN value END) AS idp_hdx,
+                MAX(CASE WHEN indicator = 'hdx_refugees_origin' THEN value END) AS refugees_origin,
+                MAX(CASE WHEN indicator = 'hdx_refugees_hosted' THEN value END) AS refugees_hosted,
+                MAX(CASE WHEN indicator = 'hdx_returnees_total' THEN value END) AS returnees,
+                MAX(as_of_date) AS latest_as_of,
+                COUNT(DISTINCT source) AS sources
+            FROM v_latest_indicator
+            GROUP BY country_iso3;
+
+            -- Per source/indicator freshness: how old is the newest reading?
+            CREATE VIEW IF NOT EXISTS v_indicator_freshness AS
+            SELECT
+                source,
+                indicator,
+                COUNT(DISTINCT country_iso3) AS countries,
+                MAX(as_of_date) AS latest_as_of,
+                CAST(julianday('now') - julianday(MAX(as_of_date)) AS INTEGER) AS age_days
+            FROM indicator_points
+            GROUP BY source, indicator;
+
             -- Latest point per (source, indicator, place, round): what reports
             -- and the agent read. Never aggregates across tiers.
             CREATE VIEW IF NOT EXISTS v_latest_indicator AS
@@ -352,6 +378,28 @@ def summary() -> dict:
         conn.close()
 
 
+DEFAULT_SOURCE_STALE_DAYS = {"fts": 45, "hdx": 420, "iom_dtm": 420}
+
+
+def source_stale_thresholds(default_days: int = 30) -> dict[str, int]:
+    """Per-source freshness thresholds (JSON env, else sensible defaults).
+
+    Funding plans (FTS) are refreshed constantly; displacement (HDX/DTM) is
+    published quarterly/annually, so a single 45-day rule would fail every week.
+    """
+    import json as _json
+    import os as _os
+
+    raw = _os.getenv("DQ_SOURCE_STALE_DAYS", "").strip()
+    merged = dict(DEFAULT_SOURCE_STALE_DAYS)
+    if raw:
+        try:
+            merged.update({str(k): int(v) for k, v in _json.loads(raw).items()})
+        except (ValueError, TypeError):
+            pass
+    return merged
+
+
 def quality_report(stale_days: int = 30) -> dict:
     """Data-quality snapshot: stale points, missing p-codes, tier conflicts.
 
@@ -362,15 +410,17 @@ def quality_report(stale_days: int = 30) -> dict:
     """
     conn = _connect()
     try:
-        cutoff = date.today().toordinal() - int(stale_days)
+        thresholds = source_stale_thresholds(default_days=int(stale_days))
         stale = []
         for r in conn.execute("SELECT source, MAX(as_of_date) AS latest FROM indicator_points GROUP BY source"):
             latest = r["latest"] or ""
+            limit = int(thresholds.get(r["source"], stale_days))
+            cutoff = date.today().toordinal() - limit
             try:
                 if date.fromisoformat(latest).toordinal() < cutoff:
-                    stale.append({"source": r["source"], "latest": latest})
+                    stale.append({"source": r["source"], "latest": latest, "max_days": limit})
             except ValueError:
-                stale.append({"source": r["source"], "latest": latest})
+                stale.append({"source": r["source"], "latest": latest, "max_days": limit})
         missing_pcode = conn.execute("SELECT COUNT(*) AS c FROM indicator_points WHERE admin_pcode = ''").fetchone()[
             "c"
         ]
