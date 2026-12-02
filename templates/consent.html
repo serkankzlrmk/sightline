@@ -29,7 +29,7 @@
   a { color:#7fb0ff; }
 </style>
 </head>
-<body>
+<body data-consent-req="{{ req_id if valid else '' }}" data-consent-api="/api/oauth/consent">
 <main class="card">
   <h1>Connect an AI assistant to Sightline</h1>
   {% if valid %}
@@ -48,10 +48,12 @@
         {% endfor %}
       </ul>
     </div>
+    <div class="err" id="consent-error" hidden></div>
     <div class="actions">
-      <button class="allow" id="allow">Allow access</button>
-      <button class="deny" id="deny">Deny</button>
+      <button class="allow" id="allow" type="button">Allow access</button>
+      <button class="deny" id="deny" type="button">Deny</button>
     </div>
+    <p class="note" id="consent-status" role="status" aria-live="polite"></p>
     <p class="note">
       Sightline logs which tools are called and with which parameters. Your conversation
       with the assistant is never sent to Sightline. You can disconnect at any time from
@@ -62,53 +64,6 @@
     <p class="note"><a href="/app">Open Sightline</a></p>
   {% endif %}
 </main>
-{% if valid %}
-<script>
-  const REQ = {{ req_id|tojson }};
-  const status = document.createElement('p');
-  status.className = 'note';
-  status.setAttribute('role', 'status');
-
-  async function decide(decision) {
-    const token = localStorage.getItem('id_token') || '';
-    if (!token) {
-      const box = document.createElement('div');
-      box.className = 'err';
-      box.innerHTML = 'You need to be signed in to Sightline first. ' +
-        '<a href="/app">Open the app</a>, sign in, then start the connection again.';
-      document.querySelector('.card').prepend(box);
-      return;
-    }
-    document.getElementById('allow').disabled = true;
-    document.getElementById('deny').disabled = true;
-    status.textContent = 'Working…';
-    document.querySelector('.card').appendChild(status);
-    try {
-      const r = await fetch('/api/oauth/consent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
-        body: JSON.stringify({ req: REQ, decision: decision })
-      });
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok || !body.redirect_url) {
-        throw new Error(body.error || ('HTTP ' + r.status));
-      }
-      window.location.replace(body.redirect_url);
-    } catch (e) {
-      status.textContent = '';
-      const box = document.createElement('div');
-      box.className = 'err';
-      box.textContent = 'Could not complete the authorization (' + e.message + '). ' +
-        'Close this window and try connecting again.';
-      document.querySelector('.card').prepend(box);
-      document.getElementById('allow').disabled = false;
-      document.getElementById('deny').disabled = false;
-    }
-  }
-
-  document.getElementById('allow').addEventListener('click', () => decide('allow'));
-  document.getElementById('deny').addEventListener('click', () => decide('deny'));
-</script>
-{% endif %}
+<script defer src="/static/consent.js?v=1"></script>
 </body>
 </html>

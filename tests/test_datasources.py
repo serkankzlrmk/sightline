@@ -307,9 +307,12 @@ def test_indicator_tier_filter_and_no_blending(ind):
 
 
 def test_indicator_summary_and_quality(ind):
+    from datetime import date, timedelta
+
+    recent = (date.today() - timedelta(days=5)).isoformat()
     ind.store_points(
         [
-            _point(),
+            _point(as_of_date=recent),
             _point(
                 source="gdelt",
                 source_tier="tier_3_telemetry",

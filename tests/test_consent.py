@@ -48,6 +48,25 @@ def test_consent_page_lists_client_and_scopes(client, oauth_db):
     assert request_id in html
 
 
+def test_consent_page_uses_external_script_for_csp(client, oauth_db):
+    """The site CSP is script-src 'self': inline JS is blocked, so the consent flow
+    must live in /static/consent.js and the request id must travel via data attrs."""
+    request_id, _ = _pending_request(oauth_db)
+    html = client.get(f"/app/consent?req={request_id}").data.decode()
+    assert "<script" in html and "/static/consent.js" in html
+    assert "localStorage" not in html  # no inline logic
+    assert 'data-consent-req="' + request_id + '"' in html
+    # The static file is actually served.
+    static = client.get("/static/consent.js")
+    assert static.status_code == 200
+    assert "data-consent-req" in static.data.decode()
+
+
+def test_consent_page_marks_invalid_requests_without_script(client, oauth_db):
+    html = client.get("/app/consent?req=expired").data.decode()
+    assert 'data-consent-req=""' in html
+
+
 def test_consent_page_expired_request(client, oauth_db):
     r = client.get("/app/consent?req=does-not-exist")
     assert r.status_code == 400
