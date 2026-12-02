@@ -258,6 +258,32 @@ def test_sitrep_artifacts(tmp_path, monkeypatch):
     assert reports.get_sitrep("../etc/passwd") is None
 
 
+def test_country_brief_redirects_artifact_when_output_is_read_only(tmp_path, monkeypatch):
+    """The MCP container mounts the output volume read-only; the generator's
+    artifact write must be redirected to a writable temp dir instead of failing."""
+    from sitrep import country_summary as cs_mod
+    from sightline_read import briefs
+
+    ro_dir = tmp_path / "readonly"
+    ro_dir.mkdir()
+    ro_dir.chmod(0o500)
+    monkeypatch.setattr(cs_mod, "COUNTRY_SUMMARY_DIR", ro_dir / "country_summaries")
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+
+    def fake_generate(name, force_hdx=False):
+        # Mirrors the real generator: it persists its artifact.
+        (cs_mod.COUNTRY_SUMMARY_DIR / f"{name}.json").write_text("{}", encoding="utf-8")
+        return {"country": name, "iso3": "UKR", "severity": "high"}
+
+    monkeypatch.setattr("sitrep.country_summary.generate_country_summary", fake_generate)
+    briefs._CACHE.clear()
+    result = briefs.country_brief("UKR")
+    assert result["ok"] is True
+    assert result["brief"]["severity"] == "high"
+    assert cs_mod.COUNTRY_SUMMARY_DIR.name == "sightline_country_summaries"
+    assert cs_mod.COUNTRY_SUMMARY_DIR.exists()
+
+
 def test_country_brief_maps_iso3_and_reports_missing_data(monkeypatch):
     """generate_country_summary expects a country NAME; None means 'no data yet'."""
     from sightline_read import briefs

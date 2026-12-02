@@ -12,7 +12,10 @@ structured error so an LLM can explain them instead of seeing a stack trace.
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
 import threading
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +63,20 @@ def country_brief(country: str) -> dict:
                 "brief": None,
                 "error": f"unknown ISO3 code {iso!r}",
             }
+        # The MCP container mounts the output volume read-only; the generator
+        # persists its artifact, which would raise OSError there. Redirect the
+        # artifact directory to a writable temp path when that happens.
+        from sitrep import country_summary as _cs
+
+        try:
+            _cs.COUNTRY_SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
+            writable = os.access(_cs.COUNTRY_SUMMARY_DIR, os.W_OK)
+        except OSError:
+            writable = False
+        if not writable:
+            _tmp = Path(tempfile.gettempdir()) / "sightline_country_summaries"
+            _tmp.mkdir(parents=True, exist_ok=True)
+            _cs.COUNTRY_SUMMARY_DIR = _tmp
         brief = generate_country_summary(name)
         if brief is None:
             return {
