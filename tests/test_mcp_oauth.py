@@ -10,6 +10,7 @@ import asyncio
 import base64
 import hashlib
 import secrets
+from urllib.parse import urlencode
 
 import httpx
 import pytest
@@ -108,7 +109,11 @@ def test_authorization_server_metadata(oauth_env):
     body = _run(None, lambda c: c.get("/.well-known/oauth-authorization-server")).json()
     assert body["code_challenge_methods_supported"] == ["S256"]
     assert body["response_types_supported"] == ["code"]
-    assert body["token_endpoint_auth_methods_supported"] == ["none"]
+    assert body["token_endpoint_auth_methods_supported"] == [
+        "none",
+        "client_secret_post",
+        "client_secret_basic",
+    ]
     assert body["revocation_endpoint"].endswith("/oauth/revoke")
 
 
@@ -127,6 +132,72 @@ def test_dcr_rejects_unknown_callback(oauth_env):
     r = _run(None, lambda c: _register(c, redirect_uri="https://evil.example/cb"))
     assert r.status_code == 400
     assert r.json()["error"] == "invalid_redirect_uri"
+
+
+def test_static_client_authorize_and_token(oauth_env, monkeypatch):
+    """Gemini cannot do DCR: it pastes a pre-registered client id + secret.
+    The static client reaches the consent page and exchanges a code with PKCE."""
+    import base64
+
+    monkeypatch.setenv("MCP_OAUTH_STATIC_CLIENT_SECRET", "s3cret-value")
+    monkeypatch.setenv("MCP_OAUTH_STATIC_CLIENT_ID", "sightline-gemini")
+    monkeypatch.setenv("MCP_OAUTH_STATIC_REDIRECT_HOSTS", "googleusercontent.com,google.com")
+
+    def run(client):
+        q = urlencode(
+            {
+                "response_type": "code",
+                "client_id": "sightline-gemini",
+                "redirect_uri": "https://oauth-redirect.googleusercontent.com/r/sightline",
+                "code_challenge": "challenge123",
+                "code_challenge_method": "S256",
+                "state": "st",
+            }
+        )
+        return client.get(f"/oauth/authorize?{q}", follow_redirects=False)
+
+    r = _run(None, run)
+    assert r.status_code == 302
+    assert "/app/consent?req=" in r.headers["location"]
+
+    # Wrong host must be rejected for the static client.
+    def bad_host(client):
+        q = urlencode(
+            {
+                "response_type": "code",
+                "client_id": "sightline-gemini",
+                "redirect_uri": "https://evil.example/cb",
+                "code_challenge": "challenge123",
+                "code_challenge_method": "S256",
+            }
+        )
+        return client.get(f"/oauth/authorize?{q}", follow_redirects=False)
+
+    assert _run(None, bad_host).status_code == 400
+
+    # Token endpoint: wrong secret rejected, correct secret accepted (Basic auth).
+    def token_exchange(client, secret, basic=False):
+        if basic:
+            raw = base64.b64encode(f"sightline-gemini:{secret}".encode()).decode()
+            headers = {"Authorization": f"Basic {raw}"}
+            data = {"grant_type": "authorization_code", "code": "nope", "redirect_uri": "x", "code_verifier": "v"}
+        else:
+            headers = {}
+            data = {
+                "grant_type": "authorization_code",
+                "client_id": "sightline-gemini",
+                "client_secret": secret,
+                "code": "nope",
+                "redirect_uri": "x",
+                "code_verifier": "v",
+            }
+        return client.post("/oauth/token", data=data, headers=headers)
+
+    assert _run(None, lambda c: token_exchange(c, "wrong")).status_code == 401
+    # Correct secret passes authentication and then fails on the bogus code.
+    ok = _run(None, lambda c: token_exchange(c, "s3cret-value"))
+    assert ok.status_code == 400  # invalid_grant, not invalid_client
+    assert "invalid_grant" in ok.text
 
 
 def test_dcr_accepts_chatgpt_and_claude_hosts(oauth_env):

@@ -43,6 +43,20 @@ class Settings:
     host: str = field(default_factory=lambda: os.getenv("MCP_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: _env_int("MCP_PORT", 8000))
     path: str = field(default_factory=lambda: os.getenv("MCP_PATH", "/mcp"))
+    # Optional pre-registered OAuth client for assistants that cannot perform
+    # dynamic client registration (Google Gemini asks the user for a client id
+    # and secret instead). Enabling requires the secret env var.
+    static_client_id: str = field(default_factory=lambda: os.getenv("MCP_OAUTH_STATIC_CLIENT_ID", "sightline-gemini"))
+    static_client_name: str = field(default_factory=lambda: os.getenv("MCP_OAUTH_STATIC_CLIENT_NAME", "Google Gemini"))
+    static_client_secret: str = field(default_factory=lambda: os.getenv("MCP_OAUTH_STATIC_CLIENT_SECRET", ""))
+    static_redirect_hosts: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            h.strip().lower()
+            for h in os.getenv("MCP_OAUTH_STATIC_REDIRECT_HOSTS", "googleusercontent.com,google.com").split(",")
+            if h.strip()
+        )
+    )
+
     # Plain JSON responses for POSTs instead of SSE. Required for clients that
     # send `Accept: application/json` only (ChatGPT connectors, some SDKs); the
     # MCP SDK's SSE mode rejects those with 406.

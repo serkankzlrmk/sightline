@@ -13,6 +13,7 @@ This service never sees a password and never issues identities of its own.
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 from urllib.parse import urlencode
@@ -44,6 +45,31 @@ _ALLOWED_REDIRECT_HOSTS = (
     "claude.ai",
     "claude.com",
 )
+
+
+def _static_client(settings: Settings) -> dict | None:
+    """The optional pre-registered client (for clients without DCR support)."""
+    if not settings.static_client_secret:
+        return None
+    return {
+        "client_id": settings.static_client_id,
+        "client_name": settings.static_client_name,
+        "hosts": settings.static_redirect_hosts,
+    }
+
+
+def _static_redirect_ok(uri: str, client: dict) -> bool:
+    from urllib.parse import urlparse
+
+    if not uri.startswith("https://"):
+        return False
+    host = (urlparse(uri).hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in client.get("hosts", ()))
+
+
+def _static_secret_ok(settings: Settings, presented: str) -> bool:
+    expected = settings.static_client_secret or ""
+    return bool(expected) and hmac.compare_digest(presented or "", expected)
 
 
 def _redirect_patterns(settings: Settings) -> list[str]:
@@ -84,7 +110,7 @@ async def authorization_server_metadata(request: Request) -> JSONResponse:
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
-            "token_endpoint_auth_methods_supported": ["none"],
+            "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
             "scopes_supported": list(settings.scopes),
         }
     )
@@ -140,9 +166,28 @@ async def authorize(request: Request) -> RedirectResponse:
     scope = params.get("scope", "sightline:read")
 
     client = store.get_client(client_id)
-    if client is None:
+    static = _static_client(settings)
+    is_static = client is None and static is not None and client_id == static["client_id"]
+    if client is None and not is_static:
+        logger.warning("oauth: unknown client_id=%r", client_id[:40])
         return _err("invalid_client", "unknown client_id", 400)
-    if not store.redirect_allowed(client, redirect_uri, _redirect_patterns(settings)):
+    if is_static:
+        if not _static_redirect_ok(redirect_uri, static):
+            from urllib.parse import urlparse
+
+            logger.warning(
+                "oauth: static client redirect rejected (host=%s)",
+                (urlparse(redirect_uri).hostname or "")[:80],
+            )
+            return _err("invalid_redirect_uri", "redirect_uri is not allowed for this client")
+    elif not store.redirect_allowed(client, redirect_uri, _redirect_patterns(settings)):
+        from urllib.parse import urlparse
+
+        logger.warning(
+            "oauth: redirect rejected for client=%s host=%s",
+            client_id[:30],
+            (urlparse(redirect_uri).hostname or "")[:80],
+        )
         return _err("invalid_redirect_uri", "redirect_uri is not registered")
     if not challenge or method != "S256":
         return _redirect_with_error(redirect_uri, "invalid_request", "PKCE S256 is required", state)
@@ -173,6 +218,27 @@ async def token(request: Request) -> JSONResponse:
         form = {}
     grant_type = str(form.get("grant_type", ""))
     client_id = str(form.get("client_id", ""))
+    settings: Settings = request.app.state.settings
+
+    # Static (pre-registered) client authenticates with its secret, which may
+    # arrive as client_secret_post or HTTP Basic (client_secret_basic).
+    if settings.static_client_secret and client_id == settings.static_client_id:
+        secret = str(form.get("client_secret", ""))
+        if not secret:
+            auth = request.headers.get("Authorization", "")
+            if auth.lower().startswith("basic "):
+                import base64
+
+                try:
+                    raw = base64.b64decode(auth.split(" ", 1)[1]).decode("utf-8", "replace")
+                    basic_id, _, basic_secret = raw.partition(":")
+                    client_id = client_id or basic_id
+                    secret = basic_secret
+                except Exception:  # noqa: BLE001
+                    secret = ""
+        if not _static_secret_ok(settings, secret):
+            logger.warning("oauth: static client secret rejected for %r", client_id[:30])
+            return _err("invalid_client", "invalid client credentials", 401)
     try:
         if grant_type == "authorization_code":
             pair = store.exchange_code(
