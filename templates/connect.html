@@ -6,212 +6,367 @@
   <title>Connect an AI assistant — Sightline</title>
   <meta name="description" content="Connect Claude, ChatGPT or Gemini to Sightline's cited humanitarian evidence in under two minutes.">
   <link rel="canonical" href="{{ canonical }}">
+  <link rel="icon" href="/static/logo-signal-horizon.png" type="image/png">
   {% include '_analytics_head.html' %}
   <script defer src="/static/analytics.js?v=1"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    :root { color-scheme: dark; }
+    :root {
+      color-scheme: dark;
+      --bg: #09090b;
+      --panel: #111114;
+      --panel-2: #17171c;
+      --line: #26262e;
+      --text: #f3f4f6;
+      --muted: #a1a1aa;
+      --accent: #0EA5E9;
+      --accent-soft: rgba(14,165,233,.14);
+      --ok: #22c55e;
+    }
     * { box-sizing: border-box; }
-    body { margin:0; background:#0b1220; color:#e7eefc;
-           font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
-    .wrap { max-width:760px; margin:0 auto; padding:40px 20px 64px; }
-    .brand { margin-bottom:26px; }
-    .brand a { color:#7fb0ff; text-decoration:none; font-weight:600; }
-    h1 { font-size:28px; line-height:1.25; margin:0 0 10px; }
-    .lede { color:#a9bbd8; margin:0 0 26px; }
-    .tabs { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 22px; }
-    .tabs button { background:#0e1728; border:1px solid #22304d; color:#cfe0ff;
-                   border-radius:999px; padding:9px 15px; font-weight:600; font-size:14px;
-                   cursor:pointer; }
-    .tabs button.is-active { background:#2f6df6; border-color:#2f6df6; color:#fff; }
-    .panel h2 { font-size:19px; margin:0 0 6px; }
-    .panel .sub { color:#a9bbd8; margin:0 0 18px; font-size:14.5px; }
-    ol { counter-reset: step; list-style:none; padding:0; margin:0 0 22px; }
-    ol li { counter-increment: step; position:relative; padding:0 0 22px 44px; }
-    ol li::before { content: counter(step); position:absolute; left:0; top:0;
-                    width:28px; height:28px; border-radius:50%; background:#17233c;
-                    border:1px solid #2b3d61; color:#9fc0ff; font-size:14px;
-                    display:flex; align-items:center; justify-content:center; font-weight:700; }
-    h3 { font-size:15.5px; margin:0 0 4px; }
-    p { margin:6px 0 0; color:#a9bbd8; }
-    strong { color:#e7eefc; }
-    .field { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
-    .field input { flex:1; min-width:240px; background:#0e1728; border:1px solid #22304d;
-                   border-radius:8px; color:#cfe0ff; padding:11px 12px; font-size:14px; }
-    .field button, .copy-cred { background:#2f6df6; color:#fff; border:0; border-radius:8px;
-                                padding:11px 16px; font-weight:600; cursor:pointer; }
-    .field button.is-done, .copy-cred.is-done { background:#1f9d55; }
-    .creds { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px; }
-    .creds label { font-size:12.5px; color:#8fa5c8; display:block; margin-bottom:3px; }
-    .creds input { width:100%; background:#0e1728; border:1px solid #22304d; border-radius:8px;
-                   color:#cfe0ff; padding:9px 10px; font-size:13px; }
-    .box { background:#0e1728; border:1px solid #22304d; border-radius:12px;
-           padding:16px 18px; margin-top:24px; }
-    .box h3 { font-size:15px; }
-    .prompt { display:flex; gap:8px; margin-top:8px; }
-    .prompt code { flex:1; background:#0a1322; border:1px solid #22304d; border-radius:8px;
-                   padding:10px 12px; color:#cfe0ff; font-size:13.5px; overflow-x:auto; white-space:nowrap; }
-    .prompt button { flex:0 0 auto; }
-    .muted { color:#7d8db0; font-size:13px; margin-top:22px; }
-    a { color:#7fb0ff; }
-    footer { margin-top:30px; color:#7d8db0; font-size:13px; display:flex; gap:18px; flex-wrap:wrap; }
-    @media (max-width:520px) {
-      .wrap { padding:26px 16px 48px; }
-      h1 { font-size:24px; }
-      .creds { grid-template-columns:1fr; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font: 16px/1.6 'Outfit', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      background-image:
+        radial-gradient(900px 420px at 78% -10%, rgba(14,165,233,.20), transparent 62%),
+        radial-gradient(700px 380px at 8% 8%, rgba(14,165,233,.08), transparent 60%);
+      background-repeat: no-repeat;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .topbar {
+      display: flex; align-items: center; gap: 12px;
+      max-width: 1080px; margin: 0 auto; padding: 22px 22px 8px;
+    }
+    .topbar img { width: 30px; height: 30px; border-radius: 8px; }
+    .topbar .brand { font-weight: 700; letter-spacing: .2px; }
+    .topbar .spacer { flex: 1; }
+    .topbar .app-link {
+      font-size: 14px; font-weight: 600; color: var(--text);
+      border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px;
+      background: var(--panel);
+    }
+    .topbar .app-link:hover { border-color: var(--accent); text-decoration: none; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 10px 22px 72px; }
+
+    /* ── Hero ─────────────────────────────────────────────────────────── */
+    .hero { padding: 34px 0 30px; }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 11.5px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
+      color: var(--accent); background: var(--accent-soft);
+      border: 1px solid rgba(14,165,233,.30); border-radius: 999px; padding: 6px 12px;
+    }
+    .eyebrow .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+    h1 { font-size: clamp(30px, 4.2vw, 44px); line-height: 1.12; margin: 18px 0 14px; letter-spacing: -.02em; }
+    h1 .grad {
+      background: linear-gradient(92deg, #e8f6ff, var(--accent) 62%, #7dd3fc);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .lede { color: var(--muted); font-size: 17px; max-width: 640px; margin: 0 0 24px; }
+    .cta-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px; border: 0; cursor: pointer;
+      font: inherit; font-weight: 600; border-radius: 12px; padding: 12px 18px;
+      transition: transform .12s ease, background .15s ease, border-color .15s ease;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn-primary { background: var(--accent); color: #04121c; }
+    .btn-primary:hover { background: #38bdf8; }
+    .btn-ghost { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+    .btn-ghost:hover { border-color: var(--accent); }
+    .url-chip {
+      display: flex; align-items: center; gap: 8px; background: var(--panel);
+      border: 1px solid var(--line); border-radius: 12px; padding: 6px 6px 6px 14px;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px;
+    }
+    .url-chip input {
+      background: transparent; border: 0; color: #dbeafe; font: inherit;
+      min-width: 260px; flex: 1; outline: none;
+    }
+    .quick-stats { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 26px; color: var(--muted); font-size: 13.5px; }
+    .quick-stats b { color: var(--text); }
+
+    /* ── Layout ───────────────────────────────────────────────────────── */
+    .grid { display: grid; grid-template-columns: minmax(0,1.55fr) minmax(280px,1fr); gap: 22px; margin-top: 26px; }
+    .card {
+      background: linear-gradient(180deg, var(--panel-2), var(--panel));
+      border: 1px solid var(--line); border-radius: 18px; padding: 22px;
+    }
+    .card h2 { font-size: 17px; margin: 0 0 4px; letter-spacing: -.01em; }
+    .card .sub { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
+
+    /* ── Assistant tabs ───────────────────────────────────────────────── */
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 18px; }
+    .tabs button {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--panel); border: 1px solid var(--line); color: var(--muted);
+      border-radius: 12px; padding: 9px 13px; font: inherit; font-size: 13.5px;
+      font-weight: 600; cursor: pointer; transition: all .15s ease;
+    }
+    .tabs button:hover { color: var(--text); border-color: #3a3a46; }
+    .tabs button.is-active { background: var(--accent-soft); border-color: rgba(14,165,233,.45); color: #e0f2fe; }
+    .tabs svg { width: 16px; height: 16px; }
+    .panel { display: none; }
+    .panel.is-active { display: block; animation: fade .18s ease; }
+    @keyframes fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+    .panel h3 { font-size: 15.5px; margin: 0 0 2px; }
+    .panel .hint { color: var(--muted); font-size: 13.5px; margin: 0 0 14px; }
+
+    ol.steps { counter-reset: s; list-style: none; margin: 0; padding: 0; }
+    ol.steps li { counter-increment: s; position: relative; padding: 0 0 20px 42px; }
+    ol.steps li:last-child { padding-bottom: 4px; }
+    ol.steps li::before {
+      content: counter(s); position: absolute; left: 0; top: 1px;
+      width: 27px; height: 27px; border-radius: 50%;
+      background: var(--accent-soft); border: 1px solid rgba(14,165,233,.4);
+      color: #bae6fd; font-size: 13px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center;
+    }
+    ol.steps p { margin: 4px 0 0; color: var(--muted); font-size: 14.5px; }
+    strong { color: var(--text); font-weight: 600; }
+    code {
+      background: #0c1a26; border: 1px solid #1e3a4f; border-radius: 7px;
+      padding: 2px 7px; font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 12.5px; color: #bae6fd;
+    }
+    .field { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+    .field input {
+      flex: 1; min-width: 230px; background: #0b141d; border: 1px solid #1e3a4f;
+      border-radius: 10px; color: #e0f2fe; padding: 11px 12px;
+      font: 13.5px 'JetBrains Mono', ui-monospace, monospace;
+    }
+    .btn-copy {
+      background: #0c2536; border: 1px solid #1e3a4f; color: #bae6fd;
+      border-radius: 10px; padding: 11px 15px; font: inherit; font-size: 13.5px;
+      font-weight: 600; cursor: pointer;
+    }
+    .btn-copy:hover { border-color: var(--accent); }
+    .btn-copy.is-done { background: rgba(34,197,94,.16); border-color: rgba(34,197,94,.5); color: #86efac; }
+
+    /* ── Side cards ───────────────────────────────────────────────────── */
+    .benefit { display: flex; gap: 10px; padding: 9px 0; border-bottom: 1px dashed #22222a; }
+    .benefit:last-child { border-bottom: 0; }
+    .benefit svg { width: 17px; height: 17px; color: var(--accent); flex: 0 0 auto; margin-top: 3px; }
+    .benefit div { font-size: 13.8px; color: var(--muted); }
+    .benefit b { display: block; color: var(--text); font-weight: 600; font-size: 14px; }
+    .prompt-card code {
+      display: block; white-space: normal; line-height: 1.5; font-size: 12.8px;
+      padding: 12px; margin: 8px 0 10px;
+    }
+    .privacy-note { font-size: 13px; color: var(--muted); margin: 0; }
+    footer {
+      display: flex; gap: 18px; flex-wrap: wrap; align-items: center;
+      margin-top: 34px; padding-top: 18px; border-top: 1px solid #1d1d24;
+      color: #71717a; font-size: 13px;
+    }
+    footer a { color: #a1a1aa; }
+    .toast {
+      position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px);
+      background: #0f2a3a; border: 1px solid #1e4a63; color: #bae6fd;
+      padding: 10px 16px; border-radius: 999px; font-size: 13.5px; font-weight: 600;
+      opacity: 0; pointer-events: none; transition: all .2s ease; z-index: 50;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @media (max-width: 860px) {
+      .grid { grid-template-columns: 1fr; }
+      .wrap { padding: 6px 16px 56px; }
+      .topbar { padding: 16px 16px 4px; }
+      .hero { padding: 22px 0 18px; }
+      .url-chip input { min-width: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; transition: none !important; }
     }
   </style>
 </head>
 <body>
+<header class="topbar">
+  <img src="/static/logo-signal-horizon.png" alt="">
+  <span class="brand">Sightline</span>
+  <span class="spacer"></span>
+  <a class="app-link" href="/app">Open app</a>
+</header>
+
 <main class="wrap">
-  <div class="brand"><a href="/">← Sightline</a></div>
-  <h1>Connect Sightline to the AI assistant you already use</h1>
-  <p class="lede">Two minutes, one paste. Your assistant can then search cited humanitarian
-  evidence, country briefs, indicators and existing SITREPs — read-only, at no extra cost.</p>
-
-  <div class="tabs" role="tablist" aria-label="Choose your assistant">
-    <button type="button" role="tab" data-path-tab="claude" data-track-event="connect_tab" data-track-name="claude">Claude</button>
-    <button type="button" role="tab" data-path-tab="chatgpt" data-track-event="connect_tab" data-track-name="chatgpt">ChatGPT</button>
-    <button type="button" role="tab" data-path-tab="gemini" data-track-event="connect_tab" data-track-name="gemini">Google Gemini</button>
-    <button type="button" role="tab" data-path-tab="cli" data-track-event="connect_tab" data-track-name="cli">Scripts / agents</button>
-  </div>
-
-  <!-- ── Claude ───────────────────────────────────────────────────────── -->
-  <section class="panel" data-path-panel="claude">
-    <h2>Claude (web or desktop)</h2>
-    <p class="sub">No account setup, no API key — sign in to Sightline once to approve access.</p>
-    <ol>
-      <li>
-        <h3>Open Connectors</h3>
-        <p>In Claude: <strong>Settings → Connectors → Add custom connector</strong>.</p>
-      </li>
-      <li>
-        <h3>Paste Sightline's address</h3>
-        <div class="field">
-          <input id="url-claude" value="{{ mcp_url }}" readonly aria-label="MCP server URL">
-          <button type="button" data-copy-target="#url-claude" data-track-event="connect_copy" data-track-name="mcp_url">Copy</button>
-        </div>
-        <p>Leave authentication on <strong>OAuth</strong>. Claude discovers the rest by itself.</p>
-      </li>
-      <li>
-        <h3>Sign in and press Allow</h3>
-        <p>A Sightline page opens. Sign in, check it says Sightline is read-only, and press
-        <strong>Allow access</strong>. You can disconnect later from Claude's connector list.</p>
-      </li>
-    </ol>
-  </section>
-
-  <!-- ── ChatGPT ──────────────────────────────────────────────────────── -->
-  <section class="panel" data-path-panel="chatgpt" hidden>
-    <h2>ChatGPT (developer mode)</h2>
-    <p class="sub">ChatGPT calls this a “custom connector”; it lives behind developer mode for now.</p>
-    <ol>
-      <li>
-        <h3>Turn on developer mode</h3>
-        <p><strong>Settings → Connectors → Advanced → Developer mode</strong>, then
-        <strong>Add custom connector</strong>.</p>
-      </li>
-      <li>
-        <h3>Paste Sightline's address</h3>
-        <div class="field">
-          <input id="url-chatgpt" value="{{ mcp_url }}" readonly aria-label="MCP server URL">
-          <button type="button" data-copy-target="#url-chatgpt" data-track-event="connect_copy" data-track-name="mcp_url">Copy</button>
-        </div>
-        <p>Choose <strong>OAuth</strong> when asked about authentication.</p>
-      </li>
-      <li>
-        <h3>Approve access in the browser</h3>
-        <p>Sign in with Google or email, press <strong>Allow access</strong>, then return to
-        ChatGPT — the connector shows as connected.</p>
-      </li>
-    </ol>
-    <p class="muted">Seeing “your workspace does not allow MCP plugins”? That is a
-    workspace-level setting, not a Sightline problem: the workspace administrator must enable
-    connectors, or use a personal (non-workspace) ChatGPT account. Public discovery in ChatGPT's
-    directory is a separate programme and depends on plan and region.</p>
-  </section>
-
-  <!-- ── Gemini ───────────────────────────────────────────────────────── -->
-  <section class="panel" data-path-panel="gemini" hidden>
-    <h2>Google Gemini</h2>
-    <p class="sub">Gemini asks for an OAuth client ID and secret. Your Sightline administrator
-    provides them once for your organisation — no per-user setup.</p>
-    <ol>
-      <li>
-        <h3>Get the organisation's credentials</h3>
-        <p>Ask your Sightline administrator for the <strong>client ID</strong> and
-        <strong>client secret</strong>. They can copy both from the admin panel; they are shared by
-        everyone in your organisation.</p>
-      </li>
-      <li>
-        <h3>Paste the address and credentials</h3>
-        <div class="field">
-          <input id="url-gemini" value="{{ mcp_url }}" readonly aria-label="MCP server URL">
-          <button type="button" data-copy-target="#url-gemini" data-track-event="connect_copy" data-track-name="mcp_url">Copy</button>
-        </div>
-        <p>In Gemini's connector dialog open <strong>Daha fazla göster / More options</strong> and
-        fill in the client ID and secret your administrator gave you.</p>
-      </li>
-      <li>
-        <h3>Approve access</h3>
-        <p>Sign in and press <strong>Allow access</strong>; Gemini returns to the conversation.</p>
-      </li>
-    </ol>
-  </section>
-
-  <!-- ── CLI / agents ─────────────────────────────────────────────────── -->
-  <section class="panel" data-path-panel="cli" hidden>
-    <h2>Scripts, CLIs and custom agents</h2>
-    <p class="sub">For builders: an API key is simpler than an OAuth browser round-trip.</p>
-    <ol>
-      <li>
-        <h3>Create a key</h3>
-        <p>Sign in at <a href="/app">the app</a>, open your profile and create an API key. The key
-        is shown once — store it in your secret manager.</p>
-      </li>
-      <li>
-        <h3>Call the MCP endpoint</h3>
-        <p><code>POST {{ mcp_url }}</code> with
-        <code>Authorization: Bearer sk_sl_…</code> and JSON-RPC 2.0 bodies
-        (<code>Accept: application/json</code>).</p>
-      </li>
-      <li>
-        <h3>Start with tools/list</h3>
-        <p>List tools, then call <code>search_evidence</code> with a country and topic. Quotas are
-        per key and reset daily.</p>
-      </li>
-    </ol>
-    <p class="muted">Using a different assistant? Cursor, VS Code, Cline, n8n and Claude Code all
-    speak the same protocol — copy-paste configs are in
-    <a href="https://github.com/serkankzlrmk/sightline/blob/main/docs/MCP_CLIENTS.md">the client
-    guide</a>.</p>
-  </section>
-
-  <div class="box">
-    <h3>How do I know it worked?</h3>
-    <p>Ask your assistant this, then look for report titles with source URLs:</p>
-    <div class="prompt">
-      <code id="sample-prompt">Using Sightline, what changed in Sudan's displacement situation this month? Cite the reports.</code>
-      <button type="button" data-copy-target="#sample-prompt" data-track-event="connect_copy" data-track-name="sample_prompt">Copy</button>
+  <section class="hero">
+    <span class="eyebrow"><span class="dot"></span> MCP connector</span>
+    <h1>Your AI assistant,<br><span class="grad">with humanitarian evidence it can cite.</span></h1>
+    <p class="lede">Connect the assistant you already use to Sightline's cited evidence, country
+    briefs, tiered indicators and existing SITREPs. Read-only, revocable, no new app to learn.</p>
+    <div class="cta-row">
+      <div class="url-chip">
+        <input id="hero-url" value="{{ mcp_url }}" readonly aria-label="MCP server URL">
+        <button class="btn btn-primary" type="button" data-copy-target="#hero-url"
+                data-track-event="connect_copy" data-track-name="hero_url">Copy URL</button>
+      </div>
+      <a class="btn btn-ghost" href="/app">Try it in the app first</a>
     </div>
-    <p class="muted">A good answer names real reports and links (reliefweb.int, hdx, WHO, IOM…).
-    If you see numbers without links, ask: “Which Sightline source supports that figure?”</p>
-  </div>
+    <div class="quick-stats">
+      <span><b>2 min</b> to connect</span>
+      <span><b>12</b> read-only tools</span>
+      <span><b>No</b> conversation data stored</span>
+      <span><b>Revoke</b> any time</span>
+    </div>
+  </section>
 
-  <div class="box">
-    <h3>Privacy and limits, in plain words</h3>
-    <p>Sightline sees which tools were called and with what parameters (never the text of your
-    conversation). Access is read-only and can be revoked any time by removing the connector.
-    Daily quotas keep the service fair. See <a href="/privacy">Privacy</a> and
-    <a href="/terms">Terms</a>.</p>
+  <div class="grid">
+    <div class="card">
+      <h2>Pick your assistant</h2>
+      <p class="sub">Same connector, four ways in. Claude takes about two minutes.</p>
+
+      <div class="tabs" role="tablist" aria-label="Choose your assistant">
+        <button type="button" role="tab" data-path-tab="claude" data-track-event="connect_tab" data-track-name="claude">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 4v10l-7 4-7-4V7z"/><path d="M12 10v4"/></svg>Claude
+        </button>
+        <button type="button" role="tab" data-path-tab="chatgpt" data-track-event="connect_tab" data-track-name="chatgpt">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>ChatGPT
+        </button>
+        <button type="button" role="tab" data-path-tab="gemini" data-track-event="connect_tab" data-track-name="gemini">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6z"/></svg>Gemini
+        </button>
+        <button type="button" role="tab" data-path-tab="cli" data-track-event="connect_tab" data-track-name="cli">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg>Scripts
+        </button>
+      </div>
+
+      <!-- Claude -->
+      <section class="panel is-active" data-path-panel="claude">
+        <h3>Claude (web or desktop)</h3>
+        <p class="hint">No account setup, no API key — sign in once to approve access.</p>
+        <ol class="steps">
+          <li><h3>Open Connectors</h3>
+            <p>Settings → <strong>Connectors</strong> → <strong>Add custom connector</strong>.</p></li>
+          <li><h3>Paste the connector URL</h3>
+            <div class="field">
+              <input id="url-claude" value="{{ mcp_url }}" readonly aria-label="MCP server URL">
+              <button class="btn-copy" type="button" data-copy-target="#url-claude"
+                      data-track-event="connect_copy" data-track-name="claude_url">Copy</button>
+            </div>
+            <p>Leave authentication on <strong>OAuth</strong> — Claude discovers the rest.</p></li>
+          <li><h3>Sign in and press Allow</h3>
+            <p>A Sightline page opens. Sign in, confirm it says read-only, press
+            <strong>Allow access</strong>.</p></li>
+        </ol>
+      </section>
+
+      <!-- ChatGPT -->
+      <section class="panel" data-path-panel="chatgpt" hidden>
+        <h3>ChatGPT (developer mode)</h3>
+        <p class="hint">ChatGPT calls this a “custom connector”; it lives behind developer mode.</p>
+        <ol class="steps">
+          <li><h3>Turn on developer mode</h3>
+            <p><strong>Settings → Connectors → Advanced → Developer mode</strong>, then
+            <strong>Add custom connector</strong>.</p></li>
+          <li><h3>Paste the connector URL</h3>
+            <div class="field">
+              <input id="url-chatgpt" value="{{ mcp_url }}" readonly aria-label="MCP server URL">
+              <button class="btn-copy" type="button" data-copy-target="#url-chatgpt"
+                      data-track-event="connect_copy" data-track-name="chatgpt_url">Copy</button>
+            </div>
+            <p>Choose <strong>OAuth</strong> when asked about authentication.</p></li>
+          <li><h3>Approve access</h3>
+            <p>Sign in, press <strong>Allow access</strong>, return to ChatGPT — the connector shows
+            as connected.</p></li>
+        </ol>
+        <p class="hint">Seeing “your workspace does not allow MCP plugins”? That is a workspace
+        setting: the workspace administrator must enable connectors, or use a personal account.
+        Public directory listing is a separate, plan-dependent programme.</p>
+      </section>
+
+      <!-- Gemini -->
+      <section class="panel" data-path-panel="gemini" hidden>
+        <h3>Google Gemini</h3>
+        <p class="hint">Gemini asks for an OAuth client ID and secret instead of registering itself.</p>
+        <ol class="steps">
+          <li><h3>Get your organisation's credentials</h3>
+            <p>Ask your Sightline administrator for the <strong>client ID</strong> and
+            <strong>client secret</strong> — one pair serves everyone in the organisation.</p></li>
+          <li><h3>Paste the URL and credentials</h3>
+            <div class="field">
+              <input id="url-gemini" value="{{ mcp_url }}" readonly aria-label="MCP server URL">
+              <button class="btn-copy" type="button" data-copy-target="#url-gemini"
+                      data-track-event="connect_copy" data-track-name="gemini_url">Copy</button>
+            </div>
+            <p>In Gemini open <strong>More options</strong> and fill in the client ID and secret.</p></li>
+          <li><h3>Approve access</h3>
+            <p>Sign in, press <strong>Allow access</strong>, return to the conversation.</p></li>
+        </ol>
+      </section>
+
+      <!-- Scripts -->
+      <section class="panel" data-path-panel="cli" hidden>
+        <h3>Scripts, CLIs and agents</h3>
+        <p class="hint">An API key avoids the browser round-trip entirely.</p>
+        <ol class="steps">
+          <li><h3>Create a key</h3>
+            <p>Sign in at <a href="/app">the app</a>, open your profile, create an API key. It is
+            shown once — store it in your secret manager.</p></li>
+          <li><h3>Call the endpoint</h3>
+            <p><code>POST {{ mcp_url }}</code> with <code>Authorization: Bearer sk_sl_…</code>,
+            JSON-RPC 2.0 bodies and <code>Accept: application/json</code>.</p></li>
+          <li><h3>Start with tools/list</h3>
+            <p>Then call <code>search_evidence</code> with a country and topic. Quotas are per key.</p></li>
+        </ol>
+        <p class="hint">Also supported: Cursor, VS Code, Cline, Claude Code, n8n — copy-paste configs in
+        <a href="https://github.com/serkankzlrmk/sightline/blob/main/docs/MCP_CLIENTS.md">the client guide</a>.</p>
+      </section>
+    </div>
+
+    <aside>
+      <div class="card prompt-card">
+        <h2>Test it in one question</h2>
+        <p class="sub">Copy this into your assistant after connecting.</p>
+        <code id="sample-prompt">Using Sightline, what changed in Sudan's displacement situation this month? Cite the reports.</code>
+        <button class="btn-copy" type="button" data-copy-target="#sample-prompt"
+                data-track-event="connect_copy" data-track-name="sample_prompt">Copy question</button>
+        <p class="hint" style="margin-top:12px">A good answer names real reports with links
+        (reliefweb.int, HDX, WHO, IOM). Numbers without links? Ask: “Which Sightline source
+        supports that figure?”</p>
+      </div>
+
+      <div class="card" style="margin-top:18px">
+        <h2>What you get</h2>
+        <div class="benefit">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <div><b>Cited evidence search</b>5,000+ reports, chunk-level retrieval, quoted sources.</div>
+        </div>
+        <div class="benefit">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg>
+          <div><b>Tiered indicators</b>Funding (FTS) and displacement (DTM), labelled by tier.</div>
+        </div>
+        <div class="benefit">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+          <div><b>Country briefs &amp; SITREPs</b>Existing reports, ready to quote or summarise.</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:18px">
+        <h2>Privacy, in one box</h2>
+        <p class="privacy-note">Sightline sees which tools were called and with what parameters —
+        never the text of your conversation. Access is read-only and can be revoked by removing the
+        connector. Daily quotas keep it fair. <a href="/privacy">Privacy</a> ·
+        <a href="/terms">Terms</a></p>
+      </div>
+    </aside>
   </div>
 
   <footer>
-    <a href="/app">Open the app</a>
+    <a href="/">Landing</a>
+    <a href="/app">Open app</a>
     <a href="/privacy">Privacy</a>
     <a href="/terms">Terms</a>
     <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>
+    <span style="margin-left:auto">Sightline · humanitarian evidence for your assistant</span>
   </footer>
 </main>
-<script defer src="/static/connect.js?v=1"></script>
+
+<div class="toast" id="connect-toast" role="status" aria-live="polite">Copied</div>
+<script defer src="/static/connect.js?v=2"></script>
 </body>
 </html>

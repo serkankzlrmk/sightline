@@ -26,6 +26,7 @@
     }
   </style>
   <link rel="stylesheet" href="/static/dist/style.css?v={{ v }}">
+  <link rel="stylesheet" href="/static/connect-widget.css?v=1">
   {% include '_analytics_head.html' %}
 </head>
 <body class="app-shell">
@@ -121,6 +122,10 @@
     <button class="sidebar-tab" id="tab-agent" data-tab="agent" aria-label="Chat">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
       <span class="sidebar-tab-label">Chat</span>
+    </button>
+    <button class="sidebar-tab" id="tab-connect" data-open-connect aria-label="Connect an AI assistant" title="Use Sightline from Claude, ChatGPT or Gemini">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/><path d="M8 7h8a2 2 0 0 1 2 2v1a5 5 0 0 1-5 5h0a5 5 0 0 1-5-5V9a2 2 0 0 1 2-2z"/><path d="M12 15v4"/><path d="M9 21h6"/></svg>
+      <span class="sidebar-tab-label">Connect</span>
     </button>
     <button class="sidebar-tab" id="tab-sitrep" data-tab="sitrep" aria-label="SITREP">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
@@ -1082,6 +1087,10 @@
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
     <span>Chat</span>
   </button>
+  <button class="mobile-tab" data-open-connect aria-label="Connect an AI assistant">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 7V4h6v3"/><path d="M8 7h8a2 2 0 0 1 2 2v1a5 5 0 0 1-5 5 5 5 0 0 1-5-5V9a2 2 0 0 1 2-2z"/><path d="M12 15v4M9 21h6"/></svg>
+    <span>Connect</span>
+  </button>
   <button class="mobile-tab" data-tab="sitrep">
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
     <span>SITREP</span>
@@ -1116,5 +1125,94 @@
 <script defer src="/static/firebase-config.js?v={{ v }}"></script>
 <script type="module" src="/static/auth.js?v={{ v }}"></script>
 <script defer src="/static/dist/app.js?v={{ v }}"></script>
+<script defer src="/static/connect-widget.js?v=1"></script>
+
+<!-- ═══ Connect AI (MCP) wizard ═══════════════════════════════════════ -->
+<div class="conn-overlay" id="conn-overlay" data-mcp-url="{{ mcp_url }}"
+     aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="conn-title">
+  <div class="conn-modal" role="document">
+    <div class="conn-head">
+      <img src="/static/logo-signal-horizon.png" alt="">
+      <div>
+        <h2 id="conn-title">Use Sightline from your AI assistant</h2>
+        <p>Connect once, then ask about any crisis — every figure comes back with a source.</p>
+      </div>
+      <button class="conn-close" type="button" data-conn-close aria-label="Close">×</button>
+    </div>
+
+    <div class="conn-url">
+      <input id="conn-url" value="{{ mcp_url }}" readonly aria-label="MCP server URL">
+      <button class="conn-btn" type="button" data-conn-copy="url">Copy URL</button>
+    </div>
+
+    <div class="conn-tabs" role="tablist" aria-label="Choose your assistant">
+      <button type="button" role="tab" class="is-active" data-conn-tab="claude" aria-selected="true">Claude</button>
+      <button type="button" role="tab" data-conn-tab="chatgpt" aria-selected="false">ChatGPT</button>
+      <button type="button" role="tab" data-conn-tab="gemini" aria-selected="false">Gemini</button>
+      <button type="button" role="tab" data-conn-tab="cli" aria-selected="false">API key</button>
+    </div>
+
+    <section class="conn-panel is-active" data-conn-panel="claude">
+      <h3>Claude — about two minutes</h3>
+      <p class="conn-hint">No account setup, no API key; sign in once to approve read-only access.</p>
+      <ol class="conn-steps">
+        <li><b>Settings → Connectors → Add custom connector.</b>
+          <p>Paste the URL above and keep authentication on OAuth.</p></li>
+        <li><b>Approve access.</b>
+          <p>A Sightline page opens: sign in, check it says read-only, press Allow access.</p></li>
+        <li><b>Ask your first question.</b>
+          <p>See the box below; answers should cite report titles with links.</p></li>
+      </ol>
+    </section>
+
+    <section class="conn-panel" data-conn-panel="chatgpt">
+      <h3>ChatGPT — developer mode</h3>
+      <p class="conn-hint">Settings → Connectors → Advanced → Developer mode → Add custom connector.</p>
+      <ol class="conn-steps">
+        <li><b>Paste the URL and choose OAuth.</b>
+          <p>If your workspace blocks MCP connectors, ask the workspace admin to enable them, or use a
+          personal account.</p></li>
+        <li><b>Approve access in the browser.</b>
+          <p>Sign in and press Allow access; the connector then shows as connected.</p></li>
+      </ol>
+    </section>
+
+    <section class="conn-panel" data-conn-panel="gemini">
+      <h3>Google Gemini</h3>
+      <p class="conn-hint">Gemini asks for an OAuth client ID and secret — get them from your Sightline
+      administrator (one pair per organisation).</p>
+      <ol class="conn-steps">
+        <li><b>Open More options in Gemini's connector dialog.</b>
+          <p>Enter the client ID and secret your administrator provided.</p></li>
+        <li><b>Paste the URL and approve.</b>
+          <p>Sign in and press Allow access.</p></li>
+      </ol>
+    </section>
+
+    <section class="conn-panel" data-conn-panel="cli">
+      <h3>API key for scripts and agents</h3>
+      <p class="conn-hint">Create a key in your profile, then send it as a Bearer header.</p>
+      <ol class="conn-steps">
+        <li><b>Profile → API keys → create.</b>
+          <p>The key is shown once; keep it in a secret manager.</p></li>
+        <li><b>POST to the URL with <code>Authorization: Bearer sk_sl_…</code></b>
+          <p>Use JSON-RPC 2.0 and <code>Accept: application/json</code>.</p></li>
+      </ol>
+    </section>
+
+    <div class="conn-prompt">
+      <p>Test question</p>
+      <code id="conn-sample">Using Sightline, what changed in Sudan's displacement situation this month? Cite the reports.</code>
+      <button class="conn-btn" type="button" data-conn-copy="sample">Copy question</button>
+    </div>
+
+    <div class="conn-foot">
+      <span>Read-only · revocable · Sightline never sees your conversation.</span>
+      <a href="/connect" target="_blank" rel="noopener">Full setup guide</a>
+      <a href="/privacy">Privacy</a>
+    </div>
+  </div>
+</div>
+
 </body>
 </html>

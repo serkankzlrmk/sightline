@@ -79,6 +79,7 @@ def spa():
         analytics_id=GOOGLE_ANALYTICS_ID,
         carto_api_key=CARTO_API_KEY,
         release=RELEASE_SHA,
+        mcp_url=f"{SITE_URL.rstrip('/')}/mcp",
     )
 
 

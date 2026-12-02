@@ -87,7 +87,7 @@ if (!reqId || !allowBtn || !denyBtn) {
     firebaseAuth = authMod.getAuth(app);
     try {
       await authMod.setPersistence(firebaseAuth, authMod.browserLocalPersistence);
-    } catch (err) {
+    } catch {
       /* persistence is best-effort */
     }
     return firebaseAuth;

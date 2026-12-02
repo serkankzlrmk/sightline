@@ -1,9 +1,22 @@
 /**
- * /connect wizard: tab switching + copy buttons.
- * External file because the site CSP is `script-src 'self'` (no inline JS).
+ * /connect wizard: tabs, copy buttons, toast.
+ * External file because the CSP is `script-src 'self'` (no inline JS).
  */
 (function () {
   'use strict';
+
+  var toast = document.getElementById('connect-toast');
+  var toastTimer = null;
+
+  function showToast(message) {
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toast.classList.remove('show');
+    }, 1600);
+  }
 
   // ── Tabs ────────────────────────────────────────────────────────────────
   var tabs = Array.prototype.slice.call(document.querySelectorAll('[data-path-tab]'));
@@ -18,11 +31,12 @@
     panels.forEach(function (panel) {
       var on = panel.getAttribute('data-path-panel') === name;
       panel.hidden = !on;
+      panel.classList.toggle('is-active', on);
     });
     try {
-      history.replaceState(null, '', '#' + name);
-    } catch (err) {
-      /* history is best-effort */
+      if (history.replaceState) history.replaceState(null, '', '#' + name);
+    } catch {
+      /* best-effort */
     }
   }
 
@@ -38,19 +52,8 @@
   }
   if (initial) activate(initial);
 
-  // ── Copy buttons ────────────────────────────────────────────────────────
-  function flash(button, text) {
-    var original = button.getAttribute('data-label') || button.textContent;
-    button.setAttribute('data-label', original);
-    button.textContent = text;
-    button.classList.add('is-done');
-    setTimeout(function () {
-      button.textContent = original;
-      button.classList.remove('is-done');
-    }, 1800);
-  }
-
-  function copy(text) {
+  // ── Copy ────────────────────────────────────────────────────────────────
+  function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
       return navigator.clipboard.writeText(text);
     }
@@ -72,26 +75,31 @@
     });
   }
 
+  function flash(button, label) {
+    var original = button.getAttribute('data-label') || button.textContent.trim();
+    button.setAttribute('data-label', original);
+    button.textContent = label;
+    button.classList.add('is-done');
+    setTimeout(function () {
+      button.textContent = original;
+      button.classList.remove('is-done');
+    }, 1800);
+  }
+
   Array.prototype.slice.call(document.querySelectorAll('[data-copy-target]')).forEach(function (btn) {
     btn.addEventListener('click', function () {
       var target = document.querySelector(btn.getAttribute('data-copy-target'));
       if (!target) return;
       var value = target.value !== undefined && target.value !== '' ? target.value : target.textContent;
-      copy(String(value || '').trim())
+      copyText(String(value || '').trim())
         .then(function () {
           flash(btn, 'Copied');
+          showToast('Copied to clipboard');
         })
         .catch(function () {
           if (target.select) target.select();
           flash(btn, 'Select & copy');
         });
     });
-  });
-
-  // ── Connection checklist: reveal the next step when copied ─────────────
-  Array.prototype.slice.call(document.querySelectorAll('[data-step]')).forEach(function (step) {
-    var input = step.querySelector('input, code');
-    if (!input) return;
-    step.classList.add('is-ready');
   });
 })();

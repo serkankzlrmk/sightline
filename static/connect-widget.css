@@ -1,0 +1,101 @@
+/* In-app "Connect AI" entry: sidebar button + modal. Uses the app's dark theme. */
+#tab-connect .sidebar-tab-label { white-space: nowrap; }
+
+.conn-overlay {
+  position: fixed; inset: 0; z-index: 4000;
+  display: flex; align-items: center; justify-content: center;
+  padding: 18px;
+  background: rgba(3, 7, 18, .72);
+  backdrop-filter: blur(6px);
+  opacity: 0; pointer-events: none; transition: opacity .18s ease;
+}
+.conn-overlay.is-open { opacity: 1; pointer-events: auto; }
+
+.conn-modal {
+  width: min(760px, 100%); max-height: min(86vh, 860px); overflow: auto;
+  background: linear-gradient(180deg, #141419, #0f0f13);
+  border: 1px solid #2a2a34; border-radius: 20px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, .55);
+  padding: 26px 26px 22px;
+  font-family: 'Outfit', system-ui, -apple-system, sans-serif;
+  transform: translateY(10px) scale(.99);
+  transition: transform .18s ease;
+}
+.conn-overlay.is-open .conn-modal { transform: none; }
+
+.conn-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 6px; }
+.conn-head img { width: 30px; height: 30px; border-radius: 8px; }
+.conn-head h2 { margin: 0; font-size: 20px; letter-spacing: -.01em; color: #f4f4f5; }
+.conn-head p { margin: 4px 0 0; color: #a1a1aa; font-size: 14px; }
+.conn-close {
+  margin-left: auto; background: #1b1b22; border: 1px solid #2a2a34;
+  color: #a1a1aa; width: 34px; height: 34px; border-radius: 10px;
+  cursor: pointer; font-size: 17px; line-height: 1;
+}
+.conn-close:hover { color: #f4f4f5; border-color: #3a3a46; }
+
+.conn-url {
+  display: flex; gap: 8px; align-items: center; margin: 16px 0 18px;
+  background: #0b141d; border: 1px solid #1e3a4f; border-radius: 12px; padding: 6px 6px 6px 13px;
+}
+.conn-url input {
+  flex: 1; min-width: 0; background: transparent; border: 0; outline: none;
+  color: #e0f2fe; font: 13px 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.conn-tabs { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 16px; }
+.conn-tabs button {
+  display: inline-flex; align-items: center; gap: 7px;
+  background: #17171c; border: 1px solid #2a2a34; color: #a1a1aa;
+  border-radius: 11px; padding: 8px 12px; font: inherit; font-size: 13px;
+  font-weight: 600; cursor: pointer;
+}
+.conn-tabs button.is-active {
+  background: rgba(14,165,233,.14); border-color: rgba(14,165,233,.45); color: #e0f2fe;
+}
+
+.conn-panel { display: none; }
+.conn-panel.is-active { display: block; }
+.conn-panel h3 { margin: 0 0 3px; font-size: 15px; color: #f4f4f5; }
+.conn-panel .conn-hint { margin: 0 0 14px; color: #a1a1aa; font-size: 13.5px; }
+.conn-steps { counter-reset: cs; list-style: none; margin: 0; padding: 0; }
+.conn-steps li { counter-increment: cs; position: relative; padding: 0 0 16px 38px; }
+.conn-steps li::before {
+  content: counter(cs); position: absolute; left: 0; top: 0;
+  width: 25px; height: 25px; border-radius: 50%;
+  background: rgba(14,165,233,.14); border: 1px solid rgba(14,165,233,.4);
+  color: #bae6fd; font-size: 12.5px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+}
+.conn-steps b { color: #f4f4f5; font-weight: 600; }
+.conn-steps p { margin: 3px 0 0; color: #a1a1aa; font-size: 13.5px; }
+
+.conn-btn {
+  background: #0EA5E9; color: #04121c; border: 0; border-radius: 10px;
+  padding: 10px 15px; font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer;
+}
+.conn-btn:hover { background: #38bdf8; }
+.conn-btn.is-done { background: #22c55e; color: #052e16; }
+
+.conn-foot {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  margin-top: 18px; padding-top: 14px; border-top: 1px solid #23232b;
+  color: #71717a; font-size: 12.8px;
+}
+.conn-foot a { color: #7dd3fc; text-decoration: none; }
+.conn-foot a:hover { text-decoration: underline; }
+
+.conn-prompt {
+  margin-top: 16px; background: #0c1a26; border: 1px solid #1e3a4f;
+  border-radius: 12px; padding: 12px 14px;
+}
+.conn-prompt p { margin: 0 0 6px; color: #a1a1aa; font-size: 12.8px; }
+.conn-prompt code {
+  display: block; color: #bae6fd; font: 12.6px/1.5 'JetBrains Mono', ui-monospace, monospace;
+  white-space: normal; margin-bottom: 10px;
+}
+
+@media (max-width: 600px) {
+  .conn-modal { padding: 20px 18px 18px; border-radius: 16px; }
+  .conn-head h2 { font-size: 18px; }
+}

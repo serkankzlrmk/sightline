@@ -8,6 +8,7 @@ export default [
   {
     ignores: [
       'node_modules/**',
+      '.sibling/**', // sibling repo checkouts (proposal studio) are linted there
       'static/dist/**', // minified build output — don't lint
       'static/videos/**',
       'static/firebase-config.js',
@@ -40,6 +41,9 @@ export default [
     files: [
       'static/app.js',
       'static/analytics.js',
+      'static/connect.js',
+      'static/consent.js',
+      'static/connect-widget.js',
       'static/shared.js',
       'static/error-reporter.js',
       'static/lead-form.js',

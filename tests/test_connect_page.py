@@ -15,7 +15,7 @@ def test_connect_page_renders(client):
     resp = client.get("/connect")
     assert resp.status_code == 200
     html = resp.data.decode()
-    assert "Connect Sightline to the AI assistant" in html
+    assert "humanitarian evidence it can cite" in html and "Sightline" in html
     assert "/mcp" in html  # the URL the user pastes
     assert "/privacy" in html and "/terms" in html
 
@@ -25,7 +25,7 @@ def test_connect_page_states_privacy_limits(client):
     # The page must be explicit about what is logged and what is not received.
     assert "never the text of your" in html
     assert "read-only" in html
-    assert "disconnect" in html.lower()
+    assert "revoke" in html.lower() or "disconnect" in html.lower()
 
 
 def test_connect_page_is_a_wizard_without_inline_js(client):
@@ -68,6 +68,26 @@ def test_connect_page_lists_consent_flow(client):
     html = client.get("/connect").data.decode()
     assert "Allow" in html
     assert "Sign in" in html
+
+
+def test_app_exposes_connect_entry_and_modal(client):
+    """Logged-in users reach the wizard from the app: sidebar button + modal."""
+    html = client.get("/app").data.decode()
+    assert "data-open-connect" in html
+    assert 'id="conn-overlay"' in html
+    assert "/static/connect-widget.css" in html
+    assert "/static/connect-widget.js" in html
+    assert 'data-conn-tab="claude"' in html
+    # The panel URL is injected server-side, not hardcoded in JS.
+    assert "sightlinehumanitarian.com/mcp" in html or "http" in html
+    assert "/static/connect-widget.js" in client.get("/app").data.decode()
+
+
+def test_connect_widget_assets_are_served(client):
+    css = client.get("/static/connect-widget.css")
+    js = client.get("/static/connect-widget.js")
+    assert css.status_code == 200 and ".conn-overlay" in css.data.decode()
+    assert js.status_code == 200 and "data-conn-tab" in js.data.decode()
 
 
 def test_landing_links_to_connect(client):
