@@ -261,8 +261,8 @@ def test_sitrep_artifacts(tmp_path, monkeypatch):
 def test_country_brief_redirects_artifact_when_output_is_read_only(tmp_path, monkeypatch):
     """The MCP container mounts the output volume read-only; the generator's
     artifact write must be redirected to a writable temp dir instead of failing."""
-    from sitrep import country_summary as cs_mod
     from sightline_read import briefs
+    from sitrep import country_summary as cs_mod
 
     ro_dir = tmp_path / "readonly"
     ro_dir.mkdir()
