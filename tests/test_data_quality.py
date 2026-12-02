@@ -192,6 +192,54 @@ def client_fixture_factory():
     return lambda: server.app.test_client()
 
 
+def test_content_ratio_excludes_image_only_pdfs(tmp_path):
+    """Infographics/maps have no extractable text; they must not fail extraction."""
+    import sqlite3
+
+    from datasources import quality
+
+    db = tmp_path / "reliefweb.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE reports (
+                report_id INTEGER PRIMARY KEY, title TEXT, date TEXT, source TEXT,
+                url TEXT, countries TEXT DEFAULT '[]', themes TEXT DEFAULT '[]',
+                format_type TEXT DEFAULT '', language TEXT DEFAULT '', has_pdf INTEGER DEFAULT 0,
+                has_content INTEGER DEFAULT 0, pdf_pages INTEGER DEFAULT 0,
+                total_chunks INTEGER DEFAULT 0, ingested_at TEXT DEFAULT '',
+                source_object_key TEXT DEFAULT ''
+            );
+            CREATE TABLE chunks (
+                id INTEGER PRIMARY KEY, report_id INTEGER, chunk_index INTEGER,
+                content TEXT, metadata TEXT DEFAULT '{}'
+            );
+            """
+        )
+        rows = [
+            (1, "Report A", "2026-11-30", "OCHA", "https://x/1", "Situation Report", 1, 1),
+            (2, "Report B", "2026-11-29", "OCHA", "https://x/2", "Situation Report", 1, 1),
+            (3, "Report C", "2026-11-28", "UNHCR", "https://x/3", "Situation Report", 1, 1),
+            (4, "Infographic A", "2026-11-27", "IOM", "https://x/4", "Infographic", 1, 0),
+            (5, "Map A", "2026-11-26", "IOM", "https://x/5", "Map", 1, 0),
+        ]
+        for rid, title, d, src, url, fmt, pdf, content in rows:
+            conn.execute(
+                "INSERT INTO reports (report_id, title, date, source, url, format_type, has_pdf, has_content) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (rid, title, d, src, url, fmt, pdf, content),
+            )
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    snap = quality.corpus_snapshot(conn)
+    conn.close()
+    assert snap["reports"] == 5
+    assert snap["image_only_reports"] == 2
+    assert snap["text_bearing_reports"] == 3
+    assert snap["text_bearing_ratio"] == 1.0
+    assert snap["content_ratio"] == 0.6
+
+
 def test_indicator_row_staleness_gate(tmp_path, monkeypatch):
     """A current-looking source can still hide a rotted indicator."""
     import os

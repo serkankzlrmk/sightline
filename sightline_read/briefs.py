@@ -87,6 +87,23 @@ def country_brief(country: str) -> dict:
             }
         if not isinstance(brief, dict):
             raise TypeError("country summary returned an unexpected shape")
+        # Attach the tiered indicator readings (funding, IDPs, refugees,
+        # returnees) so one call gives the model both the narrative card and the
+        # numbers, each labelled with its tier and as-of date.
+        brief = dict(brief)
+        try:
+            from sightline_read import indicators as _ind
+
+            series = _ind.series(_ind.SeriesQuery(country_iso3=iso, limit=50))
+            brief["indicators"] = series.get("points", [])
+            brief["indicator_note"] = series.get("tier_note", "")
+            if not series.get("points"):
+                brief["indicators_empty_reason"] = (
+                    "No stored indicator rows yet — daily FTS ingest and weekly HDX/DTM ingest fill this."
+                )
+        except Exception as exc:  # noqa: BLE001 — numbers are additive, never fatal
+            logger.warning("brief indicators failed for %s: %s", iso, exc)
+
         payload = {"ok": True, "country": iso, "brief": brief, "error": ""}
     except ImportError:
         return {

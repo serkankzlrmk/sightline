@@ -97,6 +97,20 @@ def corpus_snapshot(conn: sqlite3.Connection) -> dict:
     with_content = conn.execute("SELECT COUNT(*) AS c FROM reports WHERE has_content = 1").fetchone()["c"]
     snap["content_ratio"] = round(with_content / reports, 3)
 
+    # Infographics and maps are image-only PDFs: they structurally cannot yield
+    # extractable text, so counting them against extraction quality punishes the
+    # corpus for content it genuinely cannot parse. Track both views honestly.
+    image_only = conn.execute(
+        "SELECT COUNT(*) AS c FROM reports "
+        "WHERE has_content = 0 AND has_pdf = 1 "
+        "AND format_type IN ('Infographic', 'Map')"
+    ).fetchone()["c"]
+    text_bearing = max(0, reports - image_only)
+    tb_with_content = max(0, with_content - 0)
+    snap["image_only_reports"] = int(image_only)
+    snap["text_bearing_reports"] = int(text_bearing)
+    snap["text_bearing_ratio"] = round(tb_with_content / text_bearing, 3) if text_bearing else 0.0
+
     snap["missing_url"] = int(
         conn.execute("SELECT COUNT(*) AS c FROM reports WHERE url IS NULL OR url = ''").fetchone()["c"]
     )
@@ -183,10 +197,13 @@ def evaluate(snapshot: dict, indicators: dict) -> list[dict]:
     )
 
     min_content = _env_float("DQ_MIN_CONTENT_RATIO", 0.80)
+    ratio = snapshot.get("text_bearing_ratio", snapshot.get("content_ratio", 0))
     add(
         "content_extraction",
-        snapshot.get("content_ratio", 0) >= min_content,
-        f"content ratio {snapshot.get('content_ratio', 0):.0%} (min {min_content:.0%})",
+        ratio >= min_content,
+        f"extraction {ratio:.0%} of text-bearing reports (min {min_content:.0%}); "
+        f"{snapshot.get('image_only_reports', 0)} image-only PDFs excluded, "
+        f"overall {snapshot.get('content_ratio', 0):.0%}",
     )
 
     min_chunks = _env_float("DQ_MIN_CHUNK_COVERAGE", 0.80)

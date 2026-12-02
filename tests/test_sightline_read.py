@@ -258,6 +258,32 @@ def test_sitrep_artifacts(tmp_path, monkeypatch):
     assert reports.get_sitrep("../etc/passwd") is None
 
 
+def test_country_brief_attaches_tiered_indicators(monkeypatch):
+    """The card should carry funding/displacement rows with tier labels."""
+    from sightline_read import briefs
+
+    monkeypatch.setattr(
+        "sitrep.country_summary.generate_country_summary",
+        lambda *a, **k: {"country": "Ukraine", "iso3": "UKR", "severity": "high"},
+    )
+    monkeypatch.setattr(
+        "sightline_read.indicators.series",
+        lambda q: {
+            "points": [
+                {"indicator": "hdx_idps_total", "value": 3481336, "source_tier": "tier_1_core"},
+                {"indicator": "fts_requirements_revised", "value": 2.3e9, "source_tier": "tier_1_core"},
+            ],
+            "tier_note": "tier labels",
+        },
+    )
+    briefs._CACHE.clear()
+    result = briefs.country_brief("UKR")
+    assert result["ok"] is True
+    assert len(result["brief"]["indicators"]) == 2
+    assert result["brief"]["indicators"][0]["source_tier"] == "tier_1_core"
+    assert result["brief"]["indicator_note"] == "tier labels"
+
+
 def test_country_brief_redirects_artifact_when_output_is_read_only(tmp_path, monkeypatch):
     """The MCP container mounts the output volume read-only; the generator's
     artifact write must be redirected to a writable temp dir instead of failing."""
