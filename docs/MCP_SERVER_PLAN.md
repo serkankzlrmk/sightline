@@ -207,6 +207,13 @@ checks and resources/prompts).
   (MCP_DEV_MODE/DESKTOP_MODE/DEV_AUTH_BYPASS), Caddyfile/pipeline/backup files,
   disk headroom, BYOK key permissions, and with `--remote` the public health,
   OAuth metadata and the 401-on-/mcp check.
+- 2026-12-02 — **Client compatibility round** (after Claude connected live):
+  the MCP transport now answers POSTs with plain JSON (`MCP_JSON_RESPONSE=1`,
+  default) because the SDK's SSE mode rejects `Accept: application/json` with
+  406 — the behaviour ChatGPT-style connectors exhibit. Dynamic client
+  registration also accepts any https callback on ChatGPT/Claude hosts
+  (`chatgpt.com`, `chat.openai.com`, `claude.ai`, `claude.com`), since their
+  callback paths change between releases; PKCE still protects the exchange.
 - Next: **prod rollout** (needs owner approval to push): run
   `scripts/preflight_deploy.py --remote` after deploy, `prepare_corpus.py` for
   the real corpus, then the real connector tests and directory submissions.

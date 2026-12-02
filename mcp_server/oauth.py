@@ -35,6 +35,16 @@ DEFAULT_REDIRECT_PATTERNS = (
     "https://chat.openai.com/aip/g-*/oauth/callback",
 )
 
+# Hosts whose exact callback paths change between product releases (ChatGPT
+# connectors and Claude custom connectors). PKCE still protects the code
+# exchange, and a client can only register URIs it can actually receive.
+_ALLOWED_REDIRECT_HOSTS = (
+    "chatgpt.com",
+    "chat.openai.com",
+    "claude.ai",
+    "claude.com",
+)
+
 
 def _redirect_patterns(settings: Settings) -> list[str]:
     patterns = settings.oauth_redirect_patterns or list(DEFAULT_REDIRECT_PATTERNS)
@@ -91,9 +101,14 @@ async def register_client(request: Request) -> JSONResponse:
     if not isinstance(redirect_uris, list) or not redirect_uris:
         return _err("invalid_redirect_uri", "redirect_uris is required")
     patterns = _redirect_patterns(settings)
+    from urllib.parse import urlparse
+
     for uri in redirect_uris:
         if not isinstance(uri, str) or not uri.startswith("https://"):
             return _err("invalid_redirect_uri", "redirect URIs must be absolute https URLs")
+        host = (urlparse(uri).hostname or "").lower()
+        if host in _ALLOWED_REDIRECT_HOSTS:
+            continue
         if not any(uri == p or (p.endswith("*") and uri.startswith(p[:-1])) for p in patterns):
             return _err("invalid_redirect_uri", f"redirect URI not allowed: {uri}")
     try:

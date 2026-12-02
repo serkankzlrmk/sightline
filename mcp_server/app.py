@@ -188,6 +188,7 @@ def create_app(settings: Settings | None = None) -> FastMCP:
         name=settings.server_name,
         instructions=_INSTRUCTIONS,
         stateless_http=True,
+        json_response=settings.json_response,
         streamable_http_path=settings.path,
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,

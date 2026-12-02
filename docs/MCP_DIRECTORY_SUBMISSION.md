@@ -38,6 +38,20 @@ All annotated read-only; no destructive tools.
 - [ ] Screenshots: connector setup, consent screen, sample cited answer
 - [ ] Submit via the Claude connectors directory form (recheck current URL before submitting)
 
+## ChatGPT — what is actually possible (checked 2026-12-02)
+
+- **Developer mode is the working path today**: ChatGPT → Settings → Connectors
+  → Advanced/Developer mode → add a custom MCP connector with the URL
+  `https://sightlinehumanitarian.com/mcp` and OAuth. That is what the owner is
+  testing; no directory approval is needed for personal/testing use.
+- **Public discovery ("search Sightline in ChatGPT") is a separate programme**
+  whose availability depends on the OpenAI plan/region and changes frequently.
+  We cannot guarantee or promise a listing; check the current Connectors/Apps
+  docs in the ChatGPT UI before relying on it.
+- The server side is already compatible: OAuth metadata discovery, DCR for
+  `chatgpt.com`/`chat.openai.com` callbacks, PKCE, and JSON responses for
+  `Accept: application/json` clients.
+
 ## ChatGPT submission checklist
 
 - [ ] Verify the current OAuth redirect URI from OpenAI docs; add it to

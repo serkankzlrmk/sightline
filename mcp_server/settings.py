@@ -43,6 +43,10 @@ class Settings:
     host: str = field(default_factory=lambda: os.getenv("MCP_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: _env_int("MCP_PORT", 8000))
     path: str = field(default_factory=lambda: os.getenv("MCP_PATH", "/mcp"))
+    # Plain JSON responses for POSTs instead of SSE. Required for clients that
+    # send `Accept: application/json` only (ChatGPT connectors, some SDKs); the
+    # MCP SDK's SSE mode rejects those with 406.
+    json_response: bool = field(default_factory=lambda: _env_bool("MCP_JSON_RESPONSE", True))
 
     # Dev mode: allows a static bearer token so MCP Inspector / local clients
     # can exercise tools before OAuth is live. NEVER enable in production.

@@ -129,6 +129,22 @@ def test_dcr_rejects_unknown_callback(oauth_env):
     assert r.json()["error"] == "invalid_redirect_uri"
 
 
+def test_dcr_accepts_chatgpt_and_claude_hosts(oauth_env):
+    """ChatGPT/Claude callback paths change between releases; hosts are allowlisted."""
+    for uri in (
+        "https://chatgpt.com/connector/oauth/abc123",
+        "https://chat.openai.com/aip/g-xyz/oauth/callback",
+        "https://claude.ai/api/mcp/auth_callback",
+    ):
+        r = _run(None, lambda c, u=uri: _register(c, redirect_uri=u))
+        assert r.status_code == 201, (uri, r.text)
+
+
+def test_dcr_still_rejects_foreign_hosts(oauth_env):
+    r = _run(None, lambda c: _register(c, redirect_uri="https://evil.example/cb"))
+    assert r.status_code == 400
+
+
 def test_dcr_requires_https(oauth_env):
     r = _run(None, lambda c: _register(c, redirect_uri="http://claude.ai/api/mcp/auth_callback"))
     assert r.status_code == 400
