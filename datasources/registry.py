@@ -249,6 +249,19 @@ SOURCES: tuple[SourceSpec, ...] = (
     ),
     # ── Declared (roadmap): humanitarian core, tier 1 ───────────────────────
     SourceSpec(
+        key="unhcr_population",
+        label="UNHCR Refugee Data Finder (public API)",
+        category="statistics",
+        tier="tier_1_core",
+        measure_type="stock",
+        docs_url="https://api.unhcr.org/population/v1/population/",
+        keyless=True,
+        cache_ttl_s=86400,
+        integrated=True,
+        notes="Official UNHCR refugees/asylum-seekers/IDPs/returns by origin, keyless. "
+        "Cross-checks HDX/DTM rather than merging with them.",
+    ),
+    SourceSpec(
         key="iom_dtm",
         label="IOM DTM Data (MCP)",
         category="statistics",
@@ -341,7 +354,7 @@ SOURCES: tuple[SourceSpec, ...] = (
         docs_url="https://www.who.int/data/gho",
         keyless=True,
         transport="mcp",
-        integrated=False,
+        integrated=True,
         notes="Health-sector baseline indicators (OData).",
     ),
     SourceSpec(
@@ -374,7 +387,7 @@ SOURCES: tuple[SourceSpec, ...] = (
         measure_type="flow",
         docs_url="https://go.ifrc.org",
         keyless=True,
-        integrated=False,
+        integrated=True,
         notes="140+ active DREF operations, emergency appeals, historical disaster records.",
     ),
     SourceSpec(

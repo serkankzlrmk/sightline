@@ -319,3 +319,49 @@ def test_hdx_displacement_points_without_data_is_empty():
             return _Failing()
 
     assert hdx_displacement_points(client=_Client(), countries=("UKR",)) == []
+
+
+class _FakeUNHCR:
+    def __init__(self):
+        self.calls = []
+
+    def population(self, *, year=None, coo_iso="", limit=100, page=1):
+        self.calls.append((year, coo_iso))
+        if coo_iso != "UKR" or year != 2025:
+            return {"ok": True, "items": []}
+        return {
+            "ok": True,
+            "items": [
+                {
+                    "year": 2025,
+                    "coo_iso": "UKR",
+                    "refugees": 5_224_131,
+                    "asylum_seekers": 26_583,
+                    "idps": 3_712_000,
+                    "returned_refugees": 139_251,
+                    "returned_idps": 579_000,
+                    "ooc": 738_502,
+                    "stateless": 0,
+                }
+            ],
+        }
+
+
+def test_unhcr_displacement_points_use_newest_year(monkeypatch):
+    from datetime import UTC, datetime
+
+    from datasources.ingest import unhcr_displacement_points
+
+    monkeypatch.setattr(
+        "datasources.ingest.datetime",
+        type("D", (), {"now": staticmethod(lambda tz=None: datetime(2026, 12, 2, tzinfo=UTC))}),
+    )
+    points = unhcr_displacement_points(countries=("UKR", "SDN"), client=_FakeUNHCR())
+    by_key = {(p.indicator, p.country_iso3): p for p in points}
+    assert by_key[("unhcr_refugees_origin", "UKR")].value == 5_224_131
+    assert by_key[("unhcr_idps", "UKR")].value == 3_712_000
+    assert by_key[("unhcr_returned_idps", "UKR")].value == 579_000
+    assert by_key[("unhcr_refugees_origin", "UKR")].as_of_date == "2025-12-31"
+    assert by_key[("unhcr_refugees_origin", "UKR")].source == "unhcr_population"
+    assert by_key[("unhcr_refugees_origin", "UKR")].source_tier == "tier_1_core"
+    assert not any(p.country_iso3 == "SDN" for p in points)

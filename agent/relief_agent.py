@@ -226,8 +226,14 @@ else:
 from reliefweb_api.eonet_tools import EONET_TOOLS, init_eonet_tools
 from reliefweb_api.frankfurter_tools import FRANKFURTER_TOOLS, init_frankfurter_tools
 from reliefweb_api.fts_tools import FTS_TOOLS, init_fts_tools
+from reliefweb_api.ifrcgo_tools import IFRCGO_TOOLS, init_ifrcgo_tools
 from reliefweb_api.imf_tools import IMF_TOOLS, init_imf_tools
 from reliefweb_api.indicator_tools import INDICATOR_TOOLS
+from reliefweb_api.unhcr_population_tools import (
+    UNHCR_POPULATION_TOOLS,
+    init_unhcr_population_tools,
+)
+from reliefweb_api.who_tools import WHO_TOOLS, init_who_tools
 
 _fts_initialized = init_fts_tools(
     base_url=getattr(config, "FTS_BASE_URL", "https://api.hpc.tools/v2/public"),
@@ -272,6 +278,21 @@ _imf_initialized = init_imf_tools(base_url=_imf_url, timeout=_imf_timeout, cache
 if _imf_initialized:
     _tool_groups.append(IMF_TOOLS)
     _tool_labels.append(f"{len(IMF_TOOLS)} IMF")
+
+_unhcr_pop_initialized = init_unhcr_population_tools()
+if _unhcr_pop_initialized:
+    _tool_groups.append(UNHCR_POPULATION_TOOLS)
+    _tool_labels.append(f"{len(UNHCR_POPULATION_TOOLS)} UNHCR population")
+
+_who_initialized = init_who_tools()
+if _who_initialized:
+    _tool_groups.append(WHO_TOOLS)
+    _tool_labels.append(f"{len(WHO_TOOLS)} WHO")
+
+_ifrc_initialized = init_ifrcgo_tools()
+if _ifrc_initialized:
+    _tool_groups.append(IFRCGO_TOOLS)
+    _tool_labels.append(f"{len(IFRCGO_TOOLS)} IFRC appeals")
 else:
     logger.warning("FTS client not initialized. Funding tools will return errors.")
 

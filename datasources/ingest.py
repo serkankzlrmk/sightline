@@ -122,6 +122,83 @@ def fts_plan_points(year: int, client=None) -> list[IndicatorPoint]:
 # ── IOM DTM (MCP) ──────────────────────────────────────────────────────────
 
 
+def unhcr_displacement_points(
+    countries: tuple[str, ...] | None = None,
+    client=None,
+    year_offset: int = 1,
+) -> list[IndicatorPoint]:
+    """Official UNHCR displacement figures as tier_1 stock (keyless population API).
+
+    One request per country for the newest year with data. Fields stored:
+    refugees, asylum-seekers, IDPs, returned refugees, returned IDPs, stateless
+    and others of concern. This is the authoritative series; HDX/DTM remain the
+    operational feeds and their differences are visible (not merged).
+    """
+    from datetime import UTC, datetime
+
+    if client is None:
+        from reliefweb_api.unhcr_population_client import UNHCRPopulationClient
+
+        try:
+            client = UNHCRPopulationClient()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("UNHCR population client unavailable: %s", exc)
+            return []
+
+    if countries is None:
+        raw = os.getenv("UNHCR_POPULATION_COUNTRIES", DEFAULT_HDX_COUNTRIES)
+        countries = tuple(c.strip().upper() for c in raw.split(",") if c.strip())
+
+    base_year = datetime.now(UTC).year - max(0, int(year_offset))
+    field_map = {
+        "refugees": "unhcr_refugees_origin",
+        "asylum_seekers": "unhcr_asylum_seekers_origin",
+        "idps": "unhcr_idps",
+        "returned_refugees": "unhcr_returned_refugees",
+        "returned_idps": "unhcr_returned_idps",
+        "stateless": "unhcr_stateless",
+        "ooc": "unhcr_ooc",
+    }
+    points: list[IndicatorPoint] = []
+    for code in countries:
+        rows: list[dict] = []
+        used_year = 0
+        for candidate in (base_year, base_year - 1, base_year - 2):
+            result = client.population(year=candidate, coo_iso=code, limit=100)
+            if result.get("ok") and result.get("items"):
+                rows = result["items"]
+                used_year = candidate
+                break
+        if not rows:
+            continue
+        totals: dict[str, float] = {}
+        for row in rows:
+            for field in field_map:
+                try:
+                    totals[field] = totals.get(field, 0.0) + float(row.get(field) or 0)
+                except (TypeError, ValueError):
+                    continue
+        for field, indicator in field_map.items():
+            value = totals.get(field, 0.0)
+            if value <= 0:
+                continue
+            points.append(
+                IndicatorPoint(
+                    source="unhcr_population",
+                    indicator=indicator,
+                    country_iso3=code,
+                    measure_type="stock",
+                    value=value,
+                    unit="individuals",
+                    source_tier="tier_1_core",
+                    as_of_date=f"{used_year}-12-31",
+                    meta={"note": "UNHCR Refugee Data Finder (public population API)", "year": used_year},
+                )
+            )
+    logger.info("UNHCR population: %d points for %d countries", len(points), len(countries))
+    return points
+
+
 def wait_for_mcp_tool(module, tool_name: str, timeout_s: float = 120.0) -> dict:
     """Wait for a remote MCP tool, reading the module attribute each poll.
 
@@ -452,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
     from datasources.indicators import store_points
 
     parser = argparse.ArgumentParser(description="Ingest tiered indicators")
-    parser.add_argument("--source", required=True, choices=["fts", "dtm", "hdx"])
+    parser.add_argument("--source", required=True, choices=["fts", "dtm", "hdx", "unhcr"])
     parser.add_argument("--year", type=int, default=None)
     parser.add_argument("--countries", default="", help="comma-separated ISO3 for dtm")
     parser.add_argument("--as-of", default="", help="YYYY-MM-DD for dtm")
@@ -460,6 +537,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.source == "hdx":
         points = hdx_displacement_points()
+    elif args.source == "unhcr":
+        points = unhcr_displacement_points()
     elif args.source == "fts":
         from datetime import datetime
 

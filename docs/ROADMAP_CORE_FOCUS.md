@@ -85,6 +85,14 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
   `v_indicator_freshness` exposes per-indicator age and feeds a new
   `indicator_row_staleness` gate. Freshness is now per source (FTS 45d,
   HDX/DTM 420d) because displacement data is published quarterly/annually.
+- [x] **Keyless backlog wired** (2026-12-02): UNHCR Refugee Data Finder
+  (keyless population API — official refugees/IDPs/returns, weekly ingest),
+  WHO GHO (health context) and IFRC GO (emergency appeals). Integrated sources
+  16 -> 19, native tools 44 -> 47. Live checks: UKR 5,224,131 refugees +
+  3,712,000 IDPs + 579,000 returned IDPs (UNHCR 2025); UKR life expectancy 71.5
+  (WHO 2023); SDN appeals include a 50M USD complex emergency (IFRC GO).
+  GDELT/IODA/Copernicus were probed and left declared: their public endpoints
+  rate-limit or 404 from server contexts.
 - [x] **Returnees** added to the HDX ingest (`hdx_returnees_total`), verified
   live: UKR 718,251 returnees; 110 indicator rows across 34 countries.
 - [x] **Displacement coverage** (2026-12-02): HDX HAPI ingested weekly as
