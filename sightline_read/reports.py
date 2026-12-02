@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sightline_read.corpus import _json_list, connect
@@ -109,47 +110,102 @@ def _sitrep_reports_dir() -> Path:
     return _output_dir() / "reports"
 
 
-def list_sitreps(*, country: str = "", limit: int = 10) -> dict:
-    """List generated SITREP files (JSON metadata) newest-first."""
-    limit = max(1, min(int(limit or 10), 25))
+def _insight_report_files() -> list[Path]:
+    """Generated SITREP artifacts only.
+
+    `output/reports/` also contains `*_chunks_raw.json` files (multi-megabyte raw
+    retrieval dumps, JSON arrays). Reading those crashed `list_sitreps` with an
+    AttributeError, so the listing only considers the report artifacts and skips
+    oversized files defensively.
+    """
     directory = _sitrep_reports_dir()
     if not directory.exists():
-        return {"items": [], "total": 0}
-    items = []
-    for path in sorted(directory.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        return []
+    # Report artifacts are `*_report.json`; other .json files are accepted too
+    # (legacy/section-based artifacts), except the raw retrieval dumps.
+    files = [p for p in directory.glob("*.json") if p.is_file() and "_chunks_raw" not in p.name]
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return files
+
+
+def _report_entry(path: Path, data: dict) -> dict:
+    """Map a production report artifact (and a section-based one) to list fields."""
+    hdx = data.get("hdx_data") or {}
+    country = (
+        data.get("country")
+        or (hdx.get("country") if isinstance(hdx, dict) else "")
+        or (data.get("title") or "")
+        or path.stem.replace("_report", "").split("_")[0]
+    )
+    sources = data.get("narrative_sources")
+    source_count = 0
+    if isinstance(sources, dict):
+        source_count = sum(1 for k, v in sources.items() if str(k).isdigit() and isinstance(v, dict))
+    elif isinstance(data.get("citations"), list):
+        source_count = len(data["citations"])
+    sections = data.get("sections")
+    section_count = len(sections) if isinstance(sections, list) else (1 if data.get("summary") else 0)
+    try:
+        generated = datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec="seconds")
+    except OSError:
+        generated = ""
+    return {
+        "sitrep_id": path.stem,
+        "title": (data.get("title") or data.get("file_name") or f"{country} SITREP")[:300],
+        "country": str(country)[:120],
+        "generated_at": generated,
+        "sections": section_count,
+        "citations": source_count,
+        "has_summary": bool(data.get("summary")),
+    }
+
+
+def list_sitreps(*, country: str = "", limit: int = 10) -> dict:
+    """List generated SITREP reports (newest first) with country/source counts."""
+    limit = max(1, min(int(limit or 10), 25))
+    items: list[dict] = []
+    skipped = 0
+    for path in _insight_report_files():
         try:
+            if path.stat().st_size > 8_000_000:  # defensive: never parse giant dumps
+                skipped += 1
+                continue
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            skipped += 1
             continue
-        meta = data.get("metadata") or {}
-        entry = {
-            "sitrep_id": path.stem,
-            "title": (data.get("title") or meta.get("country") or path.stem)[:300],
-            "country": (meta.get("country") or data.get("country") or "")[:120],
-            "generated_at": (meta.get("generated_at") or "")[:19],
-            "sections": len(data.get("sections") or []),
-            "citations": len(data.get("citations") or []),
-        }
+        if not isinstance(data, dict):
+            skipped += 1
+            continue
+        entry = _report_entry(path, data)
         if country and country.lower() not in entry["country"].lower():
             continue
         items.append(entry)
         if len(items) >= limit:
             break
-    return {"items": items, "total": len(items)}
+    return {"items": items, "total": len(items), "skipped": skipped}
 
 
 def get_sitrep(sitrep_id: str) -> dict | None:
-    """Return one SITREP artifact (bounded size, citations preserved)."""
+    """Return one SITREP report (bounded body, citations preserved)."""
     safe = "".join(ch for ch in str(sitrep_id) if ch.isalnum() or ch in "-_")
     if not safe:
         return None
-    path = _sitrep_reports_dir() / f"{safe}.json"
+    stem = safe if safe.endswith("_report") else f"{safe}_report"
+    path = _sitrep_reports_dir() / f"{stem}.json"
+    if not path.exists():
+        path = _sitrep_reports_dir() / f"{safe}.json"
     if not path.exists():
         return None
     try:
+        if path.stat().st_size > 8_000_000:
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None
+
     sections = []
     for section in (data.get("sections") or [])[:20]:
         if isinstance(section, dict):
@@ -161,11 +217,29 @@ def get_sitrep(sitrep_id: str) -> dict | None:
             )
         elif isinstance(section, str):
             sections.append({"title": "", "body": section[:4000]})
+    if not sections and data.get("summary"):
+        sections.append({"title": "Situation summary", "body": str(data["summary"])[:6000]})
+
+    citations = []
+    sources = data.get("narrative_sources")
+    if isinstance(sources, dict):
+        for key, value in sources.items():
+            if str(key).isdigit() and isinstance(value, dict) and value.get("url"):
+                citations.append({"id": str(key), "title": value.get("title", ""), "url": value["url"]})
+    elif isinstance(data.get("citations"), list):
+        citations = data["citations"][:50]
+
+    hdx = data.get("hdx_data") or {}
+    country = data.get("country") or (hdx.get("country") if isinstance(hdx, dict) else "") or ""
+    try:
+        generated = datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec="seconds")
+    except OSError:
+        generated = ""
     return {
-        "sitrep_id": safe,
-        "title": (data.get("title") or "")[:300],
-        "country": (data.get("country") or "")[:120],
-        "generated_at": (data.get("generated_at") or "")[:19],
+        "sitrep_id": path.stem,
+        "title": (data.get("title") or data.get("file_name") or f"{country} SITREP")[:300],
+        "country": str(country)[:120],
+        "generated_at": (data.get("generated_at") or generated)[:19],
         "sections": sections,
-        "citations": (data.get("citations") or [])[:50],
+        "citations": citations[:50],
     }

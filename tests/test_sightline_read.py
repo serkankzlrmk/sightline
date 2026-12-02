@@ -258,6 +258,60 @@ def test_sitrep_artifacts(tmp_path, monkeypatch):
     assert reports.get_sitrep("../etc/passwd") is None
 
 
+def test_sitrep_list_ignores_raw_chunk_dumps(tmp_path, monkeypatch):
+    """output/reports also holds multi-MB *_chunks_raw.json arrays; they must be
+    ignored instead of crashing the listing (production failure 2026-12-02)."""
+    out = tmp_path / "output"
+    reports_dir = out / "reports"
+    reports_dir.mkdir(parents=True)
+    (reports_dir / "Sudan_Sudan_report.json").write_text(
+        json.dumps(
+            {
+                "file_name": "Sudan_Sudan",
+                "summary": "Sudan remains in crisis with 8.9 million displaced [1].",
+                "narrative_sources": {
+                    "0": {"title": "OCHA", "url": "https://reliefweb.int/x"},
+                    "1": {"title": "IOM", "url": "https://dtm.iom.int/y"},
+                },
+                "hdx_data": {"country": "Sudan"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (reports_dir / "Sudan_Sudan_chunks_raw.json").write_text(
+        json.dumps([{"chunk": "x" * 100} for _ in range(10)]), encoding="utf-8"
+    )
+    monkeypatch.setenv("MCP_OUTPUT_DIR", str(out))
+    listed = reports.list_sitreps()
+    assert listed["total"] == 1
+    item = listed["items"][0]
+    assert item["sitrep_id"] == "Sudan_Sudan_report"
+    assert item["country"] == "Sudan"
+    assert item["citations"] == 2
+    assert item["has_summary"] is True
+
+    full = reports.get_sitrep("Sudan_Sudan")
+    assert full is not None
+    assert full["sections"][0]["title"] == "Situation summary"
+    assert len(full["citations"]) == 2
+    assert full["citations"][0]["url"].startswith("https://")
+
+    # A raw dump id must never resolve to a report.
+    assert reports.get_sitrep("Sudan_Sudan_chunks_raw") is None
+
+
+def test_sitrep_list_skips_non_dict_and_invalid(tmp_path, monkeypatch):
+    out = tmp_path / "output"
+    reports_dir = out / "reports"
+    reports_dir.mkdir(parents=True)
+    (reports_dir / "bad_report.json").write_text("{not json", encoding="utf-8")
+    (reports_dir / "array_report.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("MCP_OUTPUT_DIR", str(out))
+    listed = reports.list_sitreps()
+    assert listed["items"] == []
+    assert listed["skipped"] == 2
+
+
 def test_sitrep_list_empty_when_missing_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("MCP_OUTPUT_DIR", str(tmp_path / "nope"))
     assert reports.list_sitreps()["items"] == []
