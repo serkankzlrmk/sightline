@@ -54,6 +54,18 @@ def sitemap() -> Response:
     return Response(xml, mimetype="application/xml", headers={"Cache-Control": "public, max-age=3600"})
 
 
+@site_bp.route("/.well-known/openai-apps-challenge", methods=["GET"])
+def openai_apps_challenge() -> Response:
+    """Ownership proof token for the OpenAI Apps challenge (exact body)."""
+    proof = "EM1d8ka1ozdHWMEARSourBxFHQopP3at64JrEUHUMAo"
+    return Response(
+        proof,
+        status=200,
+        mimetype="text/plain",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @site_bp.route("/.well-known/security.txt", methods=["GET"])
 def security_txt() -> Response:
     """RFC 9116 security contact (required by reviewers of public connectors)."""
