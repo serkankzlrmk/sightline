@@ -165,8 +165,9 @@ def test_consent_approval_records_admin_tier(client, oauth_db, monkeypatch):
     because bearer tokens carry no role and the quota would otherwise be free."""
     from mcp_server import quota as mcp_quota
 
-    monkeypatch.setenv("MCP_EVENTS_DB_PATH", str(oauth_db))
-    mcp_quota.configure(str(oauth_db))
+    events_path = oauth_db.db_path()
+    monkeypatch.setenv("MCP_EVENTS_DB_PATH", events_path)
+    mcp_quota.configure(events_path)
     mcp_quota.reset_schema_cache()
     monkeypatch.setattr("auth.current_role", lambda: "admin")
 
