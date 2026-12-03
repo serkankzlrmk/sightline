@@ -109,11 +109,29 @@ jobs:
           script: |
             set -e
 
+            # Preflight gate — runs INSIDE the still-running container so the
+            # checks see the exact env the production process uses (its .env
+            # is the same file --env-file points at). scripts/preflight_deploy.py
+            # exits 1 on any blocking failure; abort BEFORE touching containers.
+            if docker ps --format '{{.Names}}' | grep -qx sightline; then
+              docker exec sightline python scripts/preflight_deploy.py || {
+                echo "Preflight failed — deploy aborted (no containers touched)"
+                exit 1
+              }
+            else
+              echo "WARNING: sightline container not running — preflight skipped (first deploy?)"
+            fi
+
+            # Capture the PREVIOUS image ID BEFORE the pull: inspecting the
+            # running container's Config.Image after `docker pull :latest`
+            # resolves to the NEW image, which made the failure-path rollback
+            # below re-run the very image we just deployed (broken).
+            PREV_TAG=$(docker inspect sightline --format='{{.Image}}' 2>/dev/null || echo "")
+            # Persist it for deploy/rollback.sh (manual rollback via rollback.yml).
+            printf '%s\n' "$PREV_TAG" > /opt/reliefagent/previous_image 2>/dev/null || true
+
             # Pull latest image
             docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-
-            # Save current image tag for rollback
-            PREV_TAG=$(docker inspect sightline --format='{{.Config.Image}}' 2>/dev/null || echo "")
 
             # Stop old container
             docker stop sightline 2>/dev/null || true
@@ -315,3 +333,10 @@ jobs:
               }
               sleep 3
             done
+
+      # scripts/post_deploy_verify.py probes the PUBLIC surface over HTTPS
+      # only (no server access needed), so it runs on the runner, not in the
+      # SSH session. It validates health + release SHA, core/retired pages,
+      # sitemap, MCP auth challenge and OAuth metadata after the swap.
+      - name: Post-deploy verification (public surface)
+        run: python3 scripts/post_deploy_verify.py --base-url https://sightlinehumanitarian.com

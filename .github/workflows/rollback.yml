@@ -1,10 +1,16 @@
 name: Rollback
 
+# Serialize with Deploy: a manual rollback must never clobber an in-flight
+# deploy (same group as deploy.yml).
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
 on:
   workflow_dispatch:
     inputs:
       release:
-        description: 'Release timestamp to roll back to (leave empty for previous release)'
+        description: 'Image ID or digest to roll back to (leave empty for previous release)'
         required: false
         type: string
 

@@ -71,13 +71,28 @@ if [ -f /opt/reliefagent/data/.env ]; then
     chmod 600 "$BACKUP_DIR/env_$DATE"
 fi
 
+# BYOK master key — agent/credentials.py stores credential_master.key in the
+# data volume next to the SQLite DBs (fallback path <cwd>/data, which is the
+# reliefweb_db volume under CONTAINER_MODE). Losing it makes every stored
+# user API key permanently undecryptable, so it ships with every backup run.
+# Umask 077 + explicit chmod 600 keep it as restrictive as the .env copy.
+if [ -f "$DATA_DIR/credential_master.key" ]; then
+    cp "$DATA_DIR/credential_master.key" "$BACKUP_DIR/byok_master_key_$DATE"
+    chmod 600 "$BACKUP_DIR/byok_master_key_$DATE"
+    echo "[$DATE] backed up BYOK master key"
+fi
+
 # Compress old backups
 echo "[$DATE] Compressing old backups..."
 find "$BACKUP_DIR" -name "*.db" -mtime +1 -exec gzip -f {} \;
 find "$BACKUP_DIR" -name "reliefweb_chroma_*" -type d -mtime +1 -exec tar -czf {}.tar.gz -C {} . \; -exec rm -rf {} \;
+# Chroma snapshots (dirs until compressed, *.tar.gz afterwards) are large:
+# age-prune anything older than the same 2-week window the DB families use.
+find "$BACKUP_DIR" -maxdepth 1 -name "reliefweb_chroma_*" -mtime +14 -exec rm -rf {} +
 
-# Retention: keep the newest MAX_BACKUPS per family
-for prefix in reliefweb_ chats_ growth_ errors_ output_; do
+# Retention: keep the newest MAX_BACKUPS per family (mirrors every prefix
+# created above: DBs, chroma snapshots, output tarballs, .env, master key)
+for prefix in reliefweb_ chats_ growth_ errors_ indicators_ mcp_oauth_ mcp_events_ output_ env_ byok_master_key_; do
     ls -1t "$BACKUP_DIR"/${prefix}* 2>/dev/null | tail -n +$((MAX_BACKUPS + 1)) | while read -r f; do
         rm -f "$f"
     done
