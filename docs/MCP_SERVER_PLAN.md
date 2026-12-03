@@ -232,6 +232,11 @@ checks and resources/prompts).
   form posting to `/api/access-requests` (stored in the growth DB, admin listing
   at `/api/admin/access-requests`). Bundle responses now include remaining quota
   and the reset time.
+- 2026-12-03 — **Admin/premium metering fixed**: MCP bearer tokens carry no
+  role, so an admin was still treated as free and hit the 1/day SITREP bundle
+  limit. The consent endpoint now mirrors the product role onto the MCP tier
+  (admin/premium/verified), and `MCP_ADMIN_UIDS` is an env fallback. The owner's
+  active uids were set to admin on production and verified as unmetered.
 - Next: **prod rollout** (needs owner approval to push): run
   `scripts/preflight_deploy.py --remote` after deploy, `prepare_corpus.py` for
   the real corpus, then the real connector tests and directory submissions.

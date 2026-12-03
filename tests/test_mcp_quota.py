@@ -303,3 +303,21 @@ def test_unknown_tier_and_group_are_rejected(tmp_path, monkeypatch):
     assert quota.set_user_tier("uid-x", "platinum") is False
     assert quota.set_override("uid-x", "nope", 5) is False
     assert quota.set_override("uid-x", quota.GROUP_INDEX, -1) is False
+
+
+def test_admin_uid_env_is_unmetered(tmp_path, monkeypatch):
+    """Operators are unmetered even when their token says free."""
+    from mcp_server import quota
+
+    monkeypatch.setattr(quota, "db_path", lambda: str(tmp_path / "events.db"), raising=False)
+    quota.reset_schema_cache()
+    monkeypatch.setenv("MCP_ADMIN_UIDS", "owner-uid, other-uid")
+    d1 = quota.check_and_consume("owner-uid", quota.GROUP_GENERATE, tier="free")
+    d2 = quota.check_and_consume("owner-uid", quota.GROUP_GENERATE, tier="free")
+    assert d1.allowed and d2.allowed
+    assert d1.limit == 10**9
+    snapshot = quota.status("owner-uid", tier="free")
+    assert snapshot["tier"] == quota.TIER_ADMIN
+    assert snapshot["quota"]["generate"]["limit"] == 10**9
+    # A non-listed user is still limited.
+    assert quota.check_and_consume("someone", quota.GROUP_GENERATE, tier="free").limit == 1

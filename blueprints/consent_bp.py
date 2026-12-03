@@ -100,6 +100,24 @@ def api_oauth_consent():
             query["state"] = state
         return jsonify({"redirect_url": f"{redirect_uri}{sep}{urlencode(query)}"})
 
+    # Mirror the product role onto the MCP tier so an admin/premium user is not
+    # metered like a free account. Tokens carry no role, so this is the moment
+    # where the role is trusted (the user is signed in here).
+    try:
+        import os
+
+        from auth import current_role
+        from mcp_server import quota as mcp_quota
+
+        mcp_quota.configure(os.getenv("MCP_EVENTS_DB_PATH", "/app/mcpdata/mcp_events.db"))
+        role = (current_role() or "free").strip().lower()
+        mapped = {"admin": "admin", "premium": "premium", "verified_org": "verified_org"}.get(role)
+        if mapped and mcp_quota.user_tier(uid) != mapped:
+            mcp_quota.set_user_tier(uid, mapped)
+            logger.info("MCP tier %s recorded for uid=%s (role=%s)", mapped, uid, role)
+    except Exception as exc:  # noqa: BLE001 — tier mirroring must not block consent
+        logger.warning("could not record MCP tier for uid=%s: %s", uid, exc)
+
     code = store.mint_code(req_id, uid=uid)
     from urllib.parse import urlencode
 

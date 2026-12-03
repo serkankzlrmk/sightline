@@ -234,6 +234,11 @@ class Decision:
         }
 
 
+def _env_admin_uids() -> set[str]:
+    raw = os.getenv("MCP_ADMIN_UIDS", "")
+    return {u.strip() for u in raw.split(",") if u.strip()}
+
+
 def user_tier(uid: str) -> str:
     """Administrator-assigned tier for a uid (empty when not set)."""
     if not uid:
@@ -348,6 +353,9 @@ def check_and_consume(uid: str, group: str = GROUP_INDEX, *, tier: str = "free",
     if not uid:
         return Decision(False, "unauthenticated", "Authentication required.", tier, group, 0, 0, 0)
 
+    if uid in _env_admin_uids():
+        # Operators listed in MCP_ADMIN_UIDS are never metered.
+        return Decision(True, "", "", TIER_ADMIN, group, _UNLIMITED, 0, _UNLIMITED)
     effective_tier, tier_limits_for_user = effective_limits(uid, tier)
     limit = int(tier_limits_for_user.get(group, 0))
     tier = effective_tier
@@ -401,6 +409,8 @@ def check_and_consume(uid: str, group: str = GROUP_INDEX, *, tier: str = "free",
 
 def status(uid: str, *, tier: str = "free", byok: bool = False) -> dict:
     """Quota snapshot for `get_quota_status`."""
+    if uid in _env_admin_uids():
+        tier = TIER_ADMIN
     effective_tier, resolved = effective_limits(uid, tier)
     limits = resolved
     tier = effective_tier

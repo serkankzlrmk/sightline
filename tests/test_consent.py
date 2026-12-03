@@ -158,3 +158,23 @@ def test_disconnect_requires_client_id(client, oauth_db):
 def test_revoke_user_client_is_safe_without_tokens(oauth_db):
     client_obj = oauth_db.register_client("Claude", [CLAUDE_CB])
     assert oauth_db.revoke_user_client("u-revoke", client_obj.client_id) == 0
+
+
+def test_consent_approval_records_admin_tier(client, oauth_db, monkeypatch):
+    """The signed-in admin's role is mirrored onto the MCP tier at consent time,
+    because bearer tokens carry no role and the quota would otherwise be free."""
+    from mcp_server import quota as mcp_quota
+
+    monkeypatch.setenv("MCP_EVENTS_DB_PATH", str(oauth_db))
+    mcp_quota.configure(str(oauth_db))
+    mcp_quota.reset_schema_cache()
+    monkeypatch.setattr("auth.current_role", lambda: "admin")
+
+    request_id, _ = _pending_request(oauth_db)
+    resp = client.post("/api/oauth/consent", json={"req": request_id, "decision": "allow"})
+    assert resp.status_code == 200
+    # The dev-auth test uid is dev-local; it must now resolve to the admin tier.
+    decision = mcp_quota.check_and_consume("dev-local", mcp_quota.GROUP_GENERATE, tier="free")
+    assert decision.allowed is True
+    assert decision.tier == mcp_quota.TIER_ADMIN
+    assert decision.limit == 10**9

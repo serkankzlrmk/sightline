@@ -38,6 +38,20 @@ tier" form (uid + tier), a per-group limit override form, the quota-increase
 request list and the SITREP draft quality summary. The API calls are the same
 ones documented below; the panel is the operator's shortcut.
 
+## Admins are never metered — automatically
+
+Two mechanisms keep operators unmetered, because bearer tokens carry no role:
+
+1. **Role mirroring at consent**: when a signed-in admin (or premium/verified
+   user) approves a connector, the consent endpoint records their tier in
+   `mcp_user_tiers`. Every later call for that uid resolves to the admin tier.
+2. **`MCP_ADMIN_UIDS`**: a comma-separated uid allowlist in the environment as a
+   belt-and-braces fallback for operators (works even before any consent).
+
+If an admin still sees a quota message, either their tier was not recorded yet
+(re-approve the connector once, or set it from the admin panel), or the uid does
+not match. The admin panel shows assigned tiers.
+
 ## Raising a limit for one account (premium)
 
 An administrator can do either of these — no deployment needed:
