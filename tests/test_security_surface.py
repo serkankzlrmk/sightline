@@ -55,3 +55,5 @@ def test_registry_manifest_is_synced_with_the_registry():
     manifest = json.loads((Path(__file__).resolve().parents[1] / "server.json").read_text())
     assert manifest["$schema"].endswith("schemas/2025-12-11/server.schema.json")
     assert len(manifest["description"]) <= 100
+    # The registry also expects a human-readable display title.
+    assert manifest.get("title") and len(manifest["title"]) <= 100
