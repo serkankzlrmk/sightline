@@ -162,6 +162,17 @@ Tool inventory to declare (all read-only): `search_evidence`, `browse_corpus`,
 - [ ] Uptime monitor (external) + public incident note
 - [ ] 3 screenshots + a 60–90 s demo recording for the listing
 
-**What I can do next:** prepare the icon asset pipeline, the reviewer account
-flow, and the extension manifests (`gemini-extension.json`, ChatGPT app
-metadata) — all code-side work that does not depend on vendor forms.
+## Ready-made review kit
+
+| Artefact | Path |
+|---|---|
+| Ready-to-paste form answers (Claude/ChatGPT/Gemini) | `docs/DIRECTORY_FORM_ANSWERS.md` |
+| Security review pack (architecture, data flows, controls, limits) | `docs/SECURITY_REVIEW.md` |
+| 75-second demo script with captions | `docs/DEMO_SCRIPT.md` |
+| Live reviewer walkthrough (5 checks, exit code) | `scripts/reviewer_walkthrough.sh` |
+
+```bash
+REVIEWER_KEY=sk_sl_… sh scripts/reviewer_walkthrough.sh
+# → 5/5 PASS against production
+```
+
