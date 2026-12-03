@@ -8,6 +8,7 @@ Tests for the dynamic MCP registry (BYOK roadmap Faz 4):
 """
 
 import json
+import time
 from unittest.mock import patch
 
 import pytest
@@ -167,7 +168,12 @@ def test_broken_hook_does_not_break_others(reload_env):
     m.register_reload_hook(lambda: good.append("ok"))
 
     m.reload_mcp_tools()
-    m._mcp_ready_event.wait(timeout=10)
+    # The reload runs hooks on a background thread and the ready event may be
+    # signalled by the startup path, so poll the observable effects instead of
+    # asserting immediately (this was flaky under the CI scheduler).
+    deadline = time.time() + 15
+    while time.time() < deadline and (good != ["ok"] or len(m.MCP_TOOLS) != 2):
+        time.sleep(0.05)
     assert good == ["ok"]
     assert len(m.MCP_TOOLS) == 2
 
