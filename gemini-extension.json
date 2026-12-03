@@ -1,0 +1,11 @@
+{
+  "name": "sightline",
+  "version": "1.0.0",
+  "description": "Cited humanitarian evidence, funding and displacement indicators from Sightline, read-only over MCP.",
+  "mcpServers": {
+    "sightline": {
+      "httpUrl": "https://sightlinehumanitarian.com/mcp"
+    }
+  },
+  "contextFileName": "GEMINI.md"
+}

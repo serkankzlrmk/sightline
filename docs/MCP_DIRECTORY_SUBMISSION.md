@@ -23,9 +23,10 @@ before submitting.
 | Quality evidence (gates + scorecard) | `docs/DATA_QUALITY.md`, admin APIs |
 | Rate limits, quotas, audit log | documented in `docs/MCP_QUOTAS.md` |
 
-Still needed before any submission: **512×512 icon PNG** (the current logo files
-are placeholders), a monitored **support@ mailbox**, and a **reviewer test
-account/key** (see §5).
+Still needed before any submission: a monitored **support@ mailbox** and
+**3 screenshots + demo recording**. The icon is done (`static/icon-512.png`,
+`static/logo-signal-horizon.png/.webp`), the security contact file and status
+page are live, and a **reviewer API key exists** (see §5).
 
 ## 1) Official MCP Registry (the easiest, no vendor review)
 
@@ -34,8 +35,11 @@ directories can consume it. Our `server.json` already follows the schema:
 
 ```bash
 # namespace io.github.serkankzlrmk is verified through the GitHub account
-npx @modelcontextprotocol/publisher@latest validate server.json
-npx @modelcontextprotocol/publisher@latest publish server.json
+# The publisher is the Go CLI (or the registry web sign-in); the npm package
+# named mcp-publisher is an unrelated MCP server, so use the registry itself:
+#   1. sign in at https://registry.modelcontextprotocol.io with GitHub
+#   2. verify the io.github.serkankzlrmk namespace (GitHub account proof)
+#   3. publish server.json (web form or: go install github.com/modelcontextprotocol/registry/cmd/publisher@latest && mcp-publisher publish)
 ```
 
 If the CLI name has moved, publish from the registry's web flow with the same
@@ -79,7 +83,29 @@ Two separate paths, neither is a consumer "marketplace":
 - The consumer Gemini app's custom-connector UI asks for client id/secret — that
   is the path already supported (docs/MCP_ONBOARDING.md → Gemini).
 
-## 5) Reviewer test access (required by every programme)
+## 5) Reviewer test access (created 2026-12-03)
+
+A dedicated, revocable reviewer identity is live:
+
+| Item | Value |
+|---|---|
+| uid | `directory-reviewer` (tier `verified_org`, 5 bundles/day) |
+| API key id | 19 · prefix `sk_sl_lSpr33` |
+| Scopes | `sightline:read` |
+| Endpoint | `https://sightlinehumanitarian.com/mcp` |
+
+The full key is kept out of this repository on purpose (it is issued once, in the
+admin panel / secure channel). Send it to a reviewer together with the endpoint
+and the three sample calls below. Revoke after the review:
+
+```bash
+# from the admin panel, or:
+docker exec sightline python -c "from mcp_server import api_keys; \
+  api_keys.configure('/app/mcpdata/mcp_oauth.db'); print(api_keys.revoke_key('directory-reviewer', 19))"
+```
+
+### Reviewer test access (general procedure)
+
 
 Reviewers must be able to exercise the tools without an organisation account:
 

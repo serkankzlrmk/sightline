@@ -1,0 +1,44 @@
+name: Uptime
+
+# External-ish liveness check from GitHub's runners. Failures notify the
+# repository owner through the normal GitHub Actions failure channel.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Health endpoint
+        run: |
+          body=$(curl -sS --max-time 15 https://sightlinehumanitarian.com/api/health)
+          echo "$body"
+          echo "$body" | grep -q '"status":"ok"' || { echo "health not ok"; exit 1; }
+          echo "$body" | grep -q '"db":true' || { echo "db not ok"; exit 1; }
+
+      - name: MCP requires auth (must be 401, never 200)
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
+            -X POST https://sightlinehumanitarian.com/mcp \
+            -H 'Content-Type: application/json' -H 'Accept: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+          echo "mcp status: $code"
+          [ "$code" = "401" ] || { echo "expected 401"; exit 1; }
+
+      - name: OAuth metadata + security contact
+        run: |
+          for path in /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource /.well-known/security.txt; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "https://sightlinehumanitarian.com$path")
+            echo "$path -> $code"
+            [ "$code" = "200" ] || exit 1
+          done
