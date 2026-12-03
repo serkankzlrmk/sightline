@@ -1,5 +1,11 @@
 name: Deploy
 
+# Serialize production deploys: two overlapping runs on the same SHA-less
+# `:latest` image can clobber each other (observed 2026-12-03).
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
 on:
   push:
     branches: [main]
