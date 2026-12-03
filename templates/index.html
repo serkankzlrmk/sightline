@@ -876,6 +876,62 @@
             <tr><td colspan="2" class="admin-loading">Loading…</td></tr>
           </tbody>
         </table>
+
+        <!-- Quotas, premium assignment and access requests -->
+        <h3 style="margin-top:26px">Quotas &amp; access</h3>
+        <p class="admin-hint">Free tier: 500 indexed / 30 live / 1 SITREP bundle per day. Assign
+        <code>premium</code> (or any tier) to an account to raise its limits, or set an explicit
+        per-group limit. Operators (<code>admin</code>) are never metered.</p>
+
+        <div class="admin-mcp-bar">
+          <div id="admin-quota-status" class="admin-hint">Loading quotas…</div>
+          <button class="btn btn-xs" id="admin-quota-reload-btn" type="button">Refresh</button>
+        </div>
+        <table class="admin-user-table" id="admin-quota-table">
+          <thead><tr><th>Tier</th><th>Indexed/day</th><th>Live/day</th><th>Bundles/day</th></tr></thead>
+          <tbody id="admin-quota-tbody">
+            <tr><td colspan="4" class="admin-loading">Loading…</td></tr>
+          </tbody>
+        </table>
+
+        <div class="admin-mcp-bar" style="margin-top:14px;flex-wrap:wrap;gap:8px">
+          <input id="admin-tier-uid" class="admin-input" placeholder="account uid" style="min-width:240px">
+          <select id="admin-tier-select" class="admin-input">
+            <option value="premium">premium</option>
+            <option value="verified_org">verified_org</option>
+            <option value="sponsored">sponsored</option>
+            <option value="free">free</option>
+            <option value="admin">admin (unmetered)</option>
+          </select>
+          <button class="btn btn-xs" id="admin-tier-save-btn" type="button">Assign tier</button>
+          <input id="admin-override-uid" class="admin-input" placeholder="account uid" style="min-width:200px">
+          <select id="admin-override-group" class="admin-input">
+            <option value="generate">generate</option>
+            <option value="index">index</option>
+            <option value="live">live</option>
+          </select>
+          <input id="admin-override-limit" class="admin-input" type="number" min="0" placeholder="limit" style="width:110px">
+          <button class="btn btn-xs" id="admin-override-save-btn" type="button">Set limit</button>
+        </div>
+        <div id="admin-assigned-list" class="admin-hint" style="margin-top:8px">Assigned tiers: — · overrides: —</div>
+
+        <h3 style="margin-top:26px">Quota increase requests</h3>
+        <div class="admin-mcp-bar">
+          <div id="admin-requests-status" class="admin-hint">Loading requests…</div>
+          <button class="btn btn-xs" id="admin-requests-reload-btn" type="button">Refresh</button>
+        </div>
+        <table class="admin-user-table" id="admin-requests-table">
+          <thead><tr><th>Email</th><th>Organisation</th><th>Requested</th><th>Use case</th><th>At</th></tr></thead>
+          <tbody id="admin-requests-tbody">
+            <tr><td colspan="5" class="admin-loading">Loading…</td></tr>
+          </tbody>
+        </table>
+
+        <h3 style="margin-top:26px">SITREP draft quality</h3>
+        <div class="analytics-cards" id="admin-sitrep-quality-cards">
+          <div class="kpi-card"><div class="kpi-value">…</div><div class="kpi-label">Loading scores</div></div>
+        </div>
+        <div id="admin-sitrep-quality-recent" class="admin-hint" style="margin-top:8px"></div>
       </div>
     </div>
   </div>

@@ -85,6 +85,12 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
   `v_indicator_freshness` exposes per-indicator age and feeds a new
   `indicator_row_staleness` gate. Freshness is now per source (FTS 45d,
   HDX/DTM 420d) because displacement data is published quarterly/annually.
+- [x] **Quality operations** (2026-12-03): weekly quality report script
+  (`weekly_quality_report.py`: gates + scorecard + SITREP scores + access
+  requests, JSON+Markdown, exit 1 on failure) wired into the Sunday scheduler;
+  admin panel now shows quota tiers, premium/tier assignment, per-group
+  overrides, quota-increase requests and SITREP draft quality; HDX displacement
+  country list widened from 18 to 30.
 - [x] **Keyless backlog wired** (2026-12-02): UNHCR Refugee Data Finder
   (keyless population API — official refugees/IDPs/returns, weekly ingest),
   WHO GHO (health context) and IFRC GO (emergency appeals). Integrated sources

@@ -1098,3 +1098,145 @@ function renderDoughnutChart(canvasId, labels, data) {
 window.renderLineChart = renderLineChart;
 window.renderBarChart = renderBarChart;
 window.renderDoughnutChart = renderDoughnutChart;
+
+/* ── MCP quotas, premium assignment, access requests, SITREP quality ───── */
+async function loadAdminMCPAccess() {
+  const quotaStatus = document.getElementById('admin-quota-status');
+  const quotaBody = document.getElementById('admin-quota-tbody');
+  const requestsStatus = document.getElementById('admin-requests-status');
+  const requestsBody = document.getElementById('admin-requests-tbody');
+  const qualityCards = document.getElementById('admin-sitrep-quality-cards');
+  const assignedEl = document.getElementById('admin-assigned-list');
+  if (!quotaBody) return;
+
+  // Quotas + assigned tiers
+  try {
+    const resp = await api('/api/admin/mcp/quotas');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    const order = ['free', 'verified_org', 'sponsored', 'byok', 'premium', 'admin'];
+    const tiers = data.tiers || {};
+    quotaBody.innerHTML = order
+      .filter(t => tiers[t])
+      .map(t => {
+        const v = tiers[t];
+        const fmt = n => (n >= 1e9 ? 'unlimited' : n);
+        return `<tr><td><code>${esc(t)}</code></td><td>${fmt(v.index)}</td><td>${fmt(v.live)}</td><td>${fmt(v.generate)}</td></tr>`;
+      })
+      .join('') || '<tr><td colspan="4" class="admin-loading">No tiers</td></tr>';
+    const assigned = data.assigned || {};
+    const tierEntries = Object.entries(assigned.tiers || {});
+    const overrideEntries = Object.entries(assigned.overrides || {});
+    if (quotaStatus) quotaStatus.textContent = `${tierEntries.length} assigned tier(s) · ${overrideEntries.length} override account(s)`;
+    if (assignedEl) {
+      assignedEl.textContent =
+        'Assigned tiers: ' + (tierEntries.map(([uid, t]) => `${uid}=${t}`).join(', ') || '—') +
+        ' · overrides: ' + (overrideEntries.map(([uid, groups]) => `${uid}=${Object.entries(groups).map(([g, n]) => `${g}:${n}`).join('/')}`).join(', ') || '—');
+    }
+  } catch {
+    if (quotaStatus) quotaStatus.textContent = 'Failed to load quotas';
+  }
+
+  // Access requests
+  try {
+    const resp = await api('/api/admin/access-requests');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    const rows = data.requests || [];
+    if (requestsStatus) requestsStatus.textContent = `${data.total || rows.length} request(s)`;
+    requestsBody.innerHTML = rows.length
+      ? rows.map(r => `<tr>
+          <td>${esc(r.email)}</td>
+          <td>${esc(r.organization || '—')}</td>
+          <td>${esc(r.requested || '—')}</td>
+          <td style="max-width:320px">${esc((r.use_case || '').slice(0, 160))}</td>
+          <td>${esc(r.at || '')}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="5" class="admin-loading">No requests yet</td></tr>';
+  } catch {
+    if (requestsStatus) requestsStatus.textContent = 'Failed to load requests';
+  }
+
+  // SITREP draft quality
+  try {
+    const resp = await api('/api/admin/mcp/sitrep-quality?days=30');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const d = await resp.json();
+    if (qualityCards) {
+      const n = d.submissions || 0;
+      qualityCards.innerHTML = [
+        { label: 'Submissions', value: n },
+        { label: 'Average score', value: n ? d.average_score : '—' },
+        { label: 'Median score', value: n ? d.median_score : '—' },
+        { label: 'Pass rate', value: n ? `${Math.round((d.pass_rate || 0) * 100)}%` : '—' },
+        { label: 'Uncited sentences', value: d.uncited_sentences ?? 0 },
+      ].map(k => `<div class="kpi-card"><div class="kpi-value">${esc(String(k.value))}</div><div class="kpi-label">${esc(k.label)}</div></div>`).join('');
+    }
+    const recentEl = document.getElementById('admin-sitrep-quality-recent');
+    if (recentEl) {
+      recentEl.textContent = (d.recent || []).length
+        ? 'Recent: ' + d.recent.map(r => `${r.at.slice(0, 16)} ${r.score}${r.passed ? '✓' : '✗'}`).join(' · ')
+        : 'No drafts scored yet.';
+    }
+  } catch {
+    if (qualityCards) qualityCards.innerHTML = '<div class="kpi-card"><div class="kpi-value">—</div><div class="kpi-label">Quality unavailable</div></div>';
+  }
+}
+
+async function saveAdminUserTier() {
+  const uid = (document.getElementById('admin-tier-uid') || {}).value || '';
+  const tier = (document.getElementById('admin-tier-select') || {}).value || '';
+  if (!uid.trim()) { toast('Enter an account uid', 'info'); return; }
+  try {
+    const resp = await api('/api/admin/mcp/user-tier', {
+      method: 'POST',
+      body: JSON.stringify({ uid: uid.trim(), tier }),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    toast(`Tier ${tier} assigned`, 'success');
+    await loadAdminMCPAccess();
+  } catch {
+    toast('Could not assign tier', 'error');
+  }
+}
+
+async function saveAdminQuotaOverride() {
+  const uid = (document.getElementById('admin-override-uid') || {}).value || '';
+  const group = (document.getElementById('admin-override-group') || {}).value || 'generate';
+  const limit = Number((document.getElementById('admin-override-limit') || {}).value || '');
+  if (!uid.trim() || !Number.isFinite(limit) || limit < 0) {
+    toast('Enter an account uid and a non-negative limit', 'info');
+    return;
+  }
+  try {
+    const resp = await api('/api/admin/mcp/quota-overrides', {
+      method: 'POST',
+      body: JSON.stringify({ uid: uid.trim(), group, limit }),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    toast(`${group} limit set to ${limit}`, 'success');
+    await loadAdminMCPAccess();
+  } catch {
+    toast('Could not set the limit', 'error');
+  }
+}
+
+(function bindAdminMCPAccess() {
+  const tryBind = () => {
+    const reload = document.getElementById('admin-quota-reload-btn');
+    const requests = document.getElementById('admin-requests-reload-btn');
+    const tierBtn = document.getElementById('admin-tier-save-btn');
+    const overrideBtn = document.getElementById('admin-override-save-btn');
+    if (!reload || reload.dataset.bound) return false;
+    reload.dataset.bound = '1';
+    reload.addEventListener('click', loadAdminMCPAccess);
+    if (requests) requests.addEventListener('click', loadAdminMCPAccess);
+    if (tierBtn) tierBtn.addEventListener('click', saveAdminUserTier);
+    if (overrideBtn) overrideBtn.addEventListener('click', saveAdminQuotaOverride);
+    loadAdminMCPAccess();
+    return true;
+  };
+  if (!tryBind()) {
+    const timer = setInterval(() => { if (tryBind()) clearInterval(timer); }, 1500);
+  }
+})();

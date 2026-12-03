@@ -31,6 +31,13 @@ day"; the assistant writes it, Sightline only supplies the evidence.
 Every number above is env-tunable (`MCP_QUOTA_FREE_INDEX`,
 `MCP_QUOTA_PREMIUM_INDEX`, ...), so limits can change without a code change.
 
+## Admin panel (no curl needed)
+
+The app's admin tab has a **Quotas & access** block: tier limits table, a "assign
+tier" form (uid + tier), a per-group limit override form, the quota-increase
+request list and the SITREP draft quality summary. The API calls are the same
+ones documented below; the panel is the operator's shortcut.
+
 ## Raising a limit for one account (premium)
 
 An administrator can do either of these — no deployment needed:
