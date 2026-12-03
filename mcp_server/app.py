@@ -18,6 +18,7 @@ streams SSE responses — buffering middleware would break it.
 
 from __future__ import annotations
 
+import hmac
 import logging
 from contextlib import asynccontextmanager
 from typing import Any
@@ -97,10 +98,15 @@ class BearerAuth:
     def _dev_allowed(self, token: str) -> bool:
         """Dev mode accepts the static token OR no auth at all (Inspector).
 
-        NEVER enabled in production: `MCP_DEV_MODE` defaults to false and the
-        app logs a loud warning at startup when it is on.
+        NEVER enabled in production: `MCP_DEV_MODE` defaults to false, the
+        service refuses to start with the default dev token, and the app logs
+        a loud warning at startup when dev mode is on.
         """
-        return self.settings.dev_mode and (token == self.settings.dev_token or not token)
+        if not self.settings.dev_mode:
+            return False
+        if not token:
+            return True
+        return hmac.compare_digest(token, self.settings.dev_token)
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":
@@ -127,7 +133,7 @@ class BearerAuth:
                 scope["sightline_uid"] = key_ctx.uid
                 scope["sightline_scopes"] = list(key_ctx.scopes)
                 scope["sightline_client"] = "api-key"
-                scope["sightline_tier"] = "free"
+                scope["sightline_tier"] = _effective_tier(key_ctx.uid)
                 await self.app(scope, receive, send)
                 return
         ctx = store.verify_access_token(token)
@@ -136,6 +142,7 @@ class BearerAuth:
             scope["sightline_uid"] = ctx.uid
             scope["sightline_scopes"] = list(ctx.scopes)
             scope["sightline_client"] = ctx.client_id
+            scope["sightline_tier"] = _effective_tier(ctx.uid)
             await self.app(scope, receive, send)
             return
         response = JSONResponse(
@@ -148,6 +155,20 @@ class BearerAuth:
             headers=oauth.bearer_challenge(self.settings),
         )
         await response(scope, receive, send)
+
+
+def _effective_tier(uid: str) -> str:
+    """Resolve the tier the quota layer will actually meter this caller at.
+
+    Mirrors quota.resolved_tier (MCP_ADMIN_UIDS operators > the product role
+    mirrored into mcp_user_tiers at consent time > the credential's tier) so
+    API keys and OAuth tokens behave identically. Falls back to "free" so auth
+    never fails on a tier lookup.
+    """
+    try:
+        return quota.resolved_tier(uid)
+    except Exception:  # noqa: BLE001 — tier lookup must never break auth
+        return "free"
 
 
 def create_app(settings: Settings | None = None) -> FastMCP:

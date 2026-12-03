@@ -43,7 +43,9 @@ def _run(coro):
 
 
 def _client_case(settings=None):
-    settings = settings or Settings(dev_mode=True)
+    # Dev mode now refuses the default token at startup (fail-closed), so the
+    # fixtures must pass an explicit non-default dev token.
+    settings = settings or Settings(dev_mode=True, dev_token="test-dev-token")
     app = create_app(settings)
     inner = app.inner_asgi_app()
     transport = httpx.ASGITransport(app=app.streamable_http_app())
@@ -51,6 +53,18 @@ def _client_case(settings=None):
 
 
 # ── Settings ───────────────────────────────────────────────────────────────
+
+
+def test_dev_mode_refuses_default_token():
+    """Fail-closed: MCP_DEV_MODE=1 with the default dev token must not start."""
+    import pytest
+
+    with pytest.raises(ValueError, match="MCP_DEV_TOKEN"):
+        Settings(dev_mode=True, dev_token="dev-token")
+    with pytest.raises(ValueError, match="MCP_DEV_TOKEN"):
+        Settings(dev_mode=True, dev_token="")
+    # An explicit non-default token boots.
+    assert Settings(dev_mode=True, dev_token="custom-secret").dev_mode is True
 
 
 def test_settings_derives_well_known_urls(monkeypatch):

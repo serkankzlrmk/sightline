@@ -349,7 +349,10 @@ def register(app, settings: Settings) -> None:
                     urls = [str(u) for u in parsed if isinstance(u, str)]
             artifact = {
                 "summary": text,
-                "narrative_sources": {str(i): {"url": url} for i, url in enumerate(urls)},
+                # Key sources 1-based: the harness resolves numeric [n]
+                # markers against these keys, and drafts cite [1], [2], ...
+                # (0-based keys left [1] against a single URL unresolved).
+                "narrative_sources": {str(i + 1): {"url": url} for i, url in enumerate(urls)},
             }
             report = evaluate(artifact)
             audit = citation_audit(text)
@@ -387,7 +390,9 @@ def register(app, settings: Settings) -> None:
                 ensure_ascii=False,
             )
         except Exception as exc:  # noqa: BLE001
-            return json.dumps({"ok": False, "error": f"scoring failed: {type(exc).__name__}: {exc}"[:300]})
+            # Never echo exception details to the client; only the class name
+            # (matches the pattern used by the other tools in this module).
+            return json.dumps({"ok": False, "error": f"scoring failed: {type(exc).__name__}"})
 
     @app.tool(
         description=(

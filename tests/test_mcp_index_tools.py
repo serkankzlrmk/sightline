@@ -67,7 +67,8 @@ def app_with_corpus(corpus_db, tmp_path, monkeypatch):
     monkeypatch.setattr(audit, "db_path", lambda: str(events_db), raising=False)
     quota.reset_schema_cache()
     audit.reset_schema_cache()
-    return create_app(Settings(dev_mode=True, corpus_db_path=str(corpus_db)))
+    # Dev mode refuses the default token at startup (fail-closed).
+    return create_app(Settings(dev_mode=True, dev_token="test-dev-token", corpus_db_path=str(corpus_db)))
 
 
 def _call(app, name, args=None):
@@ -121,6 +122,20 @@ def test_search_evidence_returns_citations(app_with_corpus):
 def test_search_evidence_country_filter(app_with_corpus):
     payload = _call(app_with_corpus, "search_evidence", {"query": "cholera", "countries": "Yemen"})
     assert payload["data"] == []
+
+
+def test_search_evidence_fts_query_is_phrase_quoted(app_with_corpus):
+    """User input must not be parsed as FTS5 MATCH syntax.
+
+    Unquoted, a query containing quotes/operators raises an fts5 syntax error,
+    which used to silently fall back to the LIKE full scan. Quoted as a phrase
+    the search stays on the FTS index and matches real content.
+    """
+    payload = _call(app_with_corpus, "search_evidence", {"query": 'cholera" OR cases NEAR (x)'})
+    assert payload["mode"] == "fts"
+    payload = _call(app_with_corpus, "search_evidence", {"query": 'cholera" --'})
+    assert payload["mode"] == "fts"
+    assert payload["data"], payload
 
 
 def test_list_reports_and_get_report(app_with_corpus):
@@ -271,6 +286,30 @@ def test_score_sitrep_draft_combines_structure_and_citations(app_with_corpus, tm
     summary = quality_log.summary(days=1)
     assert summary["submissions"] == 1
     assert summary["average_citation_score"] == 100
+    quality_log.configure("")
+
+
+def test_score_sitrep_draft_resolves_one_based_markers(app_with_corpus, tmp_path):
+    """[1] against a single submitted URL must resolve (sources are keyed
+    1-based, matching how drafts cite [1], [2], ...)."""
+    from mcp_server import quality_log
+
+    quality_log.configure(str(tmp_path / "mcp_events3.db"))
+    quality_log.reset_schema_cache()
+    draft = (
+        "Displacement reached 8.9 million people [1]. "
+        "Funding covers 42% of requirements [1]. "
+        "Response capacity is strained [1]."
+    )
+    payload = _call(
+        app_with_corpus,
+        "score_sitrep_draft",
+        {"text": draft, "sources_json": '["https://reliefweb.int/node/1"]'},
+    )
+    assert payload["ok"] is True
+    checks = {c["name"]: c for c in payload["structure"]["checks"]}
+    assert checks["citations_resolved"]["ok"] is True
+    assert payload["structure"]["stats"]["unresolved"] == []
     quality_log.configure("")
 
 

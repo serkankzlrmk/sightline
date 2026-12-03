@@ -39,6 +39,12 @@ SCOPES = {
     "sightline:proposal": "Use rule-based proposal templates and SMART/consistency checks",
     "sightline:write": "Reserved — no write tools exist in v1",
 }
+# "sightline:write" is reserved for future write tools: users must not be able
+# to self-issue it, so keys can only ever carry the issuable (non-reserved)
+# scopes. Issuing reserved scopes to a user key would grant capabilities the
+# product does not review.
+RESERVED_SCOPES = frozenset({"sightline:write"})
+ISSUABLE_SCOPES = frozenset(s for s in SCOPES if s not in RESERVED_SCOPES)
 
 _DB_OVERRIDE: str | None = None
 
@@ -119,7 +125,9 @@ def _normalize_scopes(scopes) -> tuple[str, ...]:
         return ("sightline:read",)
     if isinstance(scopes, str):
         scopes = [part.strip() for part in scopes.replace(",", " ").split()]
-    valid = tuple(s for s in scopes if s in SCOPES)
+    # Only issuable scopes are accepted; reserved scopes (e.g. sightline:write)
+    # are silently dropped so a caller-supplied scope list cannot self-grant them.
+    valid = tuple(s for s in scopes if s in ISSUABLE_SCOPES)
     return valid or ("sightline:read",)
 
 

@@ -63,7 +63,9 @@ def register(app, settings: Settings) -> None:
                 latency_ms=int((time.perf_counter() - started) * 1000),
                 quota_group=group,
                 status="error",
-                error=str(exc),
+                # Audit rows carry the exception class name only — never raw
+                # exception text, which can embed request data or secrets.
+                error=type(exc).__name__,
             )
             raise
         audit.log_event(

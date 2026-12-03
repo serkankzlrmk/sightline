@@ -92,7 +92,7 @@ def app_with_injection(tmp_path, monkeypatch):
     audit.reset_schema_cache()
     monkeypatch.setenv("MCP_BURST_LIMIT", "1000")
 
-    app = create_app(Settings(dev_mode=True, corpus_db_path=str(path)))
+    app = create_app(Settings(dev_mode=True, dev_token="test-dev-token", corpus_db_path=str(path)))
     yield app, events, path
     corpus.configure("")
 

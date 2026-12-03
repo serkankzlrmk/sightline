@@ -124,6 +124,13 @@ class Settings:
             # The consent screen lives in the product app, where the user is
             # already signed in (Firebase). MCP_CONSENT_URL can override it.
             object.__setattr__(self, "consent_url", f"{base}/app/consent")
+        if self.dev_mode and (not self.dev_token or self.dev_token == "dev-token"):  # noqa: S105 — comparing against the well-known default, not a secret
+            # Fail closed: dev mode accepts bearer tokens, so booting with the
+            # well-known default would hand every caller a valid credential.
+            raise ValueError(
+                "MCP_DEV_MODE=1 requires an explicit non-default MCP_DEV_TOKEN "
+                "(the default 'dev-token' is refused at startup)."
+            )
 
     @property
     def mcp_url(self) -> str:

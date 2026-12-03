@@ -25,7 +25,7 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(audit, "db_path", lambda: str(events), raising=False)
     quota.reset_schema_cache()
     audit.reset_schema_cache()
-    return create_app(Settings(dev_mode=True))
+    return create_app(Settings(dev_mode=True, dev_token="test-dev-token"))
 
 
 def _call(app, name, args=None):

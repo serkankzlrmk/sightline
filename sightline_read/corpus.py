@@ -183,6 +183,23 @@ def search(
             filter_params.extend(filters.sources)
 
         mode = "fts"
+        # Neutralise FTS5 MATCH syntax: user text must never reach the index as
+        # query operators — bare quotes, NOT/NEAR/column filters raise
+        # "fts5: syntax error", which used to silently drop the query to the
+        # LIKE fallback (a full-table scan) and let the caller's text act as
+        # query syntax. Every token is quoted as an FTS5 phrase, so operators
+        # become inert text. Multi-word semantics are preserved: plain tokens
+        # keep the implicit AND of a bare MATCH query, and an explicit OR
+        # between tokens stays an OR branch (SITREP bundle section search
+        # relies on OR queries so one unmatched word cannot empty a section).
+        clauses: list[list[str]] = [[]]
+        for tok in query.split():
+            if tok.upper() == "OR" and clauses[-1]:
+                clauses.append([])  # start a new OR branch
+            elif tok and any(c.isalnum() for c in tok):  # punctuation-only -> empty phrase
+                clauses[-1].append(tok)
+        branches = [" AND ".join('"' + t.replace('"', '""') + '"' for t in toks) for toks in clauses if toks]
+        fts_query = " OR ".join(f"({b})" for b in branches) or '""'
         try:
             rows = conn.execute(
                 f"""
@@ -196,7 +213,7 @@ def search(
                 ORDER BY rank
                 LIMIT ? OFFSET ?
                 """,
-                [query, *filter_params, limit, offset],
+                [fts_query, *filter_params, limit, offset],
             ).fetchall()
         except sqlite3.OperationalError:
             mode = "like"

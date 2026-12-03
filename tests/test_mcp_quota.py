@@ -97,6 +97,22 @@ def test_burst_is_per_user(store, monkeypatch):
     assert q.check_and_consume("u2", q.GROUP_INDEX).allowed
 
 
+def test_quota_denial_does_not_consume_burst_slot(store, monkeypatch):
+    """A request denied by the daily quota must not eat a burst slot: the caller
+    keeps seeing the actionable quota message, not the generic burst error."""
+    monkeypatch.setenv("MCP_QUOTA_FREE_INDEX", "1")
+    q = store["quota"]
+    assert q.check_and_consume("u1", q.GROUP_INDEX).allowed
+    denied = q.check_and_consume("u1", q.GROUP_INDEX)
+    assert denied.reason == "quota"
+    assert "used up" in denied.message
+
+    conn = sqlite3.connect(str(store["db"]))
+    slots = conn.execute("SELECT COUNT(*) FROM mcp_burst WHERE uid = 'u1'").fetchone()[0]
+    conn.close()
+    assert slots == 1  # only the allowed request recorded a burst slot
+
+
 # ── Status ─────────────────────────────────────────────────────────────────
 
 

@@ -347,6 +347,20 @@ def effective_limits(uid: str, tier: str) -> tuple[str, dict[str, int]]:
     return chosen, resolved
 
 
+def resolved_tier(uid: str, tier: str = "free") -> str:
+    """The tier a caller is actually metered at, mirroring check_and_consume.
+
+    Order of precedence: MCP_ADMIN_UIDS operators > administrator-assigned tier
+    (mirrored from the product role at consent time) > the tier carried by the
+    credential. Used by BearerAuth so API keys and OAuth tokens resolve the
+    same way before anything reaches the quota layer.
+    """
+    if uid in _env_admin_uids():
+        return TIER_ADMIN
+    assigned = user_tier(uid)
+    return assigned or tier or "free"
+
+
 def check_and_consume(uid: str, group: str = GROUP_INDEX, *, tier: str = "free", cost: int = 1) -> Decision:
     """Atomically check quotas and consume one unit when allowed."""
     group = group if group in GROUPS else GROUP_INDEX
@@ -377,14 +391,23 @@ def check_and_consume(uid: str, group: str = GROUP_INDEX, *, tier: str = "free",
             ).fetchone()["c"]
             if recent >= burst_limit():
                 return Decision(False, "burst", BURST_MESSAGE, tier, group, limit, recent, 0)
-            conn.execute("INSERT INTO mcp_burst (uid, ts) VALUES (?, ?)", (uid, now))
 
-            row = conn.execute(
-                "SELECT used FROM mcp_quota_daily WHERE uid = ? AND day = ? AND grp = ?",
-                (uid, day, group),
-            ).fetchone()
-            used = int(row["used"]) if row else 0
-            if used + cost > limit:
+            # Atomic daily-quota consumption: the conditional upsert bumps the
+            # counter only while the result stays within the limit and leaves
+            # the row untouched otherwise (rowcount 0 = denied). Two concurrent
+            # requests can therefore never both slip past the limit.
+            cur = conn.execute(
+                "INSERT INTO mcp_quota_daily (uid, day, grp, used) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(uid, day, grp) DO UPDATE SET used = mcp_quota_daily.used + excluded.used "
+                "WHERE mcp_quota_daily.used + excluded.used <= ?",
+                (uid, day, group, cost, limit),
+            )
+            if int(cur.rowcount or 0) == 0:
+                row = conn.execute(
+                    "SELECT used FROM mcp_quota_daily WHERE uid = ? AND day = ? AND grp = ?",
+                    (uid, day, group),
+                ).fetchone()
+                used = int(row["used"]) if row else 0
                 if group == GROUP_GENERATE:
                     message = GENERATE_EXHAUSTED_MESSAGE
                 elif group == GROUP_LIVE:
@@ -392,17 +415,19 @@ def check_and_consume(uid: str, group: str = GROUP_INDEX, *, tier: str = "free",
                 else:
                     message = INDEX_EXHAUSTED_MESSAGE
                 return Decision(False, "quota", message, tier, group, limit, used, 0)
-            if row:
-                conn.execute(
-                    "UPDATE mcp_quota_daily SET used = used + ? WHERE uid = ? AND day = ? AND grp = ?",
-                    (cost, uid, day, group),
-                )
-            else:
-                conn.execute(
-                    "INSERT INTO mcp_quota_daily (uid, day, grp, used) VALUES (?, ?, ?, ?)",
-                    (uid, day, group, cost),
-                )
-            return Decision(True, "", "", tier, group, limit, used + cost, max(0, limit - (used + cost)))
+
+            # Record the burst slot only after the quota check passed: a request
+            # denied by the daily quota must not eat the caller's burst budget,
+            # or they would see the generic burst error instead of the
+            # actionable quota message on the next attempt.
+            conn.execute("INSERT INTO mcp_burst (uid, ts) VALUES (?, ?)", (uid, now))
+
+            row = conn.execute(
+                "SELECT used FROM mcp_quota_daily WHERE uid = ? AND day = ? AND grp = ?",
+                (uid, day, group),
+            ).fetchone()
+            used = int(row["used"]) if row else cost
+            return Decision(True, "", "", tier, group, limit, used, max(0, limit - used))
     finally:
         conn.close()
 
@@ -488,14 +513,18 @@ def consume_upstream(upstream: str, cost: int = 1) -> bool:
     conn = _connect()
     try:
         with conn:
-            conn.execute(
+            # Atomic: the conditional upsert refuses to push the counter past
+            # the daily budget (rowcount 0 = refused), so concurrent calls
+            # cannot race the breaker past 100 %.
+            cur = conn.execute(
                 "INSERT INTO mcp_upstream_daily (upstream, day, used) VALUES (?, ?, ?) "
-                "ON CONFLICT(upstream, day) DO UPDATE SET used = used + ?",
-                (upstream, _today(), cost, cost),
+                "ON CONFLICT(upstream, day) DO UPDATE SET used = mcp_upstream_daily.used + excluded.used "
+                "WHERE mcp_upstream_daily.used + excluded.used <= ?",
+                (upstream, _today(), cost, budget.limit),
             )
+            return int(cur.rowcount or 0) == 1
     finally:
         conn.close()
-    return True
 
 
 # ── TTL cache (live tools; cache hits are free) ────────────────────────────

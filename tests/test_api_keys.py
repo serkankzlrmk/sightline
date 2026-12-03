@@ -83,6 +83,14 @@ def test_scopes_are_validated(store):
     assert store["keys"].issue_key("uid-1", scopes=["nope"]).scopes == ("sightline:read",)
 
 
+def test_reserved_scope_is_not_issuable(store):
+    """sightline:write is reserved for future write tools: never self-issuable."""
+    assert store["keys"].issue_key("uid-1", scopes=["sightline:write"]).scopes == ("sightline:read",)
+    # A mixed request silently drops the reserved scope.
+    assert store["keys"].issue_key("uid-1", scopes=["sightline:read", "sightline:write"]).scopes == ("sightline:read",)
+    assert "sightline:write" not in store["keys"].ISSUABLE_SCOPES
+
+
 def test_list_and_revoke_via_http(store, monkeypatch):
     import server
 

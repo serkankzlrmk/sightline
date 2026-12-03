@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 import httpx
 import pytest
 
+from mcp_server import oauth
 from mcp_server import oauth_store as store
 from mcp_server.app import create_app
 from mcp_server.settings import Settings
@@ -31,8 +32,10 @@ def oauth_env(tmp_path, monkeypatch):
     db = tmp_path / "mcp_oauth.db"
     monkeypatch.setattr(store, "db_path", lambda: str(db), raising=False)
     store.reset_schema_cache()
+    oauth.reset_dcr_rate_limit()  # the in-memory DCR limiter is process-global
     yield store
     store.reset_schema_cache()
+    oauth.reset_dcr_rate_limit()
 
 
 def _settings(**kw):
@@ -221,6 +224,38 @@ def test_dcr_requires_https(oauth_env):
     assert r.status_code == 400
 
 
+def test_dcr_rate_limits_per_ip(oauth_env, monkeypatch):
+    """DCR is unauthenticated: after N registrations in the window, 429."""
+    monkeypatch.setattr(oauth, "DCR_RATE_LIMIT", 2)
+
+    r1 = _run(None, lambda c: _register(c))
+    r2 = _run(None, lambda c: _register(c))
+    r3 = _run(None, lambda c: _register(c))
+    assert r1.status_code == 201
+    assert r2.status_code == 201
+    assert r3.status_code == 429
+    assert r3.json()["error"] == "rate_limited"
+
+
+def test_stale_dcr_clients_are_purged_before_cap(oauth_env, monkeypatch):
+    """The client cap cannot be exhausted: unused old clients are purged first."""
+    import sqlite3
+
+    monkeypatch.setattr(store, "MAX_CLIENTS", 2)
+    old = store.register_client("Old", [CLAUDE_CB]).client_id
+    kept = store.register_client("Fresh", [CLAUDE_CB]).client_id
+    # Backdate the first client: older than 30 days and no live tokens.
+    conn = sqlite3.connect(store.db_path())
+    conn.execute("UPDATE oauth_clients SET created_at = ? WHERE client_id = ?", (store.now() - 60 * 60 * 24 * 31, old))
+    conn.commit()
+    conn.close()
+
+    third = store.register_client("Third", [CLAUDE_CB])
+    assert third.client_id
+    assert store.get_client(old) is None
+    assert store.get_client(kept) is not None
+
+
 # ── Authorize ──────────────────────────────────────────────────────────────
 
 
@@ -393,6 +428,71 @@ def test_refresh_rotates_and_revokes_old(oauth_env):
     assert new_pair.refresh_token != pair.refresh_token
     with pytest.raises(store.OAuthError):
         store.refresh(pair.refresh_token, client_id)
+
+
+def test_refresh_replay_revokes_family(oauth_env):
+    """OAuth BCP: replaying a rotated refresh token must kill the whole family."""
+    client_id = store.register_client("Claude", [CLAUDE_CB]).client_id
+    verifier, challenge = _pkce_pair()
+    request_id = store.create_request(client_id, CLAUDE_CB, ["sightline:read"], challenge, None)
+    code = store.mint_code(request_id, uid="u1")
+    pair = store.exchange_code(code, client_id, CLAUDE_CB, verifier)
+    second = store.refresh(pair.refresh_token, client_id)  # rotate once
+
+    with pytest.raises(store.OAuthError):
+        store.refresh(pair.refresh_token, client_id)  # replay of the old token
+
+    # Every descendant of the replayed token is dead: the second-generation
+    # refresh token no longer rotates and its access token no longer verifies.
+    with pytest.raises(store.OAuthError):
+        store.refresh(second.refresh_token, client_id)
+    assert store.verify_access_token(second.access_token) is None
+    assert store.verify_access_token(pair.access_token) is None
+
+
+def test_code_replay_revokes_family(oauth_env):
+    """OAuth BCP: replaying a used authorization code revokes its token family."""
+    client_id = store.register_client("Claude", [CLAUDE_CB]).client_id
+    verifier, challenge = _pkce_pair()
+    request_id = store.create_request(client_id, CLAUDE_CB, ["sightline:read"], challenge, None)
+    code = store.mint_code(request_id, uid="u1")
+    pair = store.exchange_code(code, client_id, CLAUDE_CB, verifier)
+    assert store.verify_access_token(pair.access_token) is not None
+
+    with pytest.raises(store.OAuthError):
+        store.exchange_code(code, client_id, CLAUDE_CB, verifier)
+
+    # Tokens issued from the first exchange share the refresh chain parented to
+    # the code hash; the replay must have revoked all of them.
+    assert store.verify_access_token(pair.access_token) is None
+    with pytest.raises(store.OAuthError):
+        store.refresh(pair.refresh_token, client_id)
+
+
+def test_purge_expired_rows_clears_dead_rows(oauth_env, monkeypatch):
+    """Lazy housekeeping deletes expired requests/codes and grace-expired tokens."""
+    import time as _time
+
+    monkeypatch.setattr(store, "PURGE_INTERVAL_S", 0)
+    monkeypatch.setattr(store, "PURGE_GRACE_S", 0)
+    client_id = store.register_client("Claude", [CLAUDE_CB]).client_id
+    verifier, challenge = _pkce_pair()
+    request_id = store.create_request(client_id, CLAUDE_CB, ["sightline:read"], challenge, None)
+    code = store.mint_code(request_id, uid="u1")
+    pair = store.exchange_code(code, client_id, CLAUDE_CB, verifier)
+    store.revoke(pair.refresh_token)
+    monkeypatch.setattr(store, "now", lambda: int(_time.time()) + 10_000)
+
+    store._LAST_PURGE = 0.0
+    store._purge_expired_rows()
+
+    conn = store._connect()
+    try:
+        assert conn.execute("SELECT COUNT(*) AS c FROM oauth_requests").fetchone()["c"] == 0
+        assert conn.execute("SELECT COUNT(*) AS c FROM oauth_codes").fetchone()["c"] == 0
+        assert conn.execute("SELECT COUNT(*) AS c FROM oauth_tokens").fetchone()["c"] == 0
+    finally:
+        conn.close()
 
 
 def test_refresh_rejects_other_client(oauth_env):

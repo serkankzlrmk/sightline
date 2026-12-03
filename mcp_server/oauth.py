@@ -16,6 +16,10 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import os
+import threading
+import time
+from collections import deque
 from urllib.parse import urlencode
 
 from starlette.requests import Request
@@ -84,6 +88,43 @@ def _err(error: str, description: str = "", status: int = 400) -> JSONResponse:
     return JSONResponse(body, status_code=status)
 
 
+# ── DCR rate limiting ──────────────────────────────────────────────────────
+# POST /oauth/register is unauthenticated (RFC 7591), so a per-IP sliding
+# window is the only thing keeping an attacker from flooding the client table.
+
+DCR_RATE_LIMIT = int(os.getenv("MCP_DCR_RATE_LIMIT", "5"))
+DCR_RATE_WINDOW_S = int(os.getenv("MCP_DCR_RATE_WINDOW", "600"))
+
+_DCR_LOCK = threading.Lock()
+_DCR_HITS: dict[str, deque] = {}
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _dcr_rate_limited(ip: str) -> bool:
+    """Record one DCR attempt for `ip`; True when over the sliding-window limit."""
+    now_ts = time.time()
+    with _DCR_LOCK:
+        hits = _DCR_HITS.setdefault(ip, deque())
+        while hits and hits[0] <= now_ts - DCR_RATE_WINDOW_S:
+            hits.popleft()
+        if len(hits) >= DCR_RATE_LIMIT:
+            return True
+        hits.append(now_ts)
+        return False
+
+
+def reset_dcr_rate_limit() -> None:
+    """Clear the in-memory DCR rate limiter (test hook)."""
+    with _DCR_LOCK:
+        _DCR_HITS.clear()
+
+
 async def protected_resource_metadata(request: Request) -> JSONResponse:
     settings: Settings = request.app.state.settings
     return JSONResponse(
@@ -119,6 +160,11 @@ async def authorization_server_metadata(request: Request) -> JSONResponse:
 async def register_client(request: Request) -> JSONResponse:
     """RFC 7591 dynamic client registration (public clients, PKCE only)."""
     settings: Settings = request.app.state.settings
+    # Unauthenticated endpoint: throttle per client IP before touching the DB.
+    ip = _client_ip(request)
+    if _dcr_rate_limited(ip):
+        logger.warning("oauth: DCR rate limited for ip=%s", ip[:64])
+        return _err("rate_limited", "too many registrations from this address, try again later", 429)
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001

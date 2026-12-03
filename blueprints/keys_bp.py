@@ -80,4 +80,6 @@ def revoke_key(key_id: int):
 @require_auth
 def list_scopes():
     store = _store()
-    return jsonify({"scopes": [{"id": key, "description": desc} for key, desc in store.SCOPES.items()]})
+    # Only offer scopes a user may actually hold; reserved scopes
+    # (sightline:write) are never issuable.
+    return jsonify({"scopes": [{"id": sid, "description": store.SCOPES[sid]} for sid in sorted(store.ISSUABLE_SCOPES)]})
