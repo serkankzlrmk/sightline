@@ -3,7 +3,8 @@ datasources/scorecard.py — per-source data quality scorecard.
 
 Answers the question the tools and reports actually depend on: *how usable is
 each source right now?* For every source it reports coverage, freshness,
-duplicates, validity and tier discipline, then grades it A-D.
+validity and tier discipline (duplicates are not applicable — the store's
+UNIQUE key makes them impossible), then grades it A-D.
 
 The scorecard is a read-only view over the indicator store; nothing here mutates
 data. It is exposed by `scripts/data_quality_scorecard.py` and the admin API.
@@ -115,22 +116,24 @@ def build_scorecard(db_path: str | None = None, *, priority_countries: tuple[str
             "FROM indicator_points GROUP BY source ORDER BY source"
         ).fetchall()
 
-        dup_rows = {
-            r["source"]: r["n"]
-            for r in conn.execute(
-                "SELECT source, COUNT(*) AS n FROM ("
-                "  SELECT source FROM indicator_points GROUP BY "
-                "  source, indicator, country_iso3, admin_pcode, round, as_of_date HAVING COUNT(*) > 1"
-                ") GROUP BY source"
-            ).fetchall()
-        }
-        conflict_rows = {
-            r["source"]: r["n"]
-            for r in conn.execute(
-                "SELECT source, COUNT(*) AS n FROM indicator_points GROUP BY "
-                "source, indicator, country_iso3, as_of_date HAVING COUNT(DISTINCT source_tier) > 1"
-            ).fetchall()
-        }
+        # NOTE: a "duplicates" component is deliberately absent — the indicator
+        # store enforces UNIQUE (source, indicator, country_iso3, admin_pcode,
+        # round, as_of_date), so duplicate key groups are impossible and the
+        # metric is always 0 (not applicable). It is excluded from the weighted
+        # score; the remaining weights below are renormalized over 0.90.
+        # Cross-source tier conflicts (visible only when grouping across
+        # sources, never per source alone) are attributed to every source that
+        # participates in a conflicting (indicator, country, as_of) group.
+        conflict_rows: dict[str, int] = {}
+        conflict_groups = 0
+        for r in conn.execute(
+            "SELECT GROUP_CONCAT(DISTINCT source) AS sources FROM indicator_points GROUP BY "
+            "indicator, country_iso3, as_of_date HAVING COUNT(DISTINCT source_tier) > 1"
+        ).fetchall():
+            conflict_groups += 1
+            for src in str(r["sources"] or "").split(","):
+                if src:
+                    conflict_rows[src] = conflict_rows.get(src, 0) + 1
 
         for row in by_source:
             source = row["source"]
@@ -144,8 +147,6 @@ def build_scorecard(db_path: str | None = None, *, priority_countries: tuple[str
             ).fetchone()["n"]
             coverage = round(100.0 * covered / len(priority), 1) if priority else 0.0
             validity = round(100.0 * (rows - nulls) / rows, 1) if rows else 0.0
-            duplicates = int(dup_rows.get(source, 0))
-            duplicate_penalty = min(30.0, duplicates * 3.0)
             tiers = int(row["tiers"] or 0)
             tier_discipline = 100.0 if tiers == 1 else 60.0
 
@@ -155,14 +156,20 @@ def build_scorecard(db_path: str | None = None, *, priority_countries: tuple[str
             except ValueError:
                 age = None
             limit = int(thresholds.get(source, 420))
-            freshness = 100.0 if age is None or age <= limit else max(0.0, 100.0 - (age - limit) * 0.5)
+            # A missing/unparseable as_of_date must FAIL freshness, not pass:
+            # without a date there is no evidence the data is current, so it
+            # must not look fresh (age is None -> 0.0, fresh=False).
+            if age is None:
+                freshness = 0.0
+            elif age <= limit:
+                freshness = 100.0
+            else:
+                freshness = max(0.0, 100.0 - (age - limit) * 0.5)
 
+            # Duplicates are impossible under the store's UNIQUE key (see
+            # above): excluded, weights renormalized over 0.90.
             score = round(
-                0.35 * coverage
-                + 0.25 * freshness
-                + 0.20 * validity
-                + 0.10 * tier_discipline
-                + 0.10 * (100.0 - duplicate_penalty),
+                (0.35 * coverage + 0.25 * freshness + 0.20 * validity + 0.10 * tier_discipline) / 0.90,
                 1,
             )
             sources.append(
@@ -176,12 +183,13 @@ def build_scorecard(db_path: str | None = None, *, priority_countries: tuple[str
                     "priority_coverage_pct": coverage,
                     "indicators": int(row["indicators"] or 0),
                     "validity_pct": validity,
-                    "duplicates": duplicates,
+                    "duplicates": None,  # not applicable (UNIQUE key)
                     "tier_conflicts": int(conflict_rows.get(source, 0)),
+                    "tier_conflict_groups": conflict_groups,
                     "latest_as_of": latest,
                     "age_days": age,
                     "freshness_window_days": limit,
-                    "fresh": age is None or age <= limit,
+                    "fresh": age is not None and age <= limit,
                 }
             )
 
@@ -190,10 +198,12 @@ def build_scorecard(db_path: str | None = None, *, priority_countries: tuple[str
         for s in sources:
             if s["priority_coverage_pct"] < 50:
                 gaps.append(f"{s['source']}: covers {s['priority_covered']}/{len(priority)} priority countries")
-            if s["duplicates"]:
-                gaps.append(f"{s['source']}: {s['duplicates']} duplicate key groups")
             if not s["fresh"]:
-                gaps.append(f"{s['source']}: newest row {s['age_days']} days old")
+                gaps.append(
+                    f"{s['source']}: newest row {s['age_days']} days old"
+                    if s["age_days"] is not None
+                    else f"{s['source']}: no parseable as_of_date (freshness unknown, treated as stale)"
+                )
             if s["validity_pct"] < 100:
                 gaps.append(f"{s['source']}: {100 - s['validity_pct']:.1f}% null values")
 
@@ -243,11 +253,12 @@ def format_scorecard(scorecard: dict) -> str:
         f"· {overall.get('sources', 0)} sources · {overall.get('points', 0)} points"
     ]
     for s in scorecard["sources"]:
+        dup_txt = "n/a" if s.get("duplicates") is None else str(s["duplicates"])
         lines.append(
             f"  {s['source']:<10} {s['grade']} {s['score']:>5.1f}  "
             f"coverage {s['priority_covered']:>2}/{scorecard['priority_countries']} "
             f"({s['priority_coverage_pct']:>5.1f}%)  fresh {'yes' if s['fresh'] else 'NO'}  "
-            f"valid {s['validity_pct']:>5.1f}%  dup {s['duplicates']:>2}  "
+            f"valid {s['validity_pct']:>5.1f}%  dup {dup_txt:>3}  "
             f"tier-conflicts {s['tier_conflicts']:>2}"
         )
     for gap in scorecard.get("gaps", []):

@@ -11,6 +11,7 @@ Usage:
   python scripts/daily_ingest.py              # ingest yesterday + purge
   python scripts/daily_ingest.py --date 2026-05-27   # ingest specific date
   python scripts/daily_ingest.py --no-purge    # skip purge step
+  python scripts/daily_ingest.py --purge-only  # purge only, no ingest
   python scripts/daily_ingest.py --dry-run     # preview only, no writes
 """
 
@@ -224,13 +225,60 @@ def purge_old_data(days: int = PURGE_DAYS, dry_run: bool = False) -> dict:
     }
 
 
+def wal_checkpoint(db_path: str = DB_PATH) -> bool:
+    """Truncate the SQLite WAL after a purge so freed pages hit the main DB.
+
+    Purges delete rows but the WAL keeps growing until a checkpoint; a
+    TRUNCATE checkpoint right after the purge reclaims the space the daily
+    scheduler actually cares about.
+    """
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(db_path, timeout=30)
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            conn.close()
+        log.info("WAL checkpoint (TRUNCATE) done for %s", db_path)
+        return True
+    except Exception as exc:  # noqa: BLE001 — a failed checkpoint must not fail the purge
+        log.warning("WAL checkpoint failed for %s: %s", db_path, exc)
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description="Daily ReliefWeb report ingestion + purge")
     parser.add_argument("--date", help="Specific date to ingest (YYYY-MM-DD), default: yesterday")
     parser.add_argument("--no-purge", action="store_true", help="Skip the purge step")
+    parser.add_argument(
+        "--purge-only",
+        action="store_true",
+        help="Run only the 90-day purge (+ WAL checkpoint), no ingest",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Preview only, no writes")
     parser.add_argument("--purge-days", type=int, default=PURGE_DAYS, help="Purge threshold in days (default: 90)")
     args = parser.parse_args()
+
+    # Purge-only mode: standalone maintenance step so the daily scheduler can
+    # run ingest with --no-purge and still purge on a fixed schedule.
+    if args.purge_only:
+        log.info("=" * 60)
+        log.info("Purge-only run (threshold: %d days)", args.purge_days)
+        log.info("=" * 60)
+        try:
+            purge_result = purge_old_data(days=args.purge_days, dry_run=args.dry_run)
+            if not args.dry_run:
+                wal_checkpoint()
+            log.info(
+                "Purge-only complete: %d reports purged from SQLite, %d chunks from ChromaDB",
+                purge_result["reports_purged"],
+                purge_result["chunks_purged_chroma"],
+            )
+            return 0
+        except Exception as exc:
+            log.exception("Purge-only run failed: %s", exc)
+            return 1
 
     # Determine target date
     if args.date:

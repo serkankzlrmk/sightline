@@ -154,6 +154,138 @@ def test_dtm_total_extraction_helper_shapes():
     assert _extract_dtm_total({"caseload": 7, "round_id": "R9"}) == (7.0, "R9")
 
 
+# ── DTM prose numbers: decimal handling must be conservative ──────────────
+
+
+def test_dtm_decimal_amounts_are_rejected_not_mangled():
+    from datasources.ingest import _extract_total_from_text
+
+    # The old code stripped both ',' and '.', turning a decimal into a
+    # 100x-inflated integer (2,345,678.50 -> 234,567,850). A wrong tier-1
+    # caseload is worse than a missing one: reject.
+    assert _extract_total_from_text("Total affected: 2,345,678.50")[0] is None
+    assert _extract_total_from_text("Total: 1234.56 individuals")[0] is None
+    assert _extract_total_from_text("Total: 2.345.678")[0] is None
+
+
+def test_dtm_plain_thousands_and_european_thousands_still_parse():
+    from datasources.ingest import _extract_total_from_text
+
+    assert _extract_total_from_text("Total IDPs: 2,345,678 individuals") == (2345678.0, "")
+    # Single dot with a 3-digit tail and a short head = thousands separator.
+    assert _extract_total_from_text("Total: 1.234 individuals")[0] == 1234.0
+
+
+# ── HDX: one resource per country/period, no sub-national fallback ────────
+
+
+class _FakeHDXTwoResources:
+    """Same country/period covered by two resources with overlapping rows."""
+
+    def get_idps_sync(self, limit=10000, offset=0, location_code=None):  # noqa: ARG002
+        return _HDXResult(
+            [
+                {"resource_hdx_id": "res-b", "population": 5_900_000, "reference_period_end": "2026-06-30"},
+                {"resource_hdx_id": "res-a", "population": 3_000_000, "reference_period_end": "2026-06-30"},
+                {"resource_hdx_id": "res-a", "population": 2_000_000, "reference_period_end": "2026-06-30"},
+            ]
+        )
+
+    def get_refugees_sync(self, limit=10000, offset=0, **kw):  # noqa: ARG002
+        return _HDXResult(
+            [
+                # Tie on row count (1 vs 1): the smaller resource id must win.
+                {"resource_hdx_id": "res-z", "population": 7_000_000, "reference_period_end": "2026-06-30"},
+                {"resource_hdx_id": "res-k", "population": 5_000_000, "reference_period_end": "2026-06-30"},
+            ]
+        )
+
+    def get_returnees_sync(self, limit=10000, offset=0, **kw):  # noqa: ARG002
+        return _HDXResult([])
+
+
+def test_hdx_two_resources_same_period_select_one_not_double_count():
+    from datasources.ingest import hdx_displacement_points
+
+    points = hdx_displacement_points(client=_FakeHDXTwoResources(), countries=("UKR",))
+    by_key = {p.indicator: p for p in points}
+    # res-b has 1 row, res-a has 2: res-a wins -> 3.0M + 2.0M. Summing both
+    # resources would give 10.9M; picking res-b alone would give 5.9M.
+    assert by_key["hdx_idps_total"].value == 5_000_000
+    # Tie on rows: res-k (smaller id) beats res-z.
+    assert by_key["hdx_refugees_hosted"].value == 5_000_000
+
+
+def test_hdx_subnational_only_rows_produce_no_point():
+    """No fallback that drops the admin_level=0 filter (it silently summed
+    incompatible sub-national rows)."""
+
+    class _Client:
+        def get_idps_sync(self, limit=10000, offset=0, **kw):  # noqa: ARG002
+            return _HDXResult(
+                [{"resource_hdx_id": "r", "population": 900, "reference_period_end": "2026-06-30", "admin_level": 1}]
+            )
+
+        def get_refugees_sync(self, limit=10000, offset=0, **kw):  # noqa: ARG002
+            return _HDXResult([])
+
+        def get_returnees_sync(self, limit=10000, offset=0, **kw):  # noqa: ARG002
+            return _HDXResult([])
+
+    from datasources.ingest import hdx_displacement_points
+
+    assert hdx_displacement_points(client=_Client(), countries=("UKR",)) == []
+
+
+# ── UNHCR: follow max_pages instead of truncating at page 1 ───────────────
+
+
+class _FakeUNHCRPaged:
+    """UKR 2025 split over two pages; other filters return nothing."""
+
+    def __init__(self):
+        self.calls = []
+
+    def population(self, *, year=None, coo_iso="", limit=100, page=1):  # noqa: ARG002
+        self.calls.append((year, coo_iso, page))
+        if year != 2025 or coo_iso != "UKR":
+            return {"ok": True, "items": []}
+        if page == 1:
+            return {"ok": True, "items": [{"refugees": 100}], "max_pages": 2}
+        if page == 2:
+            return {"ok": True, "items": [{"refugees": 200}], "max_pages": 2}
+        return {"ok": True, "items": []}
+
+
+def test_unhcr_paging_sums_all_pages(monkeypatch):
+    from datetime import UTC, datetime
+
+    from datasources.ingest import unhcr_displacement_points
+
+    monkeypatch.setattr(
+        "datasources.ingest.datetime",
+        type("D", (), {"now": staticmethod(lambda tz=None: datetime(2026, 12, 2, tzinfo=UTC))}),
+    )
+    client = _FakeUNHCRPaged()
+    points = unhcr_displacement_points(countries=("UKR",), client=client)
+    refugees = next(p for p in points if p.indicator == "unhcr_refugees_origin")
+    assert refugees.value == 300.0  # 100 (page 1) + 200 (page 2), not truncated
+    assert (2025, "UKR", 2) in client.calls  # max_pages followed
+    assert all(c[2] <= 2 for c in client.calls)  # never past max_pages
+
+
+def test_unhcr_paging_caps_pages():
+    from datasources.ingest import unhcr_displacement_points
+
+    class _Runaway:
+        def population(self, *, year=None, coo_iso="", limit=100, page=1):  # noqa: ARG002
+            return {"ok": True, "items": [{"refugees": 1}], "max_pages": 10**6}
+
+    points = unhcr_displacement_points(countries=("UKR",), client=_Runaway())
+    refugees = next(p for p in points if p.indicator == "unhcr_refugees_origin")
+    assert refugees.value == 20.0  # hard cap: 20 pages x 1 row
+
+
 # ── End-to-end into the store ──────────────────────────────────────────────
 
 
@@ -187,10 +319,21 @@ def test_fts_as_of_is_plan_period_end_not_edit_timestamp():
     ]
     points = fts_plan_points(2026, client=_FakeFTSClient(plans))
     rev = next(p for p in points if p.indicator == "fts_requirements_revised")
-    assert rev.as_of_date == "2026-12-31"
+    # The plan period end is capped at today: for the current year -12-31 is
+    # still in the future and would make every freshness gate vacuous.
+    from datetime import date
+
+    assert rev.as_of_date == min(date.today().isoformat(), "2026-12-31")
     # round must be a short version label, never a serialized dict
     assert rev.round in ("3", "8351")
     assert "{" not in rev.round
+
+
+def test_fts_past_year_keeps_period_end():
+    """A past year's period end is already in the past — keep it as anchor."""
+    points = fts_plan_points(2024, client=_FakeFTSClient([_plan()]))
+    rev = next(p for p in points if p.indicator == "fts_requirements_revised")
+    assert rev.as_of_date == "2024-12-31"
 
 
 def test_dtm_content_block_list_and_json_text(monkeypatch):

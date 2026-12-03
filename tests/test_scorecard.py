@@ -47,12 +47,12 @@ def test_scorecard_grades_sources_and_reports_gaps(tmp_path):
     fts = by_source["fts"]
     assert fts["priority_covered"] == 3
     assert fts["priority_coverage_pct"] == 75.0
-    assert fts["duplicates"] == 0
+    assert fts["duplicates"] is None  # not applicable: the store's UNIQUE key
     assert fts["grade"] in ("A", "B")
 
     hdx = by_source["hdx"]
     assert hdx["priority_coverage_pct"] == 25.0
-    assert hdx["duplicates"] == 1  # same (indicator, country, round, as_of)
+    assert hdx["duplicates"] is None  # not applicable (was a dead always-0 metric)
     assert hdx["validity_pct"] == 50.0
     assert hdx["fresh"] is False
     assert hdx["grade"] in ("C", "D")
@@ -61,6 +61,44 @@ def test_scorecard_grades_sources_and_reports_gaps(tmp_path):
     assert card["overall"]["multi_source_countries"] == 1
     assert any("hdx" in gap for gap in card["gaps"])
     assert any("2+ independent sources" in gap for gap in card["gaps"])
+
+
+def test_scorecard_tier_conflicts_are_cross_source(tmp_path):
+    """Conflicts must be found across sources, not within one source."""
+    from datasources.scorecard import build_scorecard
+
+    db = _make_db(
+        tmp_path,
+        [
+            # Same (indicator, country, as_of) from two sources in different
+            # tiers: a real cross-source conflict, invisible to a per-source
+            # grouping (both rows here are single-source groups).
+            ("idmc", "idps", "UKR", "stock", 1.0, "ind", "tier_1_core", "2026-01-31", ""),
+            ("hdx", "idps", "UKR", "stock", 2.0, "ind", "tier_2_context", "2026-01-31", ""),
+            # Untiered conflicting country for a third source (must stay 0).
+            ("fts", "funding", "SDN", "flow", 9.0, "USD", "tier_1_core", "2026-02-28", ""),
+        ],
+    )
+    card = build_scorecard(str(db), priority_countries=("UKR", "SDN"))
+    by_source = {s["source"]: s for s in card["sources"]}
+    assert by_source["idmc"]["tier_conflicts"] == 1
+    assert by_source["hdx"]["tier_conflicts"] == 1  # both sides are attributed
+    assert by_source["fts"]["tier_conflicts"] == 0
+
+
+def test_scorecard_missing_date_fails_freshness(tmp_path):
+    """Rows with no parseable as_of_date must not look fresh (100%)."""
+    from datasources.scorecard import build_scorecard
+
+    db = _make_db(
+        tmp_path,
+        [("hdx", "idps", "AFG", "stock", 10.0, "", "tier_1_core", "", "")],
+    )
+    card = build_scorecard(str(db), priority_countries=("AFG",))
+    hdx = card["sources"][0]
+    assert hdx["age_days"] is None
+    assert hdx["fresh"] is False
+    assert any("no parseable as_of_date" in gap for gap in card["gaps"])
 
 
 def test_scorecard_handles_empty_store(tmp_path):

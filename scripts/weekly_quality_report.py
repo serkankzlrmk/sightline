@@ -42,7 +42,10 @@ def build_weekly_report() -> dict:
             "passed": sum(1 for c in gates.get("checks", []) if c.get("ok")),
             "total": len(gates.get("checks", [])),
             "failed": [c["name"] for c in gates.get("checks", []) if not c.get("ok")],
-            "snapshot": gates.get("snapshot", {}),
+            # quality.report() embeds the raw facts under "corpus" and
+            # "indicators" (there is no "snapshot" key); carry both so the
+            # weekly artefact holds a real snapshot of what the gates judged.
+            "snapshot": {"corpus": gates.get("corpus", {}), "indicators": gates.get("indicators", {})},
         }
     except Exception as exc:  # noqa: BLE001
         report["gates"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
@@ -105,9 +108,10 @@ def format_markdown(report: dict) -> str:
         f"- Overall: **{overall.get('score', 0)} ({overall.get('grade', '?')})** across {overall.get('sources', 0)} sources",
     ]
     for s in card.get("sources", []):
+        dup_txt = "n/a" if s.get("duplicates") is None else s["duplicates"]
         lines.append(
             f"- `{s['source']}` {s['grade']} {s['score']} · coverage {s['priority_coverage_pct']}% · "
-            f"fresh {'yes' if s['fresh'] else 'NO'} · dup {s['duplicates']}"
+            f"fresh {'yes' if s['fresh'] else 'NO'} · dup {dup_txt}"
         )
     for gap in card.get("gaps", []):
         lines.append(f"- gap: {gap}")

@@ -96,6 +96,15 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     with _SCHEMA_LOCK:
         if _SCHEMA_READY:
             return
+        # Views are CREATE ... IF NOT EXISTS, so an older definition survives
+        # forever on existing databases. Drop v_country_displacement when its
+        # stored SQL predates the idmc_*/unhcr_* indicators so the extended
+        # view below takes effect.
+        existing_view = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'v_country_displacement'"
+        ).fetchone()
+        if existing_view is not None and "idmc_" not in (existing_view["sql"] or ""):
+            conn.execute("DROP VIEW v_country_displacement")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS indicator_points (
@@ -127,7 +136,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             FROM v_latest_indicator
             WHERE indicator IN (
                 'dtm_idp_caseload', 'hdx_idps_total',
-                'hdx_refugees_hosted', 'hdx_refugees_origin', 'hdx_returnees_total'
+                'hdx_refugees_hosted', 'hdx_refugees_origin', 'hdx_returnees_total',
+                'idmc_idps_conflict', 'idmc_idps_disaster',
+                'idmc_new_displacements_conflict', 'idmc_new_displacements_disaster',
+                'unhcr_refugees_origin', 'unhcr_asylum_seekers_origin', 'unhcr_idps',
+                'unhcr_returned_refugees', 'unhcr_returned_idps',
+                'unhcr_stateless', 'unhcr_ooc'
             );
 
             -- One row per country: the numbers the read layer/brief needs, pivoted.

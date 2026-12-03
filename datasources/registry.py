@@ -353,7 +353,7 @@ SOURCES: tuple[SourceSpec, ...] = (
         measure_type="index",
         docs_url="https://www.who.int/data/gho",
         keyless=True,
-        transport="mcp",
+        transport="rest",  # WHO GHO is a REST OData client, not an MCP server
         integrated=True,
         notes="Health-sector baseline indicators (OData).",
     ),

@@ -80,7 +80,12 @@ def fts_plan_points(year: int, client=None) -> list[IndicatorPoint]:
         # FTS has no per-plan observation date: the honest anchor is the plan
         # period end. `years[].updatedAt` is a record-edit timestamp (often the
         # plan's creation year) and must not be presented as an as-of date.
-        as_of = f"{year}-12-31"
+        # For the current year the period end (-12-31) still lies in the
+        # future; anchoring there would make every freshness gate vacuous
+        # (the point can never age), so cap at today.
+        period_end = f"{year}-12-31"
+        today = datetime.now().date().isoformat()
+        as_of = min(today, period_end)
         plan_version = plan.get("planVersion")
         if isinstance(plan_version, dict):
             plan_version = plan_version.get("version") or plan_version.get("id") or ""
@@ -129,7 +134,7 @@ def unhcr_displacement_points(
 ) -> list[IndicatorPoint]:
     """Official UNHCR displacement figures as tier_1 stock (keyless population API).
 
-    One request per country for the newest year with data. Fields stored:
+    Pages through the newest year with data for each country. Fields stored:
     refugees, asylum-seekers, IDPs, returned refugees, returned IDPs, stateless
     and others of concern. This is the authoritative series; HDX/DTM remain the
     operational feeds and their differences are visible (not merged).
@@ -164,11 +169,25 @@ def unhcr_displacement_points(
         rows: list[dict] = []
         used_year = 0
         for candidate in (base_year, base_year - 1, base_year - 2):
-            result = client.population(year=candidate, coo_iso=code, limit=100)
-            if result.get("ok") and result.get("items"):
-                rows = result["items"]
-                used_year = candidate
-                break
+            first = client.population(year=candidate, coo_iso=code, limit=100)
+            if not (first.get("ok") and first.get("items")):
+                continue
+            # Page through the whole result set: `limit=100` returns page 1
+            # only and `max_pages` reports the real depth — summing just page 1
+            # truncates countries with more rows (origin totals too low).
+            rows = list(first["items"])
+            used_year = candidate
+            try:
+                max_pages = int(first.get("max_pages") or 1)
+            except (TypeError, ValueError):
+                max_pages = 1
+            # Hard cap so a misbehaving payload cannot loop unbounded.
+            for page in range(2, min(max_pages, 20) + 1):
+                more = client.population(year=candidate, coo_iso=code, limit=100, page=page)
+                if not (more.get("ok") and more.get("items")):
+                    break
+                rows.extend(more["items"])
+            break
         if not rows:
             continue
         totals: dict[str, float] = {}
@@ -309,6 +328,10 @@ def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
     latest = max((str(r.get("reference_period_end") or "")[:10] for r in rows), default="")
     if not latest:
         return ("", 0.0, 0)
+    # Country level only (admin1/admin2 breakdowns would double count). There
+    # is no fallback to sub-national rows: a fallback that drops the
+    # admin_level=0 filter silently switches to a different (incompatible)
+    # aggregation, so an empty scoped set stays empty.
     scoped = [
         r
         for r in rows
@@ -316,13 +339,19 @@ def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
         and str(r.get("admin_level", "0")) in ("0", "", "None")
     ]
     if not scoped:
-        scoped = [r for r in rows if str(r.get("reference_period_end") or "")[:10] == latest]
+        return ("", 0.0, 0)
+    # One resource per (country, newest period): two resources covering the
+    # same caseload would otherwise both be summed. Deterministically pick the
+    # resource with the most rows; ties break on the resource id.
+    by_resource: dict[str, list[dict]] = {}
+    for r in scoped:
+        by_resource.setdefault(str(r.get("resource_hdx_id") or ""), []).append(r)
+    resource_id, chosen = min(by_resource.items(), key=lambda kv: (-len(kv[1]), kv[0]))
     seen: set[tuple] = set()
     total = 0.0
     count = 0
-    for row in scoped:
+    for row in chosen:
         key = (
-            row.get("resource_hdx_id"),
             row.get("population_group"),
             row.get("gender"),
             row.get("age_range"),
@@ -338,6 +367,7 @@ def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
             count += 1
         except (TypeError, ValueError):
             continue
+    logger.debug("HDX %s: resource %s contributes %d rows", latest, resource_id, count)
     return (latest, total, count)
 
 
@@ -574,7 +604,19 @@ def _extract_total_from_text(text: str) -> tuple[float | None, str]:
         nums = re.findall(r"\d[\d,\.]*", line)
         if not nums:
             continue
-        raw = nums[-1].replace(",", "").replace(".", "")
+        # `,` is a thousands separator (strip it); `.` is ambiguous (decimal
+        # point in English, thousands in European prose). A wrong tier-1
+        # caseload is worse than a missing one, so anything ambiguous is
+        # rejected instead of guessed: "2,345,678.50" must NOT become
+        # 234,567,850 (the old code stripped the dot too). The only accepted
+        # dot form is a single dot followed by exactly 3 digits with a 1-3
+        # digit head — the European thousands style ("1.234" -> 1234).
+        raw = nums[-1].replace(",", "")
+        if "." in raw:
+            head, _, tail = raw.rpartition(".")
+            if not (raw.count(".") == 1 and head.isdigit() and tail.isdigit() and len(tail) == 3 and len(head) <= 3):
+                return None, round_id
+            raw = head + tail
         try:
             return float(raw), round_id
         except ValueError:

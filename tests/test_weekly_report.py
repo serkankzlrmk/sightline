@@ -74,3 +74,25 @@ def test_build_weekly_report_tolerates_missing_stores(monkeypatch):
     report = wr.build_weekly_report()
     assert "gates" in report and "scorecard" in report
     assert report["gates"]["ok"] is False
+
+
+def test_build_weekly_report_embeds_real_snapshot(monkeypatch):
+    """gates.snapshot must carry the corpus/indicators facts quality.report()
+    returns (the old code read a nonexistent "snapshot" key and stored {})."""
+    import datasources.quality as quality
+    import scripts.weekly_quality_report as wr
+
+    monkeypatch.setattr(
+        quality,
+        "report",
+        lambda *a, **k: {
+            "ok": True,
+            "checks": [{"name": "corpus_present", "ok": True, "detail": "5 reports"}],
+            "corpus": {"reports": 5, "publishers": 3},
+            "indicators": {"points": 42, "countries": 9},
+        },
+    )
+    report = wr.build_weekly_report()
+    snap = report["gates"]["snapshot"]
+    assert snap["corpus"]["reports"] == 5
+    assert snap["indicators"]["points"] == 42

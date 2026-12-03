@@ -39,8 +39,19 @@ while :; do
     echo "[daily] next run in ${sleep_seconds}s"
     sleep "$sleep_seconds"
   fi
+  # Stale-lock recovery: a container crash mid-run leaves the lock dir behind
+  # and would wedge every future run. A lock older than ~2h cannot belong to a
+  # live ingest (the run takes minutes), so reclaim it. Guarded so a failure
+  # here cannot kill the loop under `set -e`.
+  if [ -d /tmp/sightline-daily-ingest.lock ]; then
+    lock_mtime=$(stat -c %Y /tmp/sightline-daily-ingest.lock 2>/dev/null || echo "$now")
+    lock_age_min=$(( (now - lock_mtime) / 60 ))
+    if [ "$lock_age_min" -ge 120 ]; then
+      echo "[daily] removing stale ingest lock (age ${lock_age_min} min)"
+      rm -rf /tmp/sightline-daily-ingest.lock 2>/dev/null || true
+    fi
+  fi
   if mkdir /tmp/sightline-daily-ingest.lock 2>/dev/null; then
-    echo "$(date -u +%F)" > "$LAST_RUN_FILE"
     yesterday=$(date -u -d 'yesterday' +%F 2>/dev/null || date -u -v-1d +%F 2>/dev/null || true)
     if [ -z "$yesterday" ]; then
       yesterday=$(date -u +%F)
@@ -64,9 +75,26 @@ while :; do
 
     if python scripts/daily_ingest.py --date "$yesterday" --no-purge; then
       ingest_status=ok
+      # Write the last-run marker only AFTER ingest succeeds: a failed run must
+      # leave no marker so the next loop iteration retries the same day.
+      # Guarded so a marker write failure cannot kill the loop under `set -e`.
+      echo "$(date -u +%F)" > "$LAST_RUN_FILE" || echo "[daily] warning: could not write $LAST_RUN_FILE" >&2
     else
       ingest_status=failed
       echo "[daily] ingest reported failure — downstream steps will decide with their own gates" >&2
+    fi
+
+    # 90-day data purge, scheduled as its own step right after ingest (the
+    # ingest call above runs with --no-purge). daily_ingest logs the number of
+    # purged reports/chunks; a purge failure must not abort the loop.
+    if [ "$ingest_status" = "ok" ]; then
+      purge_log=$(python scripts/daily_ingest.py --purge-only 2>&1) || purge_log="$purge_log [purge step failed]"
+      echo "[daily] purge: $purge_log"
+    else
+      # No marker was written, so the next loop retries today's run; back off
+      # briefly to avoid a hot retry loop against the API.
+      echo "[daily] sleeping 300s before retry"
+      sleep 300
     fi
 
     if [ "$ingest_status" = "ok" ] && [ -f scripts/daily_visual_pipeline.py ]; then
