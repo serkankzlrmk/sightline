@@ -85,6 +85,11 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
   `v_indicator_freshness` exposes per-indicator age and feeds a new
   `indicator_row_staleness` gate. Freshness is now per source (FTS 45d,
   HDX/DTM 420d) because displacement data is published quarterly/annually.
+- [x] **IDMC GIDD** (2026-12-03): the official internal-displacement reference
+  dataset is integrated as tier_1 — conflict/disaster IDP stocks and
+  new-displacement flows, weekly XLSX ingest (openpyxl), agent tool
+  `idmc_displacement`. UKR 2024: 3.665M conflict IDPs / 306k new displacements.
+  Integrated sources 19 -> 20, tools 47 -> 48.
 - [x] **Quality operations** (2026-12-03): weekly quality report script
   (`weekly_quality_report.py`: gates + scorecard + SITREP scores + access
   requests, JSON+Markdown, exit 1 on failure) wired into the Sunday scheduler;

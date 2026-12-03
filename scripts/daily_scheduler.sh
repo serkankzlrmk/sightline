@@ -56,6 +56,7 @@ while :; do
     if [ "$(date +%u)" = "7" ]; then
       python -m datasources.ingest --source hdx || true
       python -m datasources.ingest --source unhcr || true
+      python -m datasources.ingest --source idmc || true
       python scripts/weekly_quality_report.py --write || true
       python -m datasources.ingest --source dtm \
         --countries "${DTM_INGEST_COUNTRIES:-AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN}" || true

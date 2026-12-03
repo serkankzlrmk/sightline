@@ -33,6 +33,7 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | `unhcr_population` | UNHCR Refugee Data Finder | statistics | keyless | — (24 h cache) | Official refugees/asylum-seekers/IDPs/returns by origin |
 | `who_gho` | WHO Global Health Observatory | statistics | keyless | — (24 h cache) | Life expectancy, under-5 mortality, physicians |
 | `ifrc_go` | IFRC GO | statistics | keyless | — (30 min cache) | Emergency appeals, requested/funded amounts, beneficiaries |
+| `idmc` | IDMC GIDD | statistics | keyless | — (1 week cache) | IDPs and new displacements (conflict/disaster), official reference dataset |
 | `frankfurter` | Frankfurter FX | statistics | keyless | — (1 h cache) | ECB reference FX for MPCA/procurement; aggregated keyless fallback for currencies the ECB does not cover (SDG, SOS, AFN…), labelled tier_2 |
 | `eonet` | NASA EONET | context | keyless | — (15 min cache) | Satellite natural events — tier_3 early warning only |
 | `imf_datamapper` | IMF DataMapper | statistics | keyless | — (24 h cache) | GDP growth, GDP, inflation, population (projections separated); IMF's WAF requires a contact-URL bot user agent |

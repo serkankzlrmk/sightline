@@ -226,6 +226,7 @@ else:
 from reliefweb_api.eonet_tools import EONET_TOOLS, init_eonet_tools
 from reliefweb_api.frankfurter_tools import FRANKFURTER_TOOLS, init_frankfurter_tools
 from reliefweb_api.fts_tools import FTS_TOOLS, init_fts_tools
+from reliefweb_api.idmc_tools import IDMC_TOOLS, init_idmc_tools
 from reliefweb_api.ifrcgo_tools import IFRCGO_TOOLS, init_ifrcgo_tools
 from reliefweb_api.imf_tools import IMF_TOOLS, init_imf_tools
 from reliefweb_api.indicator_tools import INDICATOR_TOOLS
@@ -293,6 +294,11 @@ _ifrc_initialized = init_ifrcgo_tools()
 if _ifrc_initialized:
     _tool_groups.append(IFRCGO_TOOLS)
     _tool_labels.append(f"{len(IFRCGO_TOOLS)} IFRC appeals")
+
+_idmc_initialized = init_idmc_tools()
+if _idmc_initialized:
+    _tool_groups.append(IDMC_TOOLS)
+    _tool_labels.append(f"{len(IDMC_TOOLS)} IDMC")
 else:
     logger.warning("FTS client not initialized. Funding tools will return errors.")
 

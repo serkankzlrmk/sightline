@@ -398,7 +398,7 @@ SOURCES: tuple[SourceSpec, ...] = (
         measure_type="flow",
         docs_url="https://www.internal-displacement.org/",
         keyless=True,
-        integrated=False,
+        integrated=True,
         notes="New displacements (flow) via HDX daily CSV (IDU) and annual GIDD series.",
     ),
     # ── Declared (roadmap): telemetry / early warning, tier 3 ───────────────

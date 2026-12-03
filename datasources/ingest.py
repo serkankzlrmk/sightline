@@ -199,6 +199,66 @@ def unhcr_displacement_points(
     return points
 
 
+def idmc_displacement_points(client=None) -> list[IndicatorPoint]:
+    """Official IDMC GIDD figures as tier_1 points (latest year per country).
+
+    Indicators: conflict/disaster IDP stocks and new-displacement flows. IDMC is
+    the reference IDP dataset; DTM/HDX/UNHCR remain the operational feeds and are
+    not merged into these numbers.
+    """
+    if client is None:
+        from reliefweb_api.idmc_client import IDMCClient
+
+        try:
+            client = IDMCClient()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("IDMC client unavailable: %s", exc)
+            return []
+
+    result = client.fetch_rows()
+    if not result.get("ok"):
+        logger.warning("IDMC fetch failed: %s", result.get("error"))
+        return []
+
+    latest: dict[str, dict] = {}
+    for row in result.get("rows") or []:
+        code = row.get("iso3") or ""
+        if len(code) != 3:
+            continue
+        current = latest.get(code)
+        if current is None or int(row.get("year") or 0) > int(current.get("year") or 0):
+            latest[code] = row
+
+    mapping = (
+        ("conflict_idps", "idmc_idps_conflict", "stock"),
+        ("conflict_new_displacements", "idmc_new_displacements_conflict", "flow"),
+        ("disaster_idps", "idmc_idps_disaster", "stock"),
+        ("disaster_new_displacements", "idmc_new_displacements_disaster", "flow"),
+    )
+    points: list[IndicatorPoint] = []
+    for code, row in latest.items():
+        year = int(row.get("year") or 0)
+        for source_key, indicator, measure in mapping:
+            value = row.get(source_key)
+            if value is None or value <= 0:
+                continue
+            points.append(
+                IndicatorPoint(
+                    source="idmc",
+                    indicator=indicator,
+                    country_iso3=code,
+                    measure_type=measure,
+                    value=float(value),
+                    unit="individuals",
+                    source_tier="tier_1_core",
+                    as_of_date=f"{year}-12-31" if year else "",
+                    meta={"note": "IDMC GIDD curated annual figures", "year": year},
+                )
+            )
+    logger.info("IDMC: %d points for %d countries", len(points), len(latest))
+    return points
+
+
 def wait_for_mcp_tool(module, tool_name: str, timeout_s: float = 120.0) -> dict:
     """Wait for a remote MCP tool, reading the module attribute each poll.
 
@@ -532,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
     from datasources.indicators import store_points
 
     parser = argparse.ArgumentParser(description="Ingest tiered indicators")
-    parser.add_argument("--source", required=True, choices=["fts", "dtm", "hdx", "unhcr"])
+    parser.add_argument("--source", required=True, choices=["fts", "dtm", "hdx", "unhcr", "idmc"])
     parser.add_argument("--year", type=int, default=None)
     parser.add_argument("--countries", default="", help="comma-separated ISO3 for dtm")
     parser.add_argument("--as-of", default="", help="YYYY-MM-DD for dtm")
@@ -542,6 +602,8 @@ def main(argv: list[str] | None = None) -> int:
         points = hdx_displacement_points()
     elif args.source == "unhcr":
         points = unhcr_displacement_points()
+    elif args.source == "idmc":
+        points = idmc_displacement_points()
     elif args.source == "fts":
         from datetime import datetime
 

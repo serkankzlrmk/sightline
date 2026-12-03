@@ -417,7 +417,13 @@ def summary() -> dict:
         conn.close()
 
 
-DEFAULT_SOURCE_STALE_DAYS = {"fts": 45, "hdx": 420, "iom_dtm": 420, "unhcr_population": 420}
+DEFAULT_SOURCE_STALE_DAYS = {
+    "fts": 45,
+    "hdx": 420,
+    "iom_dtm": 420,
+    "unhcr_population": 420,
+    "idmc": 420,
+}
 
 
 def source_stale_thresholds(default_days: int = 30) -> dict[str, int]:
