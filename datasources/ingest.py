@@ -220,7 +220,10 @@ def wait_for_mcp_tool(module, tool_name: str, timeout_s: float = 120.0) -> dict:
 
 # HDX HAPI rate-limits to 10 requests/minute, so the default keeps the weekly
 # run to ~6 minutes: 18 highest-caseload countries x 3 endpoints = 54 requests.
-DEFAULT_HDX_COUNTRIES = "AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN"
+DEFAULT_HDX_COUNTRIES = (
+    "AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN,"
+    "LBY,IRQ,JOR,LBN,TUR,POL,DEU,UGA,EGY,COL,VEN,HND"
+)
 
 
 def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
