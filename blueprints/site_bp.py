@@ -15,6 +15,8 @@ drop them cleanly instead of retrying 404s.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from flask import Blueprint, Response, current_app, request
 
 from config import SITE_URL
@@ -50,6 +52,48 @@ def sitemap() -> Response:
         f"{urls}</urlset>\n"
     )
     return Response(xml, mimetype="application/xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@site_bp.route("/.well-known/security.txt", methods=["GET"])
+def security_txt() -> Response:
+    """RFC 9116 security contact (required by reviewers of public connectors)."""
+    base = SITE_URL.rstrip("/")
+    body = (
+        "Contact: mailto:security@sightlinehumanitarian.com\n"
+        "Contact: mailto:support@sightlinehumanitarian.com\n"
+        f"Expires: {(datetime.now(UTC) + timedelta(days=365)).strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
+        f"Policy: {base}/privacy\n"
+        f"Preferred-Languages: en, tr\n"
+        f"Canonical: {base}/.well-known/security.txt\n"
+    )
+    return Response(body, mimetype="text/plain", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@site_bp.route("/status", methods=["GET"])
+def status_page() -> Response:
+    """Small human status page: what the platform is, how to check liveness."""
+    base = SITE_URL.rstrip("/")
+    body = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sightline status</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{{font:15px/1.6 system-ui,sans-serif;max-width:640px;margin:10vh auto;padding:0 20px;color:#17141a;background:#fcf9f8}}
+h1{{font-size:22px}} code{{background:#f6f1f0;border:1px solid #e7dcda;border-radius:6px;padding:2px 6px}}
+a{{color:#e8364e}}</style></head>
+<body>
+<h1>Sightline status</h1>
+<p>Humanitarian evidence service for AI assistants. MCP endpoint:
+<code>{base}/mcp</code>.</p>
+<ul>
+  <li>Application health (JSON): <a href="{base}/api/health">{base}/api/health</a></li>
+  <li>MCP liveness: <a href="{base}/mcp/healthz">{base}/mcp/healthz</a></li>
+  <li>OAuth metadata: <a href="{base}/.well-known/oauth-authorization-server">{base}/.well-known/oauth-authorization-server</a></li>
+  <li>Security contact: <a href="{base}/.well-known/security.txt">{base}/.well-known/security.txt</a></li>
+  <li>Onboarding: <a href="{base}/connect">{base}/connect</a></li>
+</ul>
+<p>Data sources and freshness are published in the quality scorecard; incidents are
+recorded in the audit log and reflected in the health payload.</p>
+</body></html>"""
+    return Response(body, mimetype="text/html")
 
 
 @site_bp.route("/robots.txt", methods=["GET"])

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.serkankzlrmk/sightline",
+  "description": "Cited humanitarian evidence, funding, displacement indicators and SITREP bundles for AI assistants. Read-only, OAuth 2.1 protected.",
+  "version": "1.0.0",
+  "websiteUrl": "https://sightlinehumanitarian.com",
+  "repository": {
+    "url": "https://github.com/serkankzlrmk/sightline",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://sightlinehumanitarian.com/static/logo-signal-horizon.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://sightlinehumanitarian.com/mcp"
+    }
+  ]
+}

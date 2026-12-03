@@ -1,0 +1,40 @@
+"""Public trust surfaces required by connector reviewers."""
+
+import pytest
+
+
+@pytest.fixture()
+def client():
+    import server
+
+    server.app.config["TESTING"] = True
+    return server.app.test_client()
+
+
+def test_security_txt_is_rfc9116_shaped(client):
+    resp = client.get("/.well-known/security.txt")
+    assert resp.status_code == 200
+    body = resp.data.decode()
+    assert "Contact: mailto:" in body
+    assert "Expires:" in body
+    assert "Policy:" in body
+    assert resp.mimetype == "text/plain"
+
+
+def test_status_page_links_health_and_endpoints(client):
+    resp = client.get("/status")
+    assert resp.status_code == 200
+    html = resp.data.decode()
+    assert "/api/health" in html
+    assert "/mcp" in html
+    assert "/connect" in html
+
+
+def test_registry_manifest_matches_endpoint():
+    import json
+    from pathlib import Path
+
+    manifest = json.loads((Path(__file__).resolve().parents[1] / "server.json").read_text())
+    assert manifest["name"].startswith("io.github.")
+    assert manifest["remotes"][0]["type"] == "streamable-http"
+    assert manifest["remotes"][0]["url"].endswith("/mcp")
