@@ -1,16 +1,46 @@
 #!/bin/sh
 set -eu
 
-# Run daily_ingest + daily visual enrichment once at 06:00 UTC.
-# A mkdir lock prevents overlap.
-while :; do
+# Run daily_ingest + daily visual enrichment once at 06:00 UTC, with catch-up.
+#
+# A plain "sleep until tomorrow 06:00" loses today's run whenever the container
+# is recreated after 06:00 (frequent with deploys) or a few minutes before it.
+# So: if today's 06:00 has already passed and today has not run yet, run now;
+# otherwise sleep until the next 06:00. A marker file records the last run date.
+# Marker lives on the data volume so a container recreate does not re-run the
+# same day twice; fall back to /tmp when the volume is not writable.
+LAST_RUN_FILE=/app/data/.last_daily_run
+[ -w /app/data ] || LAST_RUN_FILE=/tmp/sightline-last-run-date
+
+next_daily_run() {
   now=$(date -u +%s)
-  next=$(date -u -d 'tomorrow 06:00' +%s 2>/dev/null || true)
-  [ -n "$next" ] || next=$((now + 86400))
-  sleep_seconds=$((next - now))
-  [ "$sleep_seconds" -gt 0 ] || sleep_seconds=60
-  sleep "$sleep_seconds"
+  today6=$(date -u -d 'today 06:00' +%s 2>/dev/null || true)
+  if [ -z "$today6" ]; then
+    today6=$((now))
+  fi
+  if [ "$now" -lt "$today6" ]; then
+    echo "$today6"
+  else
+    date -u -d 'tomorrow 06:00' +%s 2>/dev/null || echo $((now + 86400))
+  fi
+}
+
+while :; do
+  today=$(date -u +%F)
+  today6=$(date -u -d 'today 06:00' +%s 2>/dev/null || echo 0)
+  now=$(date -u +%s)
+  last_run=$(cat "$LAST_RUN_FILE" 2>/dev/null || echo "")
+  if [ "$last_run" != "$today" ] && [ "$now" -ge "$today6" ]; then
+    echo "[daily] catch-up: today's 06:00 UTC run has not happened yet"
+  else
+    next=$(next_daily_run)
+    sleep_seconds=$((next - now))
+    [ "$sleep_seconds" -gt 0 ] || sleep_seconds=60
+    echo "[daily] next run in ${sleep_seconds}s"
+    sleep "$sleep_seconds"
+  fi
   if mkdir /tmp/sightline-daily-ingest.lock 2>/dev/null; then
+    echo "$(date -u +%F)" > "$LAST_RUN_FILE"
     yesterday=$(date -u -d 'yesterday' +%F 2>/dev/null || date -u -v-1d +%F 2>/dev/null || true)
     if [ -z "$yesterday" ]; then
       yesterday=$(date -u +%F)

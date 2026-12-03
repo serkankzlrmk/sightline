@@ -72,6 +72,14 @@ docker exec sightline python scripts/prepare_corpus.py --index-only
 Run after ingest changes or before exposing a new consumer. Consumers read the
 `v_*` views and the read layer, never raw tables (docs/DATA_MODEL.md).
 
+## Daily ingest scheduling
+
+`daily_scheduler.sh` runs the ingest at 06:00 UTC and **catches up**: if the
+container is recreated after 06:00 (deploys do this) or a few minutes before it,
+the scheduler runs today's ingest immediately instead of waiting a full day. The
+last run date is stored at `/app/data/.last_daily_run` so one day never runs
+twice. If the ingest log is silent, check that file first.
+
 ## Backups
 
 `deploy/backup.sh` runs nightly at 03:00 UTC from the host and must stay in sync
