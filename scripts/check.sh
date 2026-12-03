@@ -38,3 +38,4 @@ else
 fi
 
 printf '\n\033[1;32m✓ all gates green\033[0m\n'
+# Maintenance: run on the dev box or the runner, never inside the app container.
