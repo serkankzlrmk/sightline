@@ -84,11 +84,14 @@ fi
 
 # Compress old backups
 echo "[$DATE] Compressing old backups..."
-find "$BACKUP_DIR" -name "*.db" -mtime +1 -exec gzip -f {} \;
-find "$BACKUP_DIR" -name "reliefweb_chroma_*" -type d -mtime +1 -exec tar -czf {}.tar.gz -C {} . \; -exec rm -rf {} \;
+# Each find may legitimately exit nonzero (it can re-stat a directory its
+# own -exec rm just removed, e.g. after tar+rm of an old chroma snapshot).
+# Under set -e that must not abort the run before retention executes.
+find "$BACKUP_DIR" -name "*.db" -mtime +1 -exec gzip -f {} \; || true
+find "$BACKUP_DIR" -name "reliefweb_chroma_*" -type d -mtime +1 -exec tar -czf {}.tar.gz -C {} . \; -exec rm -rf {} \; || true
 # Chroma snapshots (dirs until compressed, *.tar.gz afterwards) are large:
 # age-prune anything older than the same 2-week window the DB families use.
-find "$BACKUP_DIR" -maxdepth 1 -name "reliefweb_chroma_*" -mtime +14 -exec rm -rf {} +
+find "$BACKUP_DIR" -maxdepth 1 -name "reliefweb_chroma_*" -mtime +14 -exec rm -rf {} + || true
 
 # Retention: keep the newest MAX_BACKUPS per family (mirrors every prefix
 # created above: DBs, chroma snapshots, output tarballs, .env, master key)
