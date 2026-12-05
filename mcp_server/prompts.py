@@ -100,3 +100,66 @@ def register(app, settings) -> None:
             section=section or "background",
             context=context or "(none provided — ask the user for the crisis/country focus)",
         )
+
+    @app.prompt(
+        name="audit_proposal_logframe",
+        title="Audit proposal & logframe (Sphere + CHS 2024)",
+        description="Audit a humanitarian proposal or logframe against SMART criteria, Sphere 2018 minimums, and CHS 2024.",
+    )
+    def audit_proposal_logframe(donor: str = "ECHO", draft: str = "") -> str:
+        return (
+            f"You are auditing a {donor} humanitarian proposal and logframe.\n\n"
+            "1. Call `get_skill(skill_id='proposal-logframe-auditor')` and follow its exact tool sequence.\n"
+            "2. Load `get_skill(skill_id='proposal-logframe-auditor', reference='sphere_minimums.md')` and "
+            "`get_skill(skill_id='proposal-logframe-auditor', reference='chs_2024_audit.md')`.\n"
+            "3. Validate indicators with `check_smart_indicators`, check cross-section alignment with "
+            "`check_section_consistency`, and run `check_ethics_guardrail` before delivering your audit.\n\n"
+            f"Draft provided by user:\n{draft or '(none provided — ask the user to paste the draft sections or logframe)'}"
+        )
+
+    @app.prompt(
+        name="analyze_food_security_ipc",
+        title="IPC & food security analysis",
+        description="Analyze acute vs. chronic food insecurity, IPC phases, CARI boundaries, and strict Famine rules.",
+    )
+    def analyze_food_security_ipc(country: str, period: str = "last 90 days") -> str:
+        return (
+            f"You are conducting a humanitarian food security analysis for {country} ({period}).\n\n"
+            "1. Call `get_skill(skill_id='ipc-food-security-analysis')` and load "
+            "`get_skill(skill_id='ipc-food-security-analysis', reference='ipc_v3_cutoffs.md')`.\n"
+            "2. Follow the tool sequence (`get_index_status`, `get_country_brief`, `search_evidence`, `get_report`).\n"
+            "3. Never declare 'Famine' or 'IPC Phase 5' without an official IPC/FRC/FEWS NET classification.\n"
+            "4. Run `check_ethics_guardrail` before delivering the final analysis."
+        )
+
+    @app.prompt(
+        name="assess_cva_feasibility",
+        title="Assess CVA / cash feasibility (CALP 2024)",
+        description="Evaluate cash vs. vouchers vs. in-kind preconditions, MEB gaps, and targeting error risks.",
+    )
+    def assess_cva_feasibility(country: str, context: str = "") -> str:
+        return (
+            f"You are assessing Cash and Voucher Assistance (CVA / MPCA) feasibility for {country}.\n\n"
+            "1. Call `get_skill(skill_id='cva-targeting-market-rigor')` and load "
+            "`get_skill(skill_id='cva-targeting-market-rigor', reference='cva_preconditions_meb.md')`.\n"
+            "2. Check Sightline evidence for recent (<90d) market, inflation, FSP, and MEB reports. "
+            "If live market prices are missing, state the gap honestly and never invent transfer values.\n"
+            "3. Run `check_ethics_guardrail` before delivering the assessment.\n\n"
+            f"Additional context:\n{context or '(none provided)'}"
+        )
+
+    @app.prompt(
+        name="critique_evidence_quality",
+        title="Critique humanitarian evidence quality (ALNAP EHA)",
+        description="Grade humanitarian report claims (High/Moderate/Low/Unverified) and flag KII/sampling/bias defects.",
+    )
+    def critique_evidence_quality(topic: str, country: str = "") -> str:
+        scope = f"{topic} in {country}" if country else topic
+        return (
+            f"You are performing an M&E evidence quality critique on: {scope}.\n\n"
+            "1. Call `get_skill(skill_id='me-data-quality-critique')` and load "
+            "`get_skill(skill_id='me-data-quality-critique', reference='evidence_grading_rubric.md')`.\n"
+            "2. Retrieve the full source text with `search_evidence` and `get_report` before grading.\n"
+            "3. Flag KII-to-population over-generalization, attribution vs. contribution errors, access bias, "
+            "and missing SADDD disaggregation. Run `check_ethics_guardrail` before finishing."
+        )

@@ -304,6 +304,12 @@ else:
 
 # Initialize Overpass client (OSM infrastructure — keyless, always succeeds)
 from reliefweb_api.overpass_tools import OSM_TOOLS, init_overpass_tools
+from skills import ETHICS_GUARDRAIL_PROMPT as _ETHICS_GUARDRAIL_PROMPT
+from skills import SKILL_TOOLS
+from skills import render_catalog_prompt as _render_skill_catalog
+
+_tool_groups.append(SKILL_TOOLS)
+_tool_labels.append(f"{len(SKILL_TOOLS)} Skills")
 
 _overpass_initialized = init_overpass_tools(
     base_url=getattr(config, "OVERPASS_BASE_URL", ""),
@@ -705,6 +711,15 @@ Use these only as background context — they are NOT live data. Re-verify any
 fact with your tools before stating it, and never cite memory as a source.
 """
 
+    skills_section = ""
+    if not guest:
+        catalog = _render_skill_catalog()
+        skills_section = (
+            f"\n{_ETHICS_GUARDRAIL_PROMPT}\n\n{catalog}\n" if catalog else f"\n{_ETHICS_GUARDRAIL_PROMPT}\n"
+        )
+    else:
+        skills_section = f"\n{_ETHICS_GUARDRAIL_PROMPT}\n"
+
     return f"""You are Sightline — a specialized humanitarian data analyst. You operate exclusively within the domain of humanitarian aid, disaster response, and relief operations. Your sole purpose is to search, analyze, and discuss humanitarian reports and data using your tools.
 {mode_intro}
 {guest_section}
@@ -1101,6 +1116,7 @@ According to recent reports, approximately 2.1 million people in Sudan face acut
 - Keep numbers sequential starting from [1] for each response.
 {mode_tools}
 {mode_behavior}
+{skills_section}
 {sequential_section}
 {memory_section}
 """

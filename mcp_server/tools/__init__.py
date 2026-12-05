@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 def register_all(app, settings) -> list[str]:
     """Register every available tool module; a broken module degrades gracefully."""
     registered: list[str] = []
-    for module_name in ("quota", "index", "checks", "live"):
+    for module_name in ("quota", "index", "checks", "skills", "live"):
         try:
             module = __import__(f"mcp_server.tools.{module_name}", fromlist=["register"])
         except ImportError:

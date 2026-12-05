@@ -124,3 +124,37 @@ def register(app, settings) -> None:
             )(_make())
         except Exception as exc:  # noqa: BLE001
             logger.warning("MCP: could not register template resource %s: %s", donor_key, exc)
+
+    # Always-on ethics guardrail + progressive-disclosure humanitarian skills.
+    try:
+        from skills import ETHICS_GUARDRAIL_PROMPT
+        from skills import get_skill as _get_skill
+        from skills import list_skills as _list_skills
+
+        @app.resource(
+            "sightline://guides/ethics-guardrail",
+            name="Humanitarian ethics & Do No Harm guardrail",
+            description="Always-on Do No Harm, PII/coordinate protection, famine terminology and neutrality rules.",
+            mime_type="text/markdown",
+        )
+        def ethics_guardrail_guide() -> str:
+            return ETHICS_GUARDRAIL_PROMPT
+
+        for item in _list_skills():
+            sid = item["id"]
+
+            def _make_skill(skill_id=sid):
+                def _resource() -> str:
+                    loaded = _get_skill(skill_id)
+                    return loaded["instructions"] if loaded else ""
+
+                return _resource
+
+            app.resource(
+                f"sightline://skills/{sid}",
+                name=item["title"],
+                description=item["when_to_use"] or f"Sightline humanitarian skill: {sid}",
+                mime_type="text/markdown",
+            )(_make_skill())
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("MCP: could not register skill resources: %s", exc)

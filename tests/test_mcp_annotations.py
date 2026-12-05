@@ -16,7 +16,7 @@ def app(monkeypatch):
 
 def test_all_tools_are_annotated_read_only(app):
     tools = asyncio.run(app.list_tools())
-    assert len(tools) == 17, [t.name for t in tools]
+    assert len(tools) == 20, [t.name for t in tools]
     for tool in tools:
         ann = tool.annotations
         assert ann is not None, f"{tool.name} has no annotations"
