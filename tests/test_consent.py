@@ -77,6 +77,28 @@ def test_consent_page_has_email_password_signin(client, oauth_db):
     js = client.get("/static/consent.js").data.decode()
     assert "signInWithEmailAndPassword" in js
     assert "consent-email-form" in js
+    assert 'id="consent-signin"' in html  # in-page Google sign-in
+
+
+def test_consent_all_click_starts_signin_and_resumes(client, oauth_db):
+    """Clicking Allow without a session must sign in and continue, not error.
+
+    The fix for the reported bug: a pending decision is remembered across the
+    Google popup/redirect round trip and submitted automatically afterwards.
+    """
+    request_id, _ = _pending_request(oauth_db)
+    html = client.get(f"/app/consent?req={request_id}").data.decode()
+    js = client.get("/static/consent.js").data.decode()
+    # Allow is never dead-disabled; the click path goes through decide().
+    assert "allowBtn.disabled = busy" in js
+    assert "decide('allow')" in js
+    # Sign-in fallback for blocked popups + resume after the redirect return.
+    assert "signInWithRedirect" in js
+    assert "getRedirectResult" in js
+    assert "resumePending" in js
+    assert "PENDING_KEY" in js
+    # The Google button is rendered on the consent page.
+    assert "Sign in with Google" in html
 
 
 def test_consent_page_marks_invalid_requests_without_script(client, oauth_db):
