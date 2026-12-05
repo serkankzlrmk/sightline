@@ -592,7 +592,9 @@ def register(app, settings: Settings) -> None:
 
     # ── country brief ──────────────────────────────────────────────────────
     @app.tool(
-        annotations=READ_ONLY,
+        # Reaches live external services (HDX, World Bank, GDACS), hence openWorldHint=true;
+        # it still never mutates anything.
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
         description=(
             "Country intelligence card: key figures, funding gaps and displacement, built from "
             "live humanitarian sources (HDX, World Bank, GDACS) with a TTL cache. Use it for "

@@ -331,7 +331,7 @@ def register(app, settings: Settings) -> None:
             "harness plus citation discipline (every number needs a source). Returns the combined "
             "score (0-100), both components, the uncited sentences to fix and a pass flag "
             "(>=70 and citations >=80). Pass sources_json with the URLs you used so the citation "
-            "checks can verify them. Only scores are stored — never the draft text."
+            "checks can verify them. The tool returns advice only; it does not change any data."
         ),
     )
     def score_sitrep_draft(ctx: Context, text: str, sources_json: str = "") -> str:
@@ -392,7 +392,7 @@ def register(app, settings: Settings) -> None:
                     "uncited_sentences": audit["uncited"],
                     "numeric_sentences": audit["numeric_sentences"],
                     "structure": report.as_dict(),
-                    "note": "Only scores are stored; the draft text is never saved.",
+                    "note": "Deterministic scoring of the submitted text; advice only.",
                 },
                 ensure_ascii=False,
             )

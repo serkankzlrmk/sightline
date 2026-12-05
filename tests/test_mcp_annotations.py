@@ -22,4 +22,7 @@ def test_all_tools_are_annotated_read_only(app):
         assert ann is not None, f"{tool.name} has no annotations"
         assert ann.readOnlyHint is True, tool.name
         assert ann.destructiveHint is False, tool.name
-        assert ann.openWorldHint is False, tool.name
+        # get_country_brief reaches live external services (HDX/World Bank/GDACS);
+        # every other tool is closed-world.
+        expected_open_world = tool.name == "get_country_brief"
+        assert ann.openWorldHint is expected_open_world, (tool.name, ann.openWorldHint)
