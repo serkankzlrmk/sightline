@@ -38,6 +38,8 @@ donor-compliance-aware Proposal Studio.
 
 ---
 
+| [docs/HANDOFF_2026-12-05.md](docs/HANDOFF_2026-12-05.md) | Phase handoff |
+
 ## Published elsewhere
 
 - **Official MCP Registry:** [`io.github.serkankzlrmk/sightline`](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.serkankzlrmk/sightline) — status **active**
