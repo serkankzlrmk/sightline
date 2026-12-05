@@ -606,3 +606,25 @@ def test_truncated_page_is_partial_and_flagged():
     assert run["status"] == "partial"
     assert run["error_class"] == "truncated_page"
     assert json.loads(run["cursor_after"])["may_be_truncated"] is True
+
+
+def test_replay_of_a_partial_page_stays_partial_without_refetch():
+    """A durable page that ended with rejected rows must not be replayed as ok."""
+    plans = [
+        _plan(id=1, locations=[{"iso3": "SDN"}], revisedRequirements=100.0, origRequirements=90.0),
+        _plan(id=2, locations=[], revisedRequirements=10.0, origRequirements=10.0),  # rejected: no locations
+    ]
+    fake = FakeFTSClient([_page(plans)])
+    first = _run_fts(fake)
+    assert first["status"] == "partial"
+    assert first["rejected"] == 1
+    assert fake.calls == 1
+
+    replay = _run_fts(fake)
+    assert replay["status"] == "partial"
+    assert replay.get("replayed") is True
+    assert replay["error_class"] == "validation"
+    assert fake.calls == 1  # durable page is not refetched
+    assert len(_runs()) == 2
+    assert source_runs.source_state("fts", SCOPE)["last_attempt_status"] == "partial"
+    assert source_runs.source_state("fts", SCOPE)["last_success_at"] == ""

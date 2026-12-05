@@ -211,15 +211,31 @@ def run_fts_source(
     try:
         prior = source_runs.durable_page(run_key, before_attempt=attempt)
         if prior is not None and not force:
+            prior_rejected = int(prior.get("rejected", 0))
+            prior_collisions = int(prior.get("collisions", 0))
+            replay_status = (
+                source_runs.STATUS_PARTIAL if (prior_rejected or prior_collisions) else source_runs.STATUS_OK
+            )
+            replay_error = "validation" if prior_rejected else ("identity_collision" if prior_collisions else "")
             finished = source_runs.finish_run(
                 run_key,
                 attempt,
-                source_runs.STATUS_OK,
+                replay_status,
+                error_class=replay_error,
+                error_detail=(
+                    f"replayed a durable page that ended with {prior_rejected} rejected row(s)"
+                    if prior_rejected
+                    else (
+                        f"replayed a durable page with {prior_collisions} identity collision(s)"
+                        if prior_collisions
+                        else ""
+                    )
+                ),
                 pages=int(prior.get("page_index", 0)) + 1,
             )
             return {
                 "source": "fts",
-                "status": "ok",
+                "status": replay_status,
                 "replayed": True,
                 "run_key": run_key,
                 "attempt": attempt,
@@ -231,6 +247,7 @@ def run_fts_source(
                 "corrected": int(prior.get("corrected", 0)),
                 "cursor_after": prior.get("cursor_after", ""),
                 "retry_attempts": 0,
+                "error_class": replay_error,
             }
 
         result, used_attempts = source_runs.call_with_retries(
