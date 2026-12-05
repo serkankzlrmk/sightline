@@ -20,9 +20,11 @@ Honesty rules baked in (see docs/DATA_INTEGRATION_PLAN.md):
 
 from __future__ import annotations
 
+import json
 import logging
 import os
-from datetime import datetime
+import time
+from datetime import UTC, datetime
 
 from datasources.indicators import IndicatorPoint
 
@@ -41,34 +43,26 @@ def _as_float(value) -> float | None:
 # ── OCHA FTS ───────────────────────────────────────────────────────────────
 
 
-def fts_plan_points(year: int, client=None) -> list[IndicatorPoint]:
-    """Funding requirements from FTS plans as tier_1 `flow` points (USD).
+def fts_points_and_rejects(
+    plans: list, year: int, anchor_date: str | None = None
+) -> tuple[list[IndicatorPoint], list[str]]:
+    """Build FTS points and report plan-level rejects (structural/malformed rows).
 
-    Requires the plan list from the FTS public API (`/v2/public/plan?year=…`),
-    which is keyless. `client` is injectable for tests.
+    ``rows_seen`` in the run ledger counts provider plans; points are the
+    requirement rows derived from them. A plan without usable locations or with
+    no numeric requirement is a rejected provider row (recorded in the page/run
+    counters and surfaced as a partial run), never a silent drop.
     """
-    if client is None:
-        from reliefweb_api.fts_client import init_fts_client
-
-        if not init_fts_client():
-            logger.warning("FTS client unavailable — no funding indicators")
-            return []
-        from reliefweb_api.fts_client import get_fts_client
-
-        client = get_fts_client()
-
-    result = client.get_plans(year)
-    if not result.get("ok"):
-        logger.warning("FTS plans fetch failed: %s", result.get("error"))
-        return []
-
+    anchor = anchor_date or datetime.now().date().isoformat()
     points: list[IndicatorPoint] = []
+    rejected: list[str] = []
     multi = 0
-    for plan in result.get("data") or []:
+    for plan in plans or []:
         plan_id = str(plan.get("id") or "")
         locations = plan.get("locations") or []
         iso3s = sorted({str(loc.get("iso3") or "").upper() for loc in locations if loc.get("iso3")})
         if not iso3s:
+            rejected.append(f"plan {plan_id or '?'}: no locations")
             continue
         if len(iso3s) == 1:
             country = iso3s[0]
@@ -78,14 +72,9 @@ def fts_plan_points(year: int, client=None) -> list[IndicatorPoint]:
             multi += 1
 
         # FTS has no per-plan observation date: the honest anchor is the plan
-        # period end. `years[].updatedAt` is a record-edit timestamp (often the
-        # plan's creation year) and must not be presented as an as-of date.
-        # For the current year the period end (-12-31) still lies in the
-        # future; anchoring there would make every freshness gate vacuous
-        # (the point can never age), so cap at today.
+        # period end, capped by the scheduled window (see module docs).
         period_end = f"{year}-12-31"
-        today = datetime.now().date().isoformat()
-        as_of = min(today, period_end)
+        as_of = min(anchor, period_end)
         plan_version = plan.get("planVersion")
         if isinstance(plan_version, dict):
             plan_version = plan_version.get("version") or plan_version.get("id") or ""
@@ -96,6 +85,7 @@ def fts_plan_points(year: int, client=None) -> list[IndicatorPoint]:
             "plan_type": plan.get("plan_type") or "",
             "countries": iso3s,
         }
+        plan_points = 0
         for kind, key in (
             ("fts_requirements_revised", "revisedRequirements"),
             ("fts_requirements_original", "origRequirements"),
@@ -103,6 +93,7 @@ def fts_plan_points(year: int, client=None) -> list[IndicatorPoint]:
             amount = _as_float(plan.get(key))
             if amount is None:
                 continue
+            plan_points += 1
             points.append(
                 IndicatorPoint(
                     source="fts",
@@ -117,11 +108,249 @@ def fts_plan_points(year: int, client=None) -> list[IndicatorPoint]:
                     meta=meta,
                 )
             )
-
+        if plan_points == 0:
+            rejected.append(f"plan {plan_id or '?'}: no numeric requirement")
     if multi:
         logger.info("FTS: %d multi-country plans stored as REG (not split)", multi)
-    logger.info("FTS: %d indicator points for %s", len(points), year)
+    logger.info("FTS: %d indicator points for %s (%d plan(s) rejected)", len(points), year, len(rejected))
+    return points, rejected
+
+
+def fts_plan_points_from_plans(plans: list, year: int, anchor_date: str | None = None) -> list[IndicatorPoint]:
+    """Compatibility wrapper: return only the points (rejects are counted by the runner)."""
+    points, _rejected = fts_points_and_rejects(plans, year, anchor_date=anchor_date)
     return points
+
+
+def fts_plan_points(year: int, client=None, anchor_date: str | None = None) -> list[IndicatorPoint]:
+    """Fetch the plan page (keyless) and build tier_1 requirement points."""
+    if client is None:
+        from reliefweb_api.fts_client import init_fts_client
+
+        if not init_fts_client():
+            logger.warning("FTS client unavailable — no funding indicators")
+            return []
+        from reliefweb_api.fts_client import get_fts_client
+
+        client = get_fts_client()
+
+    result = client.get_plans(year)
+    if not result.get("ok"):
+        logger.warning("FTS plans fetch failed (%s): %s", result.get("error_class", ""), result.get("error"))
+        return []
+    return fts_plan_points_from_plans(result.get("data") or [], year, anchor_date=anchor_date)
+
+
+# ── FTS run orchestration (A04 pilot) ──────────────────────────────────────
+
+
+def _fetch_fts_page(year: int, client=None) -> dict:
+    """One classified FTS page fetch; injectable client for tests."""
+    if client is not None:
+        return client.get_plans(year)
+    from reliefweb_api.fts_client import get_fts_client, init_fts_client
+
+    if not init_fts_client():
+        return {
+            "ok": False,
+            "error": "FTS client unavailable",
+            "status_code": "",
+            "error_class": "config",
+            "retry_after": None,
+        }
+    fetcher = get_fts_client()
+    if fetcher is None:
+        return {
+            "ok": False,
+            "error": "FTS client unavailable",
+            "status_code": "",
+            "error_class": "config",
+            "retry_after": None,
+        }
+    return fetcher.get_plans(year)
+
+
+def run_fts_source(
+    *,
+    year: int | None = None,
+    scheduled_for: str = "",
+    client=None,
+    force: bool = False,
+    max_attempts: int | None = None,
+    sleep=time.sleep,
+) -> dict:
+    """Run the FTS feed through the run ledger (A04 pilot).
+
+    Contract: deterministic run key from source+scope+scheduled window, lease,
+    bounded retries, atomic page/cursor commit, explicit ok/empty/partial/failed
+    outcome, replay of a durable page without refetching, and a persisted run
+    history that the quality report can read.
+    """
+    from datasources import source_runs
+
+    year = year or datetime.now(UTC).year
+    window = scheduled_for or datetime.now(UTC).date().isoformat()
+    scope = f"year={year}"
+    state = source_runs.source_state("fts", scope) or {}
+    cursor_before = state.get("cursor", "")
+    begin = source_runs.begin_run("fts", scope, window, cursor_before=cursor_before)
+    if begin.get("status") == source_runs.STATUS_BLOCKED:
+        return {
+            "source": "fts",
+            "status": source_runs.STATUS_BLOCKED,
+            "run_key": begin.get("run_key"),
+            "attempt": begin.get("attempt"),
+            "holder": begin.get("holder"),
+            "lease_expires_at": begin.get("lease_expires_at"),
+            "error_class": "lease_held",
+            "points": 0,
+        }
+    run_key = begin["run_key"]
+    attempt = begin["attempt"]
+    owner = begin["owner"]
+    try:
+        prior = source_runs.durable_page(run_key, before_attempt=attempt)
+        if prior is not None and not force:
+            finished = source_runs.finish_run(
+                run_key,
+                attempt,
+                source_runs.STATUS_OK,
+                pages=int(prior.get("page_index", 0)) + 1,
+            )
+            return {
+                "source": "fts",
+                "status": "ok",
+                "replayed": True,
+                "run_key": run_key,
+                "attempt": attempt,
+                "pages": finished["pages"],
+                "points": 0,
+                "accepted": int(prior.get("accepted", 0)),
+                "rejected": int(prior.get("rejected", 0)),
+                "duplicates": int(prior.get("duplicates", 0)),
+                "corrected": int(prior.get("corrected", 0)),
+                "cursor_after": prior.get("cursor_after", ""),
+                "retry_attempts": 0,
+            }
+
+        result, used_attempts = source_runs.call_with_retries(
+            lambda: _fetch_fts_page(year, client),
+            attempts=max_attempts,
+            sleep=sleep,
+        )
+        plans = result.get("data") or []
+        points, adapter_rejects = fts_points_and_rejects(plans, year, anchor_date=window)
+        truncated = bool(result.get("may_be_truncated"))
+        page_sha = source_runs.payload_sha256(plans)
+        cursor_after = json.dumps(
+            {
+                "year": year,
+                "page": 1,
+                "limit": result.get("limit"),
+                "plan_count": len(plans),
+                "may_be_truncated": truncated,
+                "payload_sha256": page_sha,
+            },
+            sort_keys=True,
+        )
+        counts = source_runs.record_page(
+            points,
+            run_key=run_key,
+            attempt=attempt,
+            page_index=0,
+            cursor_before=cursor_before,
+            cursor_after=cursor_after,
+            upstream_status=str(result.get("status_code") or "200"),
+            rows_seen=len(plans),
+            payload_sha256=page_sha,
+            rejected_extra=len(adapter_rejects),
+            rejected_extra_details=adapter_rejects,
+        )
+        collision_count = int(counts.get("collisions", 0))
+        rejected_count = int(counts.get("rejected", 0))
+        if not plans:
+            status = source_runs.STATUS_EMPTY
+        elif not points:
+            status = source_runs.STATUS_PARTIAL
+        elif truncated or collision_count or rejected_count:
+            status = source_runs.STATUS_PARTIAL
+        else:
+            status = source_runs.STATUS_OK
+        if truncated:
+            error_class = "truncated_page"
+            error_detail = "provider page reached the limit — plans may be truncated"
+        elif collision_count:
+            error_class = "identity_collision"
+            error_detail = f"{collision_count} provider row(s) collapsed onto an existing business key"
+        elif rejected_count:
+            error_class = "validation"
+            detail_sample = "; ".join(adapter_rejects[:3]) if adapter_rejects else "invalid point(s)"
+            error_detail = f"{rejected_count} provider row(s) rejected: {detail_sample}"
+        else:
+            error_class = ""
+            error_detail = ""
+        finished = source_runs.finish_run(
+            run_key,
+            attempt,
+            status,
+            error_class=error_class,
+            error_detail=error_detail,
+            upstream_status=str(result.get("status_code") or "200"),
+            pages=1,
+        )
+        return {
+            "source": "fts",
+            "status": status,
+            "run_key": run_key,
+            "attempt": attempt,
+            "pages": finished["pages"],
+            "points": len(points),
+            "rows_seen": len(plans),
+            "status_code": str(result.get("status_code") or "200"),
+            "retry_attempts": used_attempts,
+            "cursor_after": cursor_after,
+            **{key: counts[key] for key in ("accepted", "rejected", "duplicates", "corrected", "collisions")},
+        }
+    except source_runs.SourceFetchError as exc:
+        source_runs.finish_run(
+            run_key,
+            attempt,
+            source_runs.STATUS_FAILED,
+            error_class=exc.error_class,
+            error_detail=exc.detail,
+            upstream_status=exc.upstream_status,
+        )
+        return {
+            "source": "fts",
+            "status": source_runs.STATUS_FAILED,
+            "run_key": run_key,
+            "attempt": attempt,
+            "error_class": exc.error_class,
+            "error_detail": exc.detail,
+            "upstream_status": exc.upstream_status,
+            "retry_attempts": exc.attempts,
+            "points": 0,
+        }
+    except Exception as exc:  # noqa: BLE001 — record the interrupted attempt, then surface
+        error = source_runs.classify_exception(exc)
+        source_runs.finish_run(
+            run_key,
+            attempt,
+            source_runs.STATUS_INTERRUPTED,
+            error_class=error.error_class,
+            error_detail=error.detail,
+        )
+        return {
+            "source": "fts",
+            "status": source_runs.STATUS_INTERRUPTED,
+            "run_key": run_key,
+            "attempt": attempt,
+            "error_class": error.error_class,
+            "error_detail": error.detail,
+            "points": 0,
+        }
+    finally:
+        source_runs.release_lease("fts", scope, owner=owner)
 
 
 # ── IOM DTM (MCP) ──────────────────────────────────────────────────────────
@@ -638,7 +867,51 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--year", type=int, default=None)
     parser.add_argument("--countries", default="", help="comma-separated ISO3 for dtm")
     parser.add_argument("--as-of", default="", help="YYYY-MM-DD for dtm")
+    parser.add_argument(
+        "--scheduled-for",
+        default="",
+        help="run window date (YYYY-MM-DD) for the deterministic run key; default: today UTC",
+    )
+    parser.add_argument("--force", action="store_true", help="refetch even when a durable page exists for this run")
+    parser.add_argument("--json", action="store_true", help="machine-readable result")
+    parser.add_argument("--status", action="store_true", help="print run history/state for the source and exit")
+    parser.add_argument("--max-attempts", type=int, default=None, help="bounded fetch attempts (default from env)")
     args = parser.parse_args(argv)
+
+    if args.status:
+        from datasources import source_runs
+
+        summary = source_runs.summary(sources=[args.source], limit=10)
+        if args.json:
+            print(json.dumps(summary, indent=2, sort_keys=True, default=str))
+        else:
+            state = summary["sources"].get(args.source, {})
+            print(
+                f"{args.source}: {state.get('status_label', 'missing')} "
+                f"fetch={state.get('fetch_status')} last_success={state.get('last_success_at') or 'never'} "
+                f"last_attempt={state.get('last_attempt_at') or 'never'}"
+            )
+            for run in state.get("recent_runs", [])[:5]:
+                print(
+                    f"  {run.get('run_key')} attempt={run.get('attempt')} status={run.get('status')} "
+                    f"accepted={run.get('accepted')} rejected={run.get('rejected')} "
+                    f"duplicates={run.get('duplicates')} corrected={run.get('corrected')} "
+                    f"error={run.get('error_class') or ''}"
+                )
+        return 0
+
+    if args.source == "fts":
+        result = run_fts_source(
+            year=args.year,
+            scheduled_for=args.scheduled_for,
+            force=args.force,
+            max_attempts=args.max_attempts,
+        )
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True, default=str))
+        else:
+            print(result)
+        return 0 if result.get("status") in {"ok", "empty", "blocked"} else 1
 
     if args.source == "hdx":
         points = hdx_displacement_points()
@@ -646,11 +919,6 @@ def main(argv: list[str] | None = None) -> int:
         points = unhcr_displacement_points()
     elif args.source == "idmc":
         points = idmc_displacement_points()
-    elif args.source == "fts":
-        from datetime import datetime
-
-        year = args.year or datetime.now().year
-        points = fts_plan_points(year)
     else:
         from datetime import date
 

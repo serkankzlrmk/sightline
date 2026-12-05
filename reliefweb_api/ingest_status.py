@@ -70,3 +70,112 @@ def read_ingest_status(path: Path | str | None = None) -> dict:
     except (OSError, json.JSONDecodeError):
         return {"status": "unknown"}
     return data if isinstance(data, dict) else {"status": "unknown"}
+
+
+# ── Indicator source run state (A04) ───────────────────────────────────────
+
+# Compact keys for the per-source run state and the bounded run history. The
+# full ledger summary is far too wide for an admin/status payload.
+_SOURCE_STATE_KEYS = (
+    "status_label",
+    "fetch_status",
+    "last_attempt_at",
+    "last_attempt_age_hours",
+    "last_success_at",
+    "last_success_age_hours",
+    "last_error_class",
+)
+_RUN_HISTORY_KEYS = (
+    "run_key",
+    "attempt",
+    "source",
+    "scope",
+    "window",
+    "status",
+    "started_at",
+    "finished_at",
+    "accepted",
+    "rejected",
+    "duplicates",
+    "corrected",
+    "collisions",
+    "error_class",
+)
+
+
+def _compact_run_summary(data: dict, limit: int) -> dict:
+    """Shrink a ``source_runs.summary()`` payload for HTTP responses."""
+    raw_sources = data.get("sources")
+    sources_raw = raw_sources if isinstance(raw_sources, dict) else {}
+    sources: dict = {}
+    for name in sorted(sources_raw):
+        state = sources_raw.get(name) if isinstance(sources_raw.get(name), dict) else {}
+        observation = state.get("observation") if isinstance(state.get("observation"), dict) else {}
+        compact = {key: state.get(key) for key in _SOURCE_STATE_KEYS}
+        compact["status_label"] = compact["status_label"] or "missing"
+        compact["fetch_status"] = compact["fetch_status"] or "missing"
+        compact["last_error_class"] = compact["last_error_class"] or ""
+        compact["observation"] = {
+            "latest": observation.get("latest") or "",
+            "age_days": observation.get("age_days"),
+            "count": observation.get("count", 0),
+        }
+        sources[name] = compact
+    raw_history = data.get("run_history")
+    history = [
+        {key: run.get(key) for key in _RUN_HISTORY_KEYS}
+        for run in (raw_history if isinstance(raw_history, list) else [])[: max(1, min(limit, 50))]
+        if isinstance(run, dict)
+    ]
+    return {
+        "available": True,
+        "status": "ok",
+        "generated_at": data.get("generated_at") or "",
+        "instrumented_sources": list(data.get("instrumented_sources") or sorted(sources)),
+        "max_age_hours": data.get("max_age_hours"),
+        "sources": sources,
+        "run_history": history,
+    }
+
+
+def indicator_source_status(limit: int = 10) -> dict:
+    """Compact per-source ingest run state from the A04 run ledger.
+
+    Lazily imports ``datasources.source_runs.summary`` and never raises: when
+    the indicator DB (or its additive ledger tables) is absent/locked, callers
+    get ``{"status": "unavailable", "reason": ...}`` so admin/status endpoints
+    keep working. ``status_label`` values are the ledger's own:
+    healthy / failed / partial / missing / running / interrupted / fetch_stale
+    (``running`` is transient, not a failure).
+    """
+    try:
+        from datasources.source_runs import FAILING_STATUS_LABELS, summary
+
+        payload = _compact_run_summary(summary(limit=limit), limit)
+    except Exception as exc:  # noqa: BLE001 — a missing ledger must not break an endpoint
+        return {
+            "available": False,
+            "status": "unavailable",
+            "reason": f"{type(exc).__name__}: {exc}",
+            "instrumented_sources": [],
+            "sources": {},
+            "run_history": [],
+        }
+    payload["failing_sources"] = _classify_failing_sources(payload, FAILING_STATUS_LABELS)
+    return payload
+
+
+def _classify_failing_sources(payload: dict, failing_labels) -> list[str]:
+    """Failing source names, using the quality gate's canonical classifier.
+
+    Reuses ``datasources.quality.source_fetch_status`` so the admin payload and
+    the ``source_fetch_health`` gate agree on the empty-ledger rule (an empty
+    ledger is "not yet run", not "failed"). Falls back to the raw label set if
+    the quality module cannot be imported.
+    """
+    try:
+        from datasources.quality import source_fetch_status
+
+        return list(source_fetch_status(payload).get("failing") or [])
+    except Exception:  # noqa: BLE001 — classification is best-effort
+        return [name for name, state in payload["sources"].items() if state["status_label"] in failing_labels]

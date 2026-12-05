@@ -166,7 +166,7 @@ def test_integrated_and_declared_split(clear_env):
 
 def test_health_report_shape(clear_env):
     report = registry.health_report()
-    assert set(report) == {"sources", "summary", "corpus", "mcp", "indicators"}
+    assert set(report) == {"sources", "summary", "corpus", "mcp", "indicators", "ingest_runs"}
     assert report["summary"]["total"] == len(registry.all_sources())
     assert report["summary"]["configured"] + report["summary"]["missing"] == report["summary"]["total"]
     assert isinstance(report["mcp"]["servers"], list)

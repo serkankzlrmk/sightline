@@ -91,6 +91,32 @@ Acceptance for a new source: appears in `/api/admin/sources` as configured,
 one end-to-end agent call exercised in a test, no secret value in logs, and the
 SITREP prompt aware of it when it is a statistics source.
 
+## Ingest run ledger (A04)
+
+The first instrumented feed is **OCHA FTS** (`python -m datasources.ingest --source
+fts`). Every run is recorded in `indicators.db` (`datasources/indicators.py` owns the
+schema; `datasources/source_runs.py` is the API):
+
+- deterministic run key `fts:year=<YYYY>:<scheduled window YYYY-MM-DD>` + attempt;
+- a single live lease per source/scope (expired leases are reclaimed and the
+  interrupted attempt is marked); overlapping schedules are recorded as `blocked`;
+- atomic page + cursor commit (`source_run_pages`, `source_cursors`) — the cursor
+  only advances after the rows are durable;
+- accepted / rejected / duplicate / corrected / collision counts, upstream status
+  and a sanitised `error_class` (rate_limit, server, network, timeout | client,
+  parse, validation, identity_collision, ...);
+- bounded retries with backoff for retryable errors; permanent errors are not
+  retried;
+- explicit `ok` / `empty` / `partial` / `failed` / `blocked` / `interrupted`
+  outcomes; `last_attempt_at/status`, `last_success_at`, `cursor` and the stored
+  `observation_max` are separate facts (broken download vs stale observation).
+
+The existing quality report (`datasources/quality.py`), `/api/ingest/status`,
+`/api/admin/sources`, `/api/admin/sources/indicators` and the weekly quality
+artifact expose the run state; the corpus daily marker (`.last_daily_run`) is
+untouched. Paged feeds (HDX/UNHCR/DTM) are the follow-on adoption path; the
+ledger already carries page indexes/cursors.
+
 ## Candidate sources (owner research — fill priority here)
 
 | Candidate | Relevance | Access | Notes |

@@ -61,16 +61,34 @@ while :; do
     # its own ingest-success gate (_ingest_succeeded_recently), and a single
     # flaky report previously aborted the whole day's digests via `set -e`/if.
     # Tier-1 funding indicators (keyless OCHA FTS plans) — daily.
-    python -m datasources.ingest --source fts || true
+    fts_rc=0
+    python -m datasources.ingest --source fts || fts_rc=$?
+    echo "[daily] fts rc=$fts_rc"
+    # FTS run outcomes are recorded durably by the run ledger (datasources/source_runs.py).
 
-    # Displacement is slower and rate-limited: weekly, Sundays only.
+    # Displacement is slower and rate-limited: weekly, Sundays only. Each source
+    # captures its own exit code (`|| <name>_rc=$?` is `set -eu`-safe) so one
+    # failing source can never abort the others or the corpus ingest below.
     if [ "$(date +%u)" = "7" ]; then
-      python -m datasources.ingest --source hdx || true
-      python -m datasources.ingest --source unhcr || true
-      python -m datasources.ingest --source idmc || true
-      python scripts/weekly_quality_report.py --write || true
+      hdx_rc=0
+      python -m datasources.ingest --source hdx || hdx_rc=$?
+      echo "[daily] hdx rc=$hdx_rc"
+      unhcr_rc=0
+      python -m datasources.ingest --source unhcr || unhcr_rc=$?
+      echo "[daily] unhcr rc=$unhcr_rc"
+      idmc_rc=0
+      python -m datasources.ingest --source idmc || idmc_rc=$?
+      echo "[daily] idmc rc=$idmc_rc"
+      dtm_rc=0
       python -m datasources.ingest --source dtm \
-        --countries "${DTM_INGEST_COUNTRIES:-AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN}" || true
+        --countries "${DTM_INGEST_COUNTRIES:-AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN}" || dtm_rc=$?
+      echo "[daily] dtm rc=$dtm_rc"
+      # Weekly quality aggregation runs AFTER the intended source runs so the
+      # artefact reflects this week's hdx/unhcr/idmc/dtm outcomes; a failed
+      # fetch gate is counted in its exit code but never aborts the day.
+      weekly_rc=0
+      python scripts/weekly_quality_report.py --write || weekly_rc=$?
+      echo "[daily] weekly_quality_report rc=$weekly_rc"
     fi
 
     if python scripts/daily_ingest.py --date "$yesterday" --no-purge; then

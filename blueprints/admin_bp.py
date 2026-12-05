@@ -674,13 +674,30 @@ def admin_source_detail(key: str):
 @admin_bp.route("/sources/indicators", methods=["GET"])
 @require_admin
 def admin_indicator_store():
-    """Tiered indicator store snapshot + data-quality report."""
+    """Tiered indicator store snapshot + data-quality report + ingest run state."""
     from datasources import indicator_quality_report, indicator_summary
+
+    # A04 additive: instrumented source run state (fetch health, last success,
+    # error class). Guarded so a missing/locked ledger DB never breaks the view.
+    try:
+        from reliefweb_api.ingest_status import indicator_source_status
+
+        source_runs = indicator_source_status()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("indicator source run state unavailable: %s", exc)
+        source_runs = {
+            "available": False,
+            "status": "unavailable",
+            "reason": f"{type(exc).__name__}: {exc}",
+            "sources": {},
+            "run_history": [],
+        }
 
     return jsonify(
         {
             "summary": indicator_summary(),
             "quality": indicator_quality_report(),
+            "source_runs": source_runs,
         }
     )
 

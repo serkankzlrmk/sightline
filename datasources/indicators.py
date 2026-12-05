@@ -89,6 +89,15 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
+def connect() -> sqlite3.Connection:
+    """Public connection to the indicator store (schema ensured).
+
+    The schema owner is this module; other modules (e.g. datasources.source_runs)
+    must use this entry point instead of opening the SQLite file directly.
+    """
+    return _connect()
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     global _SCHEMA_READY
     if _SCHEMA_READY:
@@ -186,8 +195,110 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
              AND p.admin_pcode = latest.admin_pcode
              AND p.round = latest.round
              AND p.as_of_date = latest.newest;
+
+            -- ── Ingest run ledger (A04) ──────────────────────────────────
+            -- Additive tables: existing readers never query them, an older
+            -- image keeps working after they exist, and a rollback only has to
+            -- ignore them. DDL lives here because this module owns indicators.db
+            -- (docs/SCHEMA_OWNERSHIP_A03.md). See datasources/source_runs.py for
+            -- the operational API.
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version    INTEGER PRIMARY KEY,
+                name       TEXT NOT NULL,
+                applied_at TEXT NOT NULL,
+                checksum   TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS source_runs (
+                run_key          TEXT    NOT NULL,
+                attempt          INTEGER NOT NULL,
+                source           TEXT    NOT NULL,
+                scope            TEXT    NOT NULL,
+                window           TEXT    NOT NULL,
+                status           TEXT    NOT NULL,
+                started_at       TEXT    NOT NULL,
+                finished_at      TEXT    NOT NULL DEFAULT '',
+                cursor_before    TEXT    NOT NULL DEFAULT '',
+                cursor_after     TEXT    NOT NULL DEFAULT '',
+                upstream_status  TEXT    NOT NULL DEFAULT '',
+                pages            INTEGER NOT NULL DEFAULT 0,
+                accepted         INTEGER NOT NULL DEFAULT 0,
+                rejected         INTEGER NOT NULL DEFAULT 0,
+                duplicates       INTEGER NOT NULL DEFAULT 0,
+                corrected        INTEGER NOT NULL DEFAULT 0,
+                collisions       INTEGER NOT NULL DEFAULT 0,
+                error_class      TEXT    NOT NULL DEFAULT '',
+                error_detail     TEXT    NOT NULL DEFAULT '',
+                lease_owner      TEXT    NOT NULL DEFAULT '',
+                lease_expires_at TEXT    NOT NULL DEFAULT '',
+                PRIMARY KEY (run_key, attempt)
+            );
+            CREATE INDEX IF NOT EXISTS idx_source_runs_source_time
+                ON source_runs(source, started_at DESC);
+            CREATE TABLE IF NOT EXISTS source_run_pages (
+                run_key          TEXT    NOT NULL,
+                attempt          INTEGER NOT NULL,
+                page_index       INTEGER NOT NULL,
+                status           TEXT    NOT NULL,
+                cursor_before    TEXT    NOT NULL DEFAULT '',
+                cursor_after     TEXT    NOT NULL DEFAULT '',
+                upstream_status  TEXT    NOT NULL DEFAULT '',
+                rows_seen        INTEGER NOT NULL DEFAULT 0,
+                accepted         INTEGER NOT NULL DEFAULT 0,
+                rejected         INTEGER NOT NULL DEFAULT 0,
+                duplicates       INTEGER NOT NULL DEFAULT 0,
+                corrected        INTEGER NOT NULL DEFAULT 0,
+                collisions       INTEGER NOT NULL DEFAULT 0,
+                payload_sha256   TEXT    NOT NULL DEFAULT '',
+                fetched_at       TEXT    NOT NULL DEFAULT '',
+                durable_at       TEXT    NOT NULL DEFAULT '',
+                error_class      TEXT    NOT NULL DEFAULT '',
+                error_detail     TEXT    NOT NULL DEFAULT '',
+                PRIMARY KEY (run_key, attempt, page_index)
+            );
+            CREATE TABLE IF NOT EXISTS source_leases (
+                source     TEXT NOT NULL,
+                scope      TEXT NOT NULL,
+                owner      TEXT NOT NULL,
+                run_key    TEXT NOT NULL,
+                acquired_at TEXT NOT NULL,
+                renewed_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                PRIMARY KEY (source, scope)
+            );
+            CREATE TABLE IF NOT EXISTS source_cursors (
+                source             TEXT NOT NULL,
+                scope              TEXT NOT NULL,
+                cursor             TEXT NOT NULL DEFAULT '',
+                run_key            TEXT NOT NULL DEFAULT '',
+                updated_at         TEXT NOT NULL DEFAULT '',
+                observation_max    TEXT NOT NULL DEFAULT '',
+                last_success_at    TEXT NOT NULL DEFAULT '',
+                last_attempt_at    TEXT NOT NULL DEFAULT '',
+                last_attempt_status TEXT NOT NULL DEFAULT '',
+                last_error_class   TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (source, scope)
+            );
+            CREATE VIEW IF NOT EXISTS v_source_ingest_state AS
+            SELECT r.source, r.run_key, r.attempt, r.status, r.started_at, r.finished_at,
+                   r.cursor_after, r.upstream_status, r.pages, r.accepted, r.rejected,
+                   r.duplicates, r.corrected, r.collisions, r.error_class
+            FROM source_runs r
+            WHERE NOT EXISTS (
+                SELECT 1 FROM source_runs r2
+                WHERE r2.source = r.source
+                  AND (r2.started_at > r.started_at
+                       OR (r2.started_at = r.started_at AND r2.attempt > r.attempt))
+            );
             """
         )
+        # Additive migration marker: one integer version, applied exactly once.
+        current_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if current_version < 1:
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, name, applied_at, checksum) VALUES (?,?,?,?)",
+                (1, "source_run_ledger", datetime.now(UTC).isoformat(timespec="seconds"), ""),
+            )
+            conn.execute("PRAGMA user_version=1")
         conn.commit()
         _SCHEMA_READY = True
 
@@ -251,12 +362,89 @@ class IndicatorPoint:
 # ── Writes ─────────────────────────────────────────────────────────────────
 
 
+def _validated_values(point: IndicatorPoint) -> dict:
+    """Validate one point and return the bound row values (raises on invalid)."""
+    if point.source_tier not in TIERS:
+        raise IndicatorValidationError(f"unknown source_tier {point.source_tier!r}")
+    if point.measure_type not in MEASURE_TYPES:
+        raise IndicatorValidationError(f"unknown measure_type {point.measure_type!r}")
+    if not point.source or not point.indicator:
+        raise IndicatorValidationError("source and indicator are required")
+    return {
+        "source": point.source,
+        "indicator": point.indicator,
+        "country_iso3": _validate_iso3(point.country_iso3),
+        "admin_pcode": _validate_admin_pcode(point.admin_pcode),
+        "measure_type": point.measure_type,
+        "source_tier": point.source_tier,
+        "as_of_date": _validate_date(point.as_of_date),
+        "round": str(point.round or ""),
+        "unit": point.unit,
+        "value": point.value,
+        "value_text": point.value_text,
+        "meta": json.dumps(point.meta or {}, default=str),
+    }
+
+
+def business_key(point: IndicatorPoint) -> tuple:
+    """Validated business identity for one point (matches the UNIQUE constraint).
+
+    Raises IndicatorValidationError for an invalid point, so callers can count
+    rejected rows without writing them.
+    """
+    values = _validated_values(point)
+    return (
+        values["source"],
+        values["indicator"],
+        values["country_iso3"],
+        values["admin_pcode"],
+        values["round"],
+        values["as_of_date"],
+    )
+
+
+def _upsert_values(conn: sqlite3.Connection, values: dict, now: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO indicator_points
+            (source, indicator, country_iso3, admin_pcode, measure_type,
+             source_tier, as_of_date, round, unit, value, value_text, meta, ingested_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(source, indicator, country_iso3, admin_pcode, round, as_of_date)
+        DO UPDATE SET
+            measure_type = excluded.measure_type,
+            source_tier  = excluded.source_tier,
+            unit         = excluded.unit,
+            value        = excluded.value,
+            value_text   = excluded.value_text,
+            meta         = excluded.meta,
+            ingested_at  = excluded.ingested_at
+        """,
+        (
+            values["source"],
+            values["indicator"],
+            values["country_iso3"],
+            values["admin_pcode"],
+            values["measure_type"],
+            values["source_tier"],
+            values["as_of_date"],
+            values["round"],
+            values["unit"],
+            values["value"],
+            values["value_text"],
+            values["meta"],
+            now,
+        ),
+    )
+
+
 def store_points(points: list[IndicatorPoint]) -> dict:
     """Validate and upsert indicator points. Returns {"stored": n, "skipped": k}.
 
     Invalid points are skipped (and counted), never silently coerced — a bad
     tier or date must fail loudly in the caller's logs while the good points
-    still land.
+    still land. Replaying the same identity updates the row instead of
+    duplicating it.
     """
     if not points:
         return {"stored": 0, "skipped": 0}
@@ -268,55 +456,84 @@ def store_points(points: list[IndicatorPoint]) -> dict:
         with conn:
             for p in points:
                 try:
-                    if p.source_tier not in TIERS:
-                        raise IndicatorValidationError(f"unknown source_tier {p.source_tier!r}")
-                    if p.measure_type not in MEASURE_TYPES:
-                        raise IndicatorValidationError(f"unknown measure_type {p.measure_type!r}")
-                    if not p.source or not p.indicator:
-                        raise IndicatorValidationError("source and indicator are required")
-                    iso3 = _validate_iso3(p.country_iso3)
-                    pcode = _validate_admin_pcode(p.admin_pcode)
-                    as_of = _validate_date(p.as_of_date)
+                    values = _validated_values(p)
                 except IndicatorValidationError as exc:
                     skipped += 1
                     logger.warning("indicator point skipped (%s): %s", p.indicator, exc)
                     continue
-                conn.execute(
-                    """
-                    INSERT INTO indicator_points
-                        (source, indicator, country_iso3, admin_pcode, measure_type,
-                         source_tier, as_of_date, round, unit, value, value_text, meta, ingested_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    ON CONFLICT(source, indicator, country_iso3, admin_pcode, round, as_of_date)
-                    DO UPDATE SET
-                        measure_type = excluded.measure_type,
-                        source_tier  = excluded.source_tier,
-                        unit         = excluded.unit,
-                        value        = excluded.value,
-                        value_text   = excluded.value_text,
-                        meta         = excluded.meta,
-                        ingested_at  = excluded.ingested_at
-                    """,
-                    (
-                        p.source,
-                        p.indicator,
-                        iso3,
-                        pcode,
-                        p.measure_type,
-                        p.source_tier,
-                        as_of,
-                        str(p.round or ""),
-                        p.unit,
-                        p.value,
-                        p.value_text,
-                        json.dumps(p.meta or {}, default=str),
-                        now,
-                    ),
-                )
+                _upsert_values(conn, values, now)
                 stored += 1
     finally:
         conn.close()
     return {"stored": stored, "skipped": skipped}
+
+
+def store_points_with_ledger(conn: sqlite3.Connection, points: list[IndicatorPoint], now: str | None = None) -> dict:
+    """Classify and upsert points inside the CALLER's transaction.
+
+    Used by datasources.source_runs.record_page so the page rows, the
+    classification counters and the advanced cursor commit atomically: a crash
+    can never persist a cursor past rows that did not land, nor rows without the
+    page/cursor record.
+
+    Returns accepted (new business keys), duplicates (same key + value),
+    corrected (same key, changed value), rejected (invalid rows), stored
+    (rows written, = accepted + duplicates + corrected) and rejected_details.
+    """
+    timestamp = now or datetime.now(UTC).isoformat(timespec="seconds")
+    accepted = duplicates = corrected = rejected = collisions = stored = 0
+    rejected_details: list[str] = []
+    seen: dict[tuple, tuple] = {}
+    for p in points:
+        try:
+            values = _validated_values(p)
+        except IndicatorValidationError as exc:
+            rejected += 1
+            rejected_details.append(f"{p.indicator}: {exc}")
+            continue
+        key = (
+            values["source"],
+            values["indicator"],
+            values["country_iso3"],
+            values["admin_pcode"],
+            values["round"],
+            values["as_of_date"],
+        )
+        fingerprint = (values["value"], values["value_text"])
+        if key in seen:
+            if seen[key] == fingerprint:
+                duplicates += 1
+            else:
+                # Two distinct provider rows collapsed onto the same business key
+                # (e.g. two FTS plans without plan_id in the identity). Never let
+                # the later row silently overwrite the earlier one: keep the
+                # first, count the collision, and let the run surface as partial.
+                collisions += 1
+                rejected_details.append(f"{values['indicator']} {values['country_iso3']}: identity collision")
+            continue
+        seen[key] = fingerprint
+        existing = conn.execute(
+            "SELECT value, value_text FROM indicator_points "
+            "WHERE source=? AND indicator=? AND country_iso3=? AND admin_pcode=? AND round=? AND as_of_date=?",
+            key,
+        ).fetchone()
+        if existing is None:
+            accepted += 1
+        elif existing[0] == values["value"] and existing[1] == values["value_text"]:
+            duplicates += 1
+        else:
+            corrected += 1
+        _upsert_values(conn, values, timestamp)
+        stored += 1
+    return {
+        "stored": stored,
+        "accepted": accepted,
+        "duplicates": duplicates,
+        "corrected": corrected,
+        "collisions": collisions,
+        "rejected": rejected,
+        "rejected_details": rejected_details,
+    }
 
 
 # ── Reads ──────────────────────────────────────────────────────────────────

@@ -1,0 +1,608 @@
+"""A04 end-to-end tests for the FTS feed run ledger.
+
+The OCHA FTS client is always injected as a fake (``get_plans(year)``), which is
+the adapter's designed test seam: no HTTP, no network, no shared state.  Every
+test asserts *business-key sets and values* in ``indicator_points`` in addition
+to the run outcome counters, because an upsert count alone cannot prove which
+rows landed.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from datasources import indicators, ingest, source_runs
+
+YEAR = 2026
+SCOPE = f"year={YEAR}"
+WINDOW = "2026-12-05"
+RUN_KEY = f"fts:{SCOPE}:{WINDOW}"
+
+
+@pytest.fixture(autouse=True)
+def isolated_indicator_store(tmp_path, monkeypatch):
+    db_path = tmp_path / "indicators.db"
+    monkeypatch.setenv("INDICATORS_DB_PATH", str(db_path))
+    monkeypatch.setenv("SOURCE_RUN_BACKOFF_BASE_SECONDS", "0")
+    monkeypatch.setenv("SOURCE_RUN_MAX_ATTEMPTS", "3")
+    monkeypatch.setenv("SOURCE_RUN_LEASE_TTL_SECONDS", "900")
+    monkeypatch.delenv("SOURCE_RUN_INSTRUMENTED", raising=False)
+    indicators.configure(str(db_path))
+    yield db_path
+    indicators.configure("")
+    indicators.reset_schema_cache()
+
+
+class FakeFTSClient:
+    """Injected client: returns queued responses and counts fetches."""
+
+    def __init__(self, responses):
+        self._responses = list(responses)
+        self.calls = 0
+
+    def get_plans(self, year, limit=300):  # noqa: ARG002 - fixed adapter call shape
+        index = min(self.calls, len(self._responses) - 1)
+        self.calls += 1
+        return self._responses[index]
+
+
+def _plan(**overrides):
+    plan = {
+        "id": 1001,
+        "name": "Sudan HRP 2026",
+        "plan_type": "HRP",
+        "planVersion": "3",
+        "origRequirements": 120.0,
+        "revisedRequirements": 100.0,
+        "locations": [{"iso3": "SDN"}],
+    }
+    plan.update(overrides)
+    return plan
+
+
+def _page(plans, **overrides):
+    page = {
+        "ok": True,
+        "data": plans,
+        "status_code": 200,
+        "error_class": "",
+        "retry_after": None,
+        "page": 1,
+        "limit": 300,
+        "plan_count": len(plans),
+        "may_be_truncated": False,
+    }
+    page.update(overrides)
+    return page
+
+
+def _error(status_code, error_class, retry_after=None):
+    return {
+        "ok": False,
+        "error": f"HTTP {status_code}",
+        "status_code": status_code,
+        "error_class": error_class,
+        "retry_after": retry_after,
+    }
+
+
+def _two_plans():
+    """One single-country plan (SDN) and one regional plan (REG, never split)."""
+    return [
+        _plan(id=1001, planVersion="3", locations=[{"iso3": "SDN"}], revisedRequirements=100.0, origRequirements=120.0),
+        _plan(
+            id=2002,
+            planVersion="4",
+            locations=[{"iso3": "YEM"}, {"iso3": "SDN"}],
+            revisedRequirements=50.0,
+            origRequirements=60.0,
+        ),
+    ]
+
+
+def _expected_business_keys():
+    """Hard-coded expected key -> value map (independent of the adapter code)."""
+    return {
+        ("fts", "fts_requirements_revised", "SDN", "", "3", WINDOW): 100.0,
+        ("fts", "fts_requirements_original", "SDN", "", "3", WINDOW): 120.0,
+        ("fts", "fts_requirements_revised", "REG", "", "4", WINDOW): 50.0,
+        ("fts", "fts_requirements_original", "REG", "", "4", WINDOW): 60.0,
+    }
+
+
+def _stored():
+    """Business key (source, indicator, place, pcode, round, as_of) -> value."""
+    conn = indicators.connect()
+    try:
+        rows = conn.execute(
+            "SELECT source, indicator, country_iso3, admin_pcode, round, as_of_date, value FROM indicator_points"
+        ).fetchall()
+    finally:
+        conn.close()
+    return {
+        (row["source"], row["indicator"], row["country_iso3"], row["admin_pcode"], row["round"], row["as_of_date"]): (
+            row["value"]
+        )
+        for row in rows
+    }
+
+
+def _ledger(sql, params=()):
+    conn = indicators.connect()
+    try:
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+    finally:
+        conn.close()
+
+
+def _runs():
+    return _ledger("SELECT * FROM source_runs ORDER BY rowid")
+
+
+def _pages():
+    return _ledger("SELECT * FROM source_run_pages ORDER BY rowid")
+
+
+def _run_fts(fake, **kwargs):
+    kwargs.setdefault("year", YEAR)
+    kwargs.setdefault("scheduled_for", WINDOW)
+    kwargs.setdefault("sleep", lambda _seconds: None)
+    return ingest.run_fts_source(client=fake, **kwargs)
+
+
+def _expire_leases() -> None:
+    conn = indicators.connect()
+    try:
+        with conn:
+            conn.execute("UPDATE source_leases SET expires_at='2000-01-01T00:00:00+00:00'")
+            conn.execute("UPDATE source_runs SET lease_expires_at='2000-01-01T00:00:00+00:00' WHERE status='running'")
+    finally:
+        conn.close()
+
+
+# ── 1. Full run ────────────────────────────────────────────────────────────
+
+
+def test_full_run_stores_expected_business_keys_and_run_state():
+    fake = FakeFTSClient([_page(_two_plans())])
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "ok"
+    assert result["run_key"] == RUN_KEY
+    assert result["attempt"] == 1
+    assert result["points"] == 4
+    assert result["accepted"] == 4
+    assert result["duplicates"] == 0
+    assert result["corrected"] == 0
+    assert result["rejected"] == 0
+    assert result["collisions"] == 0
+    assert result["retry_attempts"] == 1
+    assert str(result["status_code"]) == "200"
+    assert fake.calls == 1
+    assert result.get("replayed") is not True
+
+    stored = _stored()
+    assert stored == _expected_business_keys()
+    assert len(stored) == 4  # no duplicate rows
+
+    state = source_runs.source_state("fts")
+    assert state is not None
+    assert state["scope"] == SCOPE
+    assert state["last_attempt_status"] == "ok"
+    assert state["last_attempt_at"] != ""
+    assert state["last_success_at"] != ""
+    assert state["last_success_run"]["status"] == "ok"
+    assert state["lease"] == {}
+    cursor = json.loads(state["cursor"])
+    assert cursor["plan_count"] == 2
+    assert cursor["year"] == YEAR
+    assert state["cursor"] == result["cursor_after"]
+    assert state["observation_max"] == WINDOW
+
+    history = source_runs.history(source="fts")
+    assert len(history) == 1
+    assert history[0]["status"] == "ok"
+    assert history[0]["run_key"] == RUN_KEY
+    assert history[0]["attempt"] == 1
+    assert history[0]["scope"] == SCOPE
+    assert history[0]["window"] == WINDOW
+    assert history[0]["accepted"] == 4
+    assert history[0]["pages"] == 1
+    assert history[0]["error_class"] == ""
+
+    summary = source_runs.summary(sources=["fts"])["sources"]["fts"]
+    assert summary["status_label"] == "healthy"
+    assert summary["fetch_status"] == "ok"
+    assert summary["observation"]["latest"] == WINDOW
+    assert summary["observation"]["count"] == 4
+
+
+# ── 2. Replay / force / upstream correction ────────────────────────────────
+
+
+def test_replay_uses_the_durable_page_without_refetching():
+    fake = FakeFTSClient([_page(_two_plans())])
+    first = _run_fts(fake)
+    stored_before = _stored()
+
+    replay = _run_fts(fake)
+
+    assert replay["status"] == "ok"
+    assert replay.get("replayed") is True
+    assert replay["attempt"] == 2
+    assert replay["points"] == 0
+    assert replay["accepted"] == first["accepted"] == 4
+    assert fake.calls == 1  # no refetch
+    assert _stored() == stored_before
+    assert len(_stored()) == 4
+
+    runs = _runs()
+    assert [(run["attempt"], run["status"]) for run in runs] == [(1, "ok"), (2, "ok")]
+    assert len(_pages()) == 1  # the replay did not write a second page
+    state = source_runs.source_state("fts", SCOPE)
+    assert state["last_attempt_status"] == "ok"
+    assert state["cursor"] == first["cursor_after"]
+
+
+def test_forced_replay_refetches_and_counts_duplicates_without_new_rows():
+    fake = FakeFTSClient([_page(_two_plans())])
+    _run_fts(fake)
+
+    forced = _run_fts(fake, force=True)
+
+    assert fake.calls == 2  # --force refetches
+    assert forced["status"] == "ok"
+    assert forced["accepted"] == 0
+    assert forced["duplicates"] == 4
+    assert forced["corrected"] == 0
+    assert _stored() == _expected_business_keys()
+    assert len(_stored()) == 4  # duplicate count, not duplicate rows
+
+
+def test_upstream_correction_updates_the_single_existing_row():
+    corrected_plans = _two_plans()
+    corrected_plans[0]["revisedRequirements"] = 999.0
+    fake = FakeFTSClient([_page(_two_plans()), _page(corrected_plans)])
+    _run_fts(fake)
+
+    corrected = _run_fts(fake, force=True)
+
+    assert corrected["status"] == "ok"
+    assert corrected["corrected"] == 1
+    assert corrected["accepted"] == 0
+    expected = _expected_business_keys()
+    expected[("fts", "fts_requirements_revised", "SDN", "", "3", WINDOW)] = 999.0
+    assert _stored() == expected
+    assert len(_stored()) == 4
+    corrected_rows = _ledger(
+        "SELECT * FROM indicator_points WHERE source='fts' AND country_iso3='SDN' "
+        "AND indicator='fts_requirements_revised'"
+    )
+    assert len(corrected_rows) == 1
+    assert corrected_rows[0]["value"] == 999.0
+    assert json.loads(corrected_rows[0]["meta"])["plan_id"] == "1001"
+
+
+# ── 3. Overlapping / duplicate schedule ────────────────────────────────────
+
+
+def test_live_lease_blocks_overlap_without_fetch_or_writes():
+    source_runs.begin_run("fts", SCOPE, WINDOW, owner="other-worker")
+    fake = FakeFTSClient([_page(_two_plans())])
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "blocked"
+    assert result["error_class"] == "lease_held"
+    assert result["holder"] == "other-worker"
+    assert result["points"] == 0
+    assert fake.calls == 0
+    assert _stored() == {}
+    runs = _runs()
+    assert [(run["attempt"], run["status"]) for run in runs] == [(1, "running"), (2, "blocked")]
+    assert runs[1]["error_class"] == "lease_held"
+    assert source_runs.source_state("fts", SCOPE)["lease"]["owner"] == "other-worker"
+
+
+def test_expired_overlap_is_reclaimed_and_prior_attempt_marked_interrupted():
+    source_runs.begin_run("fts", SCOPE, WINDOW, owner="other-worker")
+    fake = FakeFTSClient([_page(_two_plans())])
+    blocked = _run_fts(fake)
+    assert blocked["status"] == "blocked"
+
+    _expire_leases()
+    result = _run_fts(fake)
+
+    assert result["status"] == "ok"
+    assert result["attempt"] == 3  # attempts 1 (holder), 2 (blocked) precede the reclaimed run
+    assert fake.calls == 1
+    assert _stored() == _expected_business_keys()
+    runs = _runs()
+    assert [(run["attempt"], run["status"]) for run in runs] == [
+        (1, "interrupted"),
+        (2, "blocked"),
+        (3, "ok"),
+    ]
+    assert runs[0]["error_class"] == "lease_expired"
+    state = source_runs.source_state("fts", SCOPE)
+    assert state["last_attempt_status"] == "ok"
+    assert state["lease"] == {}
+
+
+# ── 4. Rate limit / bounded retries ────────────────────────────────────────
+
+
+def test_rate_limit_is_retried_then_succeeds():
+    fake = FakeFTSClient(
+        [
+            _error(429, "rate_limit", retry_after=0),
+            _error(429, "rate_limit", retry_after=0),
+            _page(_two_plans()),
+        ]
+    )
+    sleeps: list[float] = []
+
+    result = _run_fts(fake, sleep=sleeps.append, max_attempts=3)
+
+    assert result["status"] == "ok"
+    assert result["retry_attempts"] == 3
+    assert fake.calls == 3
+    assert len(sleeps) == 2
+    assert result["points"] == 4
+    assert _stored() == _expected_business_keys()
+    run = next(run for run in _runs() if run["status"] == "ok")
+    assert run["upstream_status"] == "200"
+
+
+def test_rate_limit_exhaustion_fails_but_keeps_last_good_run_state():
+    good = _run_fts(FakeFTSClient([_page(_two_plans())]))
+    stored_before = _stored()
+    state_before = source_runs.source_state("fts", SCOPE)
+    assert good["status"] == "ok"
+
+    fake = FakeFTSClient([_error(429, "rate_limit", retry_after=0)])
+    result = _run_fts(fake, scheduled_for="2026-12-06", max_attempts=3)
+
+    assert result["status"] == "failed"
+    assert result["error_class"] == "rate_limit"
+    assert result["retry_attempts"] == 3
+    assert result["points"] == 0
+    assert fake.calls == 3
+    assert _stored() == stored_before
+
+    state = source_runs.source_state("fts", SCOPE)
+    assert state["last_attempt_status"] == "failed"
+    assert state["last_error_class"] == "rate_limit"
+    assert state["last_success_at"] == state_before["last_success_at"]
+    assert state["last_success_run"]["status"] == "ok"
+    assert state["cursor"] == state_before["cursor"]
+    assert state["observation_max"] == WINDOW
+
+    summary = source_runs.summary(sources=["fts"])["sources"]["fts"]
+    assert summary["status_label"] == "failed"
+    assert summary["fetch_status"] == "failed"
+    assert summary["observation"]["latest"] == WINDOW
+
+
+def test_permanent_client_error_is_not_retried():
+    fake = FakeFTSClient([_error(403, "client")])
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "failed"
+    assert result["error_class"] == "client"
+    assert result["retry_attempts"] == 1
+    assert fake.calls == 1
+    assert _stored() == {}
+    runs = _runs()
+    assert len(runs) == 1
+    assert runs[0]["status"] == "failed"
+    assert runs[0]["error_class"] == "client"
+
+
+# ── 5. Malformed rows / empty source ──────────────────────────────────────
+
+
+def test_malformed_plan_rows_are_skipped_and_good_rows_land():
+    plans = [
+        _plan(id=1, locations=[], revisedRequirements=10.0, origRequirements=10.0),  # no location
+        _plan(id=2, locations=[{"iso3": "SDN"}], revisedRequirements="n/a", origRequirements=None),  # bad amount
+        _plan(id=3, planVersion="7", locations=[{"iso3": "SDN"}], revisedRequirements=42.0, origRequirements=None),
+    ]
+    fake = FakeFTSClient([_page(plans)])
+
+    result = _run_fts(fake)
+
+    # Bad plans are dropped by the adapter; the run must not crash and the good
+    # plan must land.  ``rows_seen`` keeps the provider row count for operators.
+    assert result["status"] in {"ok", "partial"}
+    assert result["rows_seen"] == 3
+    assert result["points"] == 1
+    assert result["accepted"] == 1
+    assert _stored() == {("fts", "fts_requirements_revised", "SDN", "", "7", WINDOW): 42.0}
+    assert len(_runs()) == 1
+
+
+def test_invalid_business_key_point_is_counted_as_rejected(monkeypatch):
+    real_adapter = ingest.fts_points_and_rejects
+    bad_point = indicators.IndicatorPoint(
+        source="fts",
+        indicator="fts_requirements_revised",
+        country_iso3="SDN",
+        value=1.0,
+        unit="USD",
+        measure_type="flow",
+        source_tier="tier_1_core",
+        as_of_date="not-a-date",
+        round="3",
+    )
+
+    def adapter_with_bad_row(plans, year, anchor_date=None):
+        points, rejects = real_adapter(plans, year, anchor_date=anchor_date)
+        return [*points, bad_point], rejects
+
+    monkeypatch.setattr(ingest, "fts_points_and_rejects", adapter_with_bad_row)
+    result = _run_fts(FakeFTSClient([_page([_plan()])]))
+
+    assert result["status"] == "partial"  # rejected rows downgrade the run
+    assert result["rejected"] == 1
+    assert result["accepted"] == 2
+    assert _stored() == {
+        ("fts", "fts_requirements_revised", "SDN", "", "3", WINDOW): 100.0,
+        ("fts", "fts_requirements_original", "SDN", "", "3", WINDOW): 120.0,
+    }
+    page = _pages()[0]
+    assert page["rejected"] == 1
+    assert page["accepted"] == 2
+
+
+def test_valid_empty_page_is_empty_and_updates_last_success():
+    result = _run_fts(FakeFTSClient([_page([])]))
+
+    assert result["status"] == "empty"
+    assert result["points"] == 0
+    assert result["accepted"] == 0
+    assert _stored() == {}
+    history = source_runs.history(source="fts")
+    assert len(history) == 1
+    assert history[0]["status"] == "empty"
+    assert history[0]["pages"] == 1
+    state = source_runs.source_state("fts", SCOPE)
+    assert state["last_attempt_status"] == "empty"
+    assert state["last_success_at"] != ""
+    assert state["last_success_run"]["status"] == "empty"
+    assert json.loads(state["cursor"])["plan_count"] == 0
+
+
+def test_empty_page_after_success_keeps_observation_and_rows():
+    _run_fts(FakeFTSClient([_page(_two_plans())]))
+
+    result = _run_fts(FakeFTSClient([_page([])]), scheduled_for="2026-12-06")
+
+    assert result["status"] == "empty"
+    assert _stored() == _expected_business_keys()  # an empty page never deletes data
+    state = source_runs.source_state("fts", SCOPE)
+    assert state["last_attempt_status"] == "empty"
+    assert state["observation_max"] == WINDOW  # observation not advanced by an empty page
+    assert json.loads(state["cursor"])["plan_count"] == 0
+
+
+# ── 6. Restart before / after the checkpoint ──────────────────────────────
+
+
+def test_restart_before_checkpoint_leaves_no_partial_page_and_rerun_succeeds(monkeypatch):
+    real_upsert = indicators.store_points_with_ledger
+    crashed_once = {"done": False}
+
+    def crash_after_partial_write(conn, points, now=None):
+        if crashed_once["done"]:
+            return real_upsert(conn, points, now)
+        crashed_once["done"] = True
+        real_upsert(conn, points[:1], now)
+        raise RuntimeError("simulated worker crash inside page persistence")
+
+    monkeypatch.setattr(indicators, "store_points_with_ledger", crash_after_partial_write)
+    fake = FakeFTSClient([_page(_two_plans()), _page(_two_plans())])
+
+    crashed = _run_fts(fake)
+
+    assert crashed["status"] in {"interrupted", "failed"}
+    assert crashed["points"] == 0
+    assert fake.calls == 1
+    assert _stored() == {}
+    assert _pages() == []
+    state = source_runs.source_state("fts", SCOPE)
+    assert state["cursor"] == ""
+    assert state["last_success_at"] == ""
+    assert state["last_attempt_status"] == crashed["status"]
+
+    rerun = _run_fts(fake)
+
+    assert rerun["status"] == "ok"
+    assert rerun.get("replayed") is not True
+    assert rerun["attempt"] == 2
+    assert fake.calls == 2
+    assert _stored() == _expected_business_keys()
+    assert len(_pages()) == 1
+    runs = _runs()
+    assert [(run["attempt"], run["status"]) for run in runs] == [(1, "interrupted"), (2, "ok")]
+    assert source_runs.source_state("fts", SCOPE)["last_success_at"] != ""
+
+
+def test_restart_after_durable_page_replays_without_refetch(monkeypatch):
+    real_finish = source_runs.finish_run
+    crashed_once = {"done": False}
+
+    def crash_before_finalize(*args, **kwargs):
+        if not crashed_once["done"]:
+            crashed_once["done"] = True
+            raise RuntimeError("simulated worker crash before finalize")
+        return real_finish(*args, **kwargs)
+
+    monkeypatch.setattr(source_runs, "finish_run", crash_before_finalize)
+    fake = FakeFTSClient([_page(_two_plans()), _page(_two_plans())])
+
+    crashed = _run_fts(fake)
+
+    assert crashed["status"] in {"interrupted", "failed"}
+    pages = _pages()
+    assert len(pages) == 1
+    assert pages[0]["status"] == "ok"
+    assert pages[0]["accepted"] == 4
+    assert _stored() == _expected_business_keys()  # the page is durable
+    state = source_runs.source_state("fts", SCOPE)
+    assert state["cursor"] != ""  # cursor advanced atomically with the page
+
+    replay = _run_fts(fake)
+
+    assert replay["status"] == "ok"
+    assert replay.get("replayed") is True
+    assert replay["accepted"] == 4
+    assert fake.calls == 1  # the durable page was replayed, not refetched
+    assert _stored() == _expected_business_keys()
+    assert len(_stored()) == 4  # no duplicate rows
+    assert len(_pages()) == 1
+    runs = _runs()
+    assert [(run["attempt"], run["status"]) for run in runs] == [(1, "interrupted"), (2, "ok")]
+
+
+# ── 7. Identity collision ─────────────────────────────────────────────────
+
+
+def test_identity_collision_is_partial_and_keeps_the_first_value():
+    plans = [
+        _plan(id=11, planVersion="9", locations=[{"iso3": "SDN"}], revisedRequirements=100.0, origRequirements=None),
+        _plan(id=12, planVersion="9", locations=[{"iso3": "SDN"}], revisedRequirements=200.0, origRequirements=None),
+    ]
+
+    result = _run_fts(FakeFTSClient([_page(plans)]))
+
+    assert result["status"] == "partial"
+    assert result["collisions"] == 1
+    assert result["accepted"] == 1
+    assert _stored() == {("fts", "fts_requirements_revised", "SDN", "", "9", WINDOW): 100.0}
+    run = _runs()[0]
+    assert run["status"] == "partial"
+    assert run["error_class"] == "identity_collision"
+    assert run["error_detail"] != ""
+    assert run["collisions"] == 1
+
+
+# ── Truncated provider page (bounded page contract) ────────────────────────
+
+
+def test_truncated_page_is_partial_and_flagged():
+    page = _page(_two_plans(), may_be_truncated=True, plan_count=300)
+
+    result = _run_fts(FakeFTSClient([page]))
+
+    assert result["status"] == "partial"
+    assert result["points"] == 4
+    assert _stored() == _expected_business_keys()
+    run = _runs()[0]
+    assert run["status"] == "partial"
+    assert run["error_class"] == "truncated_page"
+    assert json.loads(run["cursor_after"])["may_be_truncated"] is True

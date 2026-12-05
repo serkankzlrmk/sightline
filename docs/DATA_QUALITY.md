@@ -4,6 +4,23 @@ Sightline's value is only as good as the evidence behind it. This page documents
 how data quality is measured, what blocks a release, and how each source is
 graded.
 
+## Source fetch health (A04)
+
+The quality report now contains two independent axes:
+
+- **observation freshness** — the existing `indicator_freshness` /
+  `indicator_row_staleness` gates (how old is the newest stored value?);
+- **download/run health** — the new `source_fetch_health` gate over the ingest
+  run ledger (`datasources/source_runs.py`): `failed`, `partial`, `missing`,
+  `interrupted` and `fetch_stale` instrumented sources fail it; `running` is
+  pass-but-noted; a completely empty ledger passes with an explicit note
+  (first-run grace). The weekly report lists every instrumented source with its
+  label, last-success age and error class.
+
+A source can therefore be observation-fresh while its latest download is broken
+and will be flagged, or observation-stale because the provider publishes rarely
+while downloads are healthy. Do not merge the two gates.
+
 ## Two layers
 
 1. **Corpus gates** (`scripts/data_quality_report.py`, run after every ingest):

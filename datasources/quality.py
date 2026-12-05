@@ -13,6 +13,14 @@ Gates (all env-tunable, defaults chosen for a daily-ingested corpus):
     DQ_MAX_DUP_TITLES        duplicate title ratio (default 0.05)
     DQ_MAX_INDICATOR_STALE_DAYS  indicator source freshness (default 45)
 
+A04 adds the ingest run-ledger section (``datasources/source_runs.py``) and a
+**separate** ``source_fetch_health`` gate. The existing ``indicator_freshness``
+/ ``indicator_row_staleness`` gates answer "how old is the stored observation?";
+the fetch gate answers "did the last download/run succeed?". A source can be
+observation-fresh and still be broken (the download failed and the old rows
+were never replaced) or observation-stale while downloading fine (the provider
+publishes rarely); the two axes are never merged.
+
 Everything is read-only and deterministic: no network, no LLM.
 """
 
@@ -23,6 +31,8 @@ import logging
 import os
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
+
+from datasources.source_runs import FAILING_STATUS_LABELS
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +49,14 @@ def _env_int(name: str, default: int) -> int:
         return int(os.getenv(name, str(default)))
     except ValueError:
         return default
+
+
+# Run-ledger status labels that mean the *download/run* did not finish cleanly
+# live in the ledger module (``FAILING_STATUS_LABELS``) so the gate, the admin
+# payloads and the weekly report cannot drift. ``running`` is pass-but-noted,
+# ``healthy`` passes. These labels are about fetch health, never about the age
+# of the observation (the indicator_* gates below).
+SOURCE_FETCH_NOTE_LABELS = ("running",)
 
 
 def corpus_db_path() -> str:
@@ -167,8 +185,144 @@ def indicator_snapshot() -> dict:
         return {"points": 0, "error": str(exc)}
 
 
-def evaluate(snapshot: dict, indicators: dict) -> list[dict]:
-    """Turn facts into pass/fail gates with an explicit threshold in the detail."""
+def source_run_snapshot() -> dict:
+    """Run-ledger section for the quality report (A04, read-only).
+
+    Never raises: a missing/unreadable ledger degrades to an ``available:
+    False`` section whose instrumented sources are explicitly ``missing`` so the
+    report still shows *which* downloads could not be verified.
+    """
+    try:
+        from datasources.source_runs import summary
+
+        section = summary()
+        section["available"] = True
+        return section
+    except Exception as exc:  # noqa: BLE001 — the ledger is additive; never break the report
+        logger.warning("source run snapshot failed: %s", exc)
+        sources: dict[str, dict] = {}
+        try:
+            from datasources.source_runs import instrumented_sources
+
+            for name in instrumented_sources():
+                sources[name] = {
+                    "status_label": "missing",
+                    "fetch_status": "missing",
+                    "last_attempt_at": "",
+                    "last_attempt_age_hours": None,
+                    "last_success_at": "",
+                    "last_success_age_hours": None,
+                    "last_error_class": "",
+                    "observation": {"latest": "", "age_days": None, "count": 0},
+                    "recent_runs": [],
+                }
+        except Exception:  # noqa: BLE001 — no ledger module at all
+            pass
+        return {
+            "available": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "instrumented_sources": list(sources),
+            "max_age_hours": None,
+            "sources": sources,
+            "run_history": [],
+        }
+
+
+def source_fetch_status(source_runs: dict | None = None) -> dict:
+    """Classify the ledger section for the fetch-health gate.
+
+    Returns ``{"ok", "empty_ledger", "failing", "running", "healthy", "details"}``.
+    ``details`` always carries one ``name: label (last success …, error class …)``
+    line per instrumented source so the gate detail lists every source.
+
+    A completely empty ledger (no run history at all) cannot distinguish "the
+    schedule has not run yet" from "the source is missing", so it passes
+    with an explicit note; once *any* run row exists, a ``missing``/failed/
+    partial/interrupted/fetch_stale label fails the gate.
+    """
+    section = source_runs if isinstance(source_runs, dict) else {}
+    raw_sources = section.get("sources")
+    sources = raw_sources if isinstance(raw_sources, dict) else {}
+    history = section.get("run_history")
+    history_rows = history if isinstance(history, list) else []
+
+    failing: list[str] = []
+    running: list[str] = []
+    healthy: list[str] = []
+    details: list[str] = []
+    labels: list[str] = []
+    for name in sorted(sources):
+        state = sources.get(name) if isinstance(sources.get(name), dict) else {}
+        label = str(state.get("status_label") or "missing")
+        labels.append(label)
+        last_success = state.get("last_success_at") or "never"
+        age = state.get("last_success_age_hours")
+        age_txt = f"{age}h ago" if isinstance(age, (int, float)) else "n/a"
+        error_class = state.get("last_error_class") or "none"
+        details.append(f"{name}: {label} (last success {last_success} / {age_txt}, error class {error_class})")
+        if label == "healthy":
+            healthy.append(name)
+        elif label in SOURCE_FETCH_NOTE_LABELS:
+            running.append(name)
+        elif label in FAILING_STATUS_LABELS:
+            failing.append(name)
+        else:
+            # Unknown label: fail closed so a new ledger state cannot silently
+            # pass the gate (e.g. a status written by a future version).
+            failing.append(name)
+
+    empty_ledger = bool(sources) and not history_rows and set(labels) <= {"missing"}
+    if not sources:
+        return {
+            "ok": True,
+            "empty_ledger": False,
+            "failing": [],
+            "running": [],
+            "healthy": [],
+            "details": ["run ledger unavailable — no instrumented source state"],
+        }
+    if empty_ledger:
+        return {
+            "ok": True,
+            "empty_ledger": True,
+            "failing": [],
+            "running": [],
+            "healthy": [],
+            "details": [f"{name}: missing (no run recorded)" for name in sorted(sources)],
+        }
+    return {
+        "ok": not failing,
+        "empty_ledger": False,
+        "failing": failing,
+        "running": running,
+        "healthy": healthy,
+        "details": details,
+    }
+
+
+def source_fetch_check(source_runs: dict | None = None) -> dict:
+    """The ``source_fetch_health`` gate: download/run health, not data age."""
+    status = source_fetch_status(source_runs)
+    if status["empty_ledger"]:
+        detail = "run ledger empty — no instrumented source has run yet (" + "; ".join(status["details"]) + ")"
+    elif status["ok"]:
+        detail = (
+            "all instrumented sources healthy: " + "; ".join(status["details"])
+            if status["details"]
+            else "no instrumented sources declared"
+        )
+    else:
+        detail = "unhealthy source download(s): " + "; ".join(status["details"])
+    return {"name": "source_fetch_health", "ok": bool(status["ok"]), "detail": detail}
+
+
+def evaluate(snapshot: dict, indicators: dict, source_runs: dict | None = None) -> list[dict]:
+    """Turn facts into pass/fail gates with an explicit threshold in the detail.
+
+    ``source_runs`` is the run-ledger section (``None`` when the caller has no
+    ledger). It feeds the additive ``source_fetch_health`` gate, which is
+    deliberately separate from the observation-freshness gates below.
+    """
     checks: list[dict] = []
 
     def add(name: str, ok: bool, detail: str) -> None:
@@ -176,6 +330,8 @@ def evaluate(snapshot: dict, indicators: dict) -> list[dict]:
 
     if not snapshot.get("available"):
         add("corpus_available", False, "corpus database has no reports table")
+        _add_indicator_checks(add, indicators)
+        checks.append(source_fetch_check(source_runs))
         return checks
     reports = snapshot.get("reports", 0)
     add("corpus_present", reports > 0, f"{reports} reports")
@@ -253,6 +409,15 @@ def evaluate(snapshot: dict, indicators: dict) -> list[dict]:
         + ("" if snapshot.get("fts_available") else " (index missing — run scripts/build_fts_index.py)"),
     )
 
+    _add_indicator_checks(add, indicators)
+    # A04: download/run health, fed by the ingest run ledger. Appended last; it
+    # never replaces or merges into the observation-freshness gates above.
+    checks.append(source_fetch_check(source_runs))
+    return checks
+
+
+def _add_indicator_checks(add, indicators: dict) -> None:
+    """Observation-freshness gates: how old is the stored *data*, not the download."""
     stale = indicators.get("stale_sources", []) if isinstance(indicators, dict) else []
     add(
         "indicator_freshness",
@@ -279,7 +444,6 @@ def evaluate(snapshot: dict, indicators: dict) -> list[dict]:
         conflicts == 0,
         f"{conflicts} cross-tier conflict(s) needing adjudication",
     )
-    return checks
 
 
 def stale_indicator_rows(max_days: int = 365) -> list[dict]:
@@ -320,14 +484,19 @@ def report(*, db_path: str | None = None) -> dict:
         snapshot = {"available": False, "error": str(exc)}
     snapshot["_db_path"] = path
     indicators = indicator_snapshot()
-    checks = evaluate(snapshot, indicators)
+    source_runs = source_run_snapshot()
+    checks = evaluate(snapshot, indicators, source_runs)
     failed = [c for c in checks if not c["ok"]]
+    source_runs["failing_sources"] = source_fetch_status(source_runs)["failing"]
     return {
         "ok": not failed,
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "database": path,
         "corpus": snapshot,
         "indicators": indicators,
+        # A04 additive section: instrumented source run outcomes (fetch health,
+        # last success, error class, observation age, compact run history).
+        "source_runs": source_runs,
         "checks": checks,
         "failed": [c["name"] for c in failed],
         "summary": f"{len(checks) - len(failed)}/{len(checks)} quality gates passed",

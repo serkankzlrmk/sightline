@@ -94,7 +94,19 @@ class FTSClient:
             self._rl_times.append(time.time())
 
     def get_plans(self, year: int, limit: int = 300) -> dict:
-        """Yıl için tüm insani planları getir (limit=300 — tümü)."""
+        """Fetch the plan page for a year.
+
+        The public API exposes a single unpaginated page for a year (verified
+        2026-12: ``page``/``offset`` are ignored and the envelope has no cursor),
+        so the returned dict is the durable page for the run ledger: response
+        status and a stable ``plan_count``/``payload`` are preserved, and
+        ``may_be_truncated`` is set when the page reaches ``limit`` (a caller
+        must then treat the run as partial instead of silently dropping plans).
+
+        Additive fields kept for the A04 run ledger:
+        ``status_code``, ``error_class``, ``retry_after``, ``page``, ``limit``,
+        ``plan_count``, ``may_be_truncated``.
+        """
         cache_key = f"plans:{year}:{limit}"
         cached = self._cache.get(cache_key)
         if cached is not None:
@@ -103,11 +115,52 @@ class FTSClient:
             self._rate_limit()
             resp = self._client.get(f"{self.base_url}/plan", params={"year": year, "limit": limit})
             if resp.status_code == 200:
-                result = {"ok": True, "data": resp.json().get("data", [])}
+                payload = resp.json()
+                data = payload.get("data") if isinstance(payload, dict) else None
+                data = data if isinstance(data, list) else []
+                result = {
+                    "ok": True,
+                    "data": data,
+                    "status_code": 200,
+                    "error_class": "",
+                    "retry_after": None,
+                    "page": 1,
+                    "limit": limit,
+                    "plan_count": len(data),
+                    "may_be_truncated": len(data) >= limit,
+                }
             else:
-                result = {"ok": False, "error": f"FTS HTTP {resp.status_code}: {resp.text[:200]}"}
+                retry_after = None
+                try:
+                    retry_after = float(resp.headers.get("Retry-After", "") or 0) or None
+                except (TypeError, ValueError):
+                    retry_after = None
+                if resp.status_code == 429:
+                    error_class = "rate_limit"
+                elif resp.status_code >= 500:
+                    error_class = "server"
+                elif 400 <= resp.status_code < 500:
+                    error_class = "client"
+                else:
+                    error_class = "unknown"
+                result = {
+                    "ok": False,
+                    "error": f"FTS HTTP {resp.status_code}: {resp.text[:200]}",
+                    "status_code": resp.status_code,
+                    "error_class": error_class,
+                    "retry_after": retry_after,
+                }
         except Exception as e:  # noqa: BLE001
-            result = {"ok": False, "error": str(e)}
+            name = type(e).__name__.lower()
+            if "timeout" in name:
+                error_class = "timeout"
+            elif "json" in name or isinstance(e, ValueError):
+                error_class = "parse"
+            elif "connect" in name or "network" in name or isinstance(e, OSError):
+                error_class = "network"
+            else:
+                error_class = "unknown"
+            result = {"ok": False, "error": str(e), "status_code": "", "error_class": error_class, "retry_after": None}
         # Only successful responses enter the full-TTL cache — caching an
         # error (transient network/HTTP/auth) would poison every retry for
         # the whole TTL window (up to 24h for UNHCR).

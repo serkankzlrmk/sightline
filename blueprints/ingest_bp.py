@@ -31,13 +31,28 @@ MANUAL_ID_BASE = 9_000_000_000  # manual TR-prefixed IDs start above this
 @ingest_bp.route("/status", methods=["GET"])
 @require_admin
 def api_ingest_status():
-    """Return the last scheduler result and current database freshness."""
-    from reliefweb_api.ingest_status import database_freshness, read_ingest_status
+    """Return the last scheduler result, database freshness and per-source run state."""
+    from reliefweb_api.ingest_status import database_freshness, indicator_source_status, read_ingest_status
 
+    # A04 additive: run-ledger state of the instrumented indicator sources
+    # (healthy/failed/partial/missing/…). Guarded because a missing/locked
+    # ledger DB must never break this endpoint.
+    try:
+        sources = indicator_source_status()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("indicator source run state unavailable: %s", exc)
+        sources = {
+            "available": False,
+            "status": "unavailable",
+            "reason": f"{type(exc).__name__}: {exc}",
+            "sources": {},
+            "run_history": [],
+        }
     return jsonify(
         {
             "last_run": read_ingest_status(),
             "database": database_freshness(),
+            "sources": sources,
         }
     )
 
