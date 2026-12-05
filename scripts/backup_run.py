@@ -378,6 +378,14 @@ def check_disk(config: BackupConfig) -> dict[str, int]:
     return {"free_bytes_before": usage.free, "min_free_bytes": config.min_free_bytes}
 
 
+def remove_sqlite_sidecars(path: Path) -> None:
+    """Drop -wal/-shm left by validation connections (artifacts are plain .db files)."""
+    for suffix in ("-wal", "-shm"):
+        sidecar = path.with_name(path.name + suffix)
+        with contextlib.suppress(OSError):
+            sidecar.unlink()
+
+
 def count_rows(conn: sqlite3.Connection, tables: tuple[str, ...]) -> dict[str, int]:
     existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     counts: dict[str, int] = {}
@@ -420,16 +428,18 @@ def backup_sqlite(store: DbStore, source: Path, backup_dir: Path, moment: dateti
         if integrity != "ok":
             entry["error"] = f"integrity_check returned {integrity}"
             return entry
-        checker = sqlite3.connect(f"file:{destination}?mode=ro", uri=True, timeout=60)
+        checker = sqlite3.connect(f"file:{destination}?mode=ro&immutable=1", uri=True, timeout=60)
         try:
             entry["rows"] = count_rows(checker, store.tables)
         finally:
             checker.close()
+            remove_sqlite_sidecars(destination)
         entry["status"] = "ok"
     except (OSError, sqlite3.Error) as exc:
         entry["error"] = f"{type(exc).__name__}: {exc}"
         with contextlib.suppress(OSError):
             destination.unlink()
+        remove_sqlite_sidecars(destination)
     return entry
 
 

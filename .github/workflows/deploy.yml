@@ -225,7 +225,7 @@ jobs:
             # existing-but-empty volume, where every required store is missing.
             if [ -f /var/lib/docker/volumes/reliefweb_db/_data/reliefweb.db ]; then
               echo "Pre-deploy backup gate: running /opt/reliefagent/current/deploy/backup.sh"
-              if ! sudo bash /opt/reliefagent/current/deploy/backup.sh; then
+              if ! sudo env RELEASE_SHA="${{ github.sha }}" bash /opt/reliefagent/current/deploy/backup.sh; then
                 echo "ERROR: pre-deploy backup FAILED — deploy aborted (no containers replaced)"
                 echo "       Inspect /opt/reliefagent/backups/latest.json and /var/log/reliefagent/backup.log,"
                 echo "       fix the backup, then re-run the deploy."
