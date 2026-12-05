@@ -323,7 +323,14 @@
   grid-template-columns: 1fr;
 }
 
-/* ── Stylized HTML/CSS mockups & real screenshot slot ──────────────────── */
+/* ── Double-Bezel machined preview frames & screenshot slots ───────────── */
+.slc .slc-bezel {
+  padding: 6px;
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.03);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+}
+
 .slc .slc-shot {
   margin: 0;
 }
@@ -340,9 +347,10 @@
 .slc .slc-mock {
   margin: 0;
   aspect-ratio: 16 / 10;
-  border-radius: 12px;
-  border: 1px solid var(--slc-line);
-  background: var(--slc-sunken);
+  border-radius: 10px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #FFFFFF;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -356,49 +364,51 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 11px;
-  background: var(--slc-panel);
+  padding: 7px 12px;
+  background: #F8FAFC;
   border-bottom: 1px solid var(--slc-line);
 }
 
 .slc .slc-mock-dots {
   display: inline-flex;
-  gap: 4px;
+  gap: 5px;
 }
 
 .slc .slc-mock-dots i {
   display: block;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 9999px;
-  background: var(--slc-line-strong);
+  background: #DCE2EA;
 }
 
 .slc .slc-mock-wintitle {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
-  color: var(--slc-muted);
+  color: var(--slc-faint);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
 }
 
 .slc .slc-mock-body {
   flex: 1;
-  padding: 11px 12px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 8px;
   min-height: 0;
+  background: #FFFFFF;
 }
 
 .slc .slc-mock-split {
   display: grid;
-  grid-template-columns: 0.85fr 1.35fr;
+  grid-template-columns: 0.78fr 1.42fr;
   gap: 10px;
   height: 100%;
 }
 
 .slc .slc-mock-sidebar {
-  background: var(--slc-panel);
+  background: #F8FAFC;
   border: 1px solid var(--slc-line);
   border-radius: 8px;
   padding: 6px;
@@ -408,7 +418,7 @@
 }
 
 .slc .slc-mock-navitem {
-  padding: 4px 7px;
+  padding: 5px 8px;
   border-radius: 6px;
   color: var(--slc-muted);
   font-size: 11px;
@@ -418,36 +428,59 @@
 .slc .slc-mock-navitem.is-selected {
   background: var(--slc-accent-soft);
   color: var(--slc-accent-ink);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .slc .slc-mock-pane {
-  background: var(--slc-panel);
+  background: #FFFFFF;
   border: 1px solid var(--slc-line);
   border-radius: 8px;
-  padding: 10px;
+  padding: 11px 12px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
   align-items: flex-start;
 }
 
-.slc .slc-mock-skel {
-  width: 100%;
-  height: 7px;
-  border-radius: 6px;
-  background: var(--slc-sunken);
+.slc .slc-mock-pane-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--slc-text);
 }
 
-.slc .slc-mock-skel--title {
-  width: 52%;
-  height: 9px;
-  background: var(--slc-line);
+.slc .slc-mock-pane-desc {
+  font-size: 10.5px;
+  color: var(--slc-muted);
+  line-height: 1.4;
 }
 
-.slc .slc-mock-skel--short {
-  width: 68%;
+.slc .slc-mock-pane-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--slc-faint);
   margin-bottom: auto;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #F8FAFC;
+  border: 1px solid var(--slc-line);
+}
+
+.slc .slc-mock-mini-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #CBD5E1;
+}
+
+.slc .slc-mock-scope-line {
+  font-size: 10.5px;
+  color: var(--slc-muted);
+  background: #F8FAFC;
+  border: 1px solid var(--slc-line);
+  border-radius: 6px;
+  padding: 6px 9px;
 }
 
 .slc .slc-mock-btn {
@@ -588,17 +621,23 @@
 }
 
 .slc .slc-mock-logo {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  background: var(--slc-accent-strong);
-  color: #FFFFFF;
-  font-weight: 700;
-  font-size: 12px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line);
+  padding: 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
+}
+
+.slc .slc-mock-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .slc .slc-mock-pill {
@@ -638,6 +677,17 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.slc .slc-tok-cmd {
+  font-style: normal;
+  color: #7DD3FC;
+  font-weight: 600;
+}
+
+.slc .slc-tok-str {
+  font-style: normal;
+  color: #BAE6FD;
 }
 
 .slc .slc-ring {

@@ -13,13 +13,13 @@
   <script defer src="/static/analytics.js?v=1"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/connect-shared.css?v=3">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/connect-shared.css?v=4">
   <style>
     html { scroll-behavior: smooth; }
     body.slc {
       margin: 0;
-      background: var(--slc-bg);
+      background: #FFFFFF;
       color: var(--slc-text);
       font: 16px/1.6 'Outfit', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       -webkit-font-smoothing: antialiased;
@@ -36,27 +36,46 @@
       outline-offset: 2px;
     }
 
-    /* Sticky single-row navigation bar (<= 64px) */
+    /* ── Single-line sticky navigation (60px) ──────────────────────────── */
     .topbar-wrap {
       position: sticky;
       top: 0;
       z-index: 40;
-      background: rgba(255, 255, 255, 0.90);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--slc-line);
+      background: rgba(255, 255, 255, 0.88);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid #EAEEF4;
     }
     .topbar {
       display: flex;
       align-items: center;
       gap: 12px;
-      max-width: 1040px;
+      max-width: 1180px;
       height: 60px;
       margin: 0 auto;
-      padding: 0 22px;
+      padding: 0 28px;
     }
-    .topbar img { width: 28px; height: 28px; border-radius: 7px; }
-    .topbar .brand { font-weight: 700; font-size: 16px; letter-spacing: -0.01em; color: var(--slc-text); }
+    .topbar-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--slc-text);
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+    }
+    .topbar-brand:hover { text-decoration: none; color: var(--slc-text); }
+    .topbar-brand img { width: 26px; height: 26px; border-radius: 6px; display: block; }
+    .topbar-nav {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      margin-left: 28px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .topbar-nav a { color: var(--slc-muted); }
+    .topbar-nav a:hover { color: var(--slc-text); text-decoration: none; }
     .topbar .spacer { flex: 1; }
     .topbar .app-link {
       font-size: 13.5px;
@@ -65,7 +84,7 @@
       border: 1px solid var(--slc-line-strong);
       border-radius: 8px;
       padding: 7px 14px;
-      background: var(--slc-panel);
+      background: #FFFFFF;
       transition: border-color 0.15s ease, background 0.15s ease;
     }
     .topbar .app-link:hover {
@@ -75,201 +94,594 @@
       text-decoration: none;
     }
 
-    .wrap { max-width: 1040px; margin: 0 auto; padding: 12px 22px 80px; }
-    .stack { display: grid; gap: 24px; }
+    /* ── Full-bleed architectural bands ────────────────────────────────── */
+    .band {
+      width: 100%;
+      padding: 72px 0;
+      border-bottom: 1px solid #EAEEF4;
+      background: #FFFFFF;
+    }
+    .band--tinted {
+      background: #F7F9FC;
+    }
+    .band--compact {
+      padding: 40px 0;
+    }
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 28px;
+    }
 
-    /* Hero section — crisp white band clarity without radial gradients or eyebrow pills */
-    .hero { padding: 36px 0 28px; }
+    /* ── Band 1: Asymmetric Split Hero (55 / 45) ───────────────────────── */
+    .hero-band {
+      padding: 56px 0 68px;
+      background:
+        radial-gradient(840px 420px at 84% 0%, rgba(0, 122, 255, 0.055), transparent 65%),
+        #FFFFFF;
+    }
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
+      gap: 52px;
+      align-items: center;
+    }
     .hero-kicker {
-      display: block;
-      font-size: 13px;
+      display: inline-block;
+      font-size: 12.5px;
       font-weight: 600;
       color: var(--slc-accent-ink);
-      letter-spacing: 0.01em;
-      margin-bottom: 10px;
+      letter-spacing: 0.02em;
+      margin-bottom: 14px;
     }
     h1 {
-      font-size: clamp(32px, 4.4vw, 46px);
-      line-height: 1.08;
-      margin: 0 0 14px;
-      letter-spacing: -0.025em;
-      color: var(--slc-text);
+      font-size: clamp(34px, 4.3vw, 52px);
+      line-height: 1.06;
+      margin: 0 0 18px;
+      letter-spacing: -0.035em;
+      font-weight: 700;
+      color: #0B1220;
       text-wrap: balance;
     }
-    h1 .hl { color: var(--slc-accent-ink); }
+    h1 .hl { color: var(--slc-accent-strong); }
     .lede {
       color: var(--slc-muted);
       font-size: 17px;
       line-height: 1.55;
-      max-width: 60ch;
-      margin: 0 0 22px;
+      max-width: 52ch;
+      margin: 0 0 26px;
       text-wrap: pretty;
     }
-    .cta-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-
-    .fast-url {
-      margin-top: 18px;
+    .cta-row {
       display: flex;
-      align-items: center;
-      gap: 10px;
+      gap: 12px;
       flex-wrap: wrap;
-      font-size: 13.5px;
-      color: var(--slc-muted);
+      align-items: center;
+    }
+    .fast-url {
+      margin-top: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--slc-faint);
     }
     .url-chip {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      background: var(--slc-panel);
-      border: 1px solid var(--slc-line-strong);
+      background: #F8FAFC;
+      border: 1px solid #DCE3EE;
       border-radius: 10px;
-      padding: 4px 4px 4px 12px;
+      padding: 4px 4px 4px 13px;
       font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 13px;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      font-size: 12.8px;
       width: min(440px, 100%);
       max-width: 100%;
     }
     .url-chip input {
       background: transparent;
       border: 0;
-      color: var(--slc-text);
+      color: #0B1220;
       font: inherit;
       min-width: 0;
       flex: 1;
       outline: none;
     }
-    .quick-stats {
-      display: flex;
-      gap: 18px;
-      flex-wrap: wrap;
-      margin-top: 22px;
-      padding-top: 18px;
-      border-top: 1px solid var(--slc-line);
-      color: var(--slc-muted);
-      font-size: 13.5px;
-    }
-    .quick-stats b { color: var(--slc-text); font-weight: 600; }
 
-    .card {
-      background: var(--slc-panel);
-      border: 1px solid var(--slc-line);
-      border-radius: 16px;
-      padding: 26px 28px;
-      box-shadow: var(--slc-shadow);
+    /* Right Hero Visual: Double-Bezel Live Evidence Inspector */
+    .stage-bezel {
+      padding: 8px;
+      border-radius: 22px;
+      background: linear-gradient(180deg, rgba(0, 102, 214, 0.05) 0%, rgba(15, 23, 42, 0.03) 100%);
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      box-shadow: 0 24px 64px rgba(0, 85, 179, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04);
     }
-    .card h2 {
-      font-size: 19px;
-      font-weight: 700;
-      margin: 0 0 4px;
-      letter-spacing: -0.015em;
-      color: var(--slc-text);
+    .stage-sheet {
+      background: #FFFFFF;
+      border: 1px solid rgba(15, 23, 42, 0.07);
+      border-radius: 15px;
+      overflow: hidden;
     }
-    .card .sub {
-      color: var(--slc-muted);
-      font-size: 14.5px;
-      margin: 0 0 20px;
-      max-width: 65ch;
-    }
-    .card-head {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-
-    .micro-steps {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 14px;
-      margin-top: 16px;
-      padding-top: 16px;
-      border-top: 1px solid var(--slc-line);
-    }
-    .micro-step {
+    .stage-top {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 10px;
-      font-size: 13.5px;
-      color: var(--slc-muted);
+      padding: 12px 16px;
+      background: #F8FAFC;
+      border-bottom: 1px solid #EAEEF4;
     }
-    .micro-step b {
-      width: 24px;
-      height: 24px;
-      border-radius: 9999px;
-      flex: 0 0 auto;
-      background: var(--slc-accent-soft);
-      border: 1px solid rgba(0, 122, 255, 0.2);
-      color: var(--slc-accent-ink);
-      font-size: 12px;
-      font-weight: 700;
+    .stage-route {
       display: inline-flex;
       align-items: center;
-      justify-content: center;
+      gap: 8px;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--slc-accent-ink);
+    }
+    .stage-route-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 9999px;
+      background: var(--slc-accent);
+    }
+    .stage-meta {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--slc-faint);
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .stage-body {
+      padding: 18px 18px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .stage-q {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #0B1220;
+      padding: 10px 13px;
+      border-radius: 10px;
+      background: #F4F7FB;
+      border: 1px solid #E5EBF3;
+    }
+    .stage-tool {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: #0B1526;
+      color: #E2E8F0;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 11.5px;
+    }
+    .stage-tool code { color: #7DD3FC; font: inherit; min-width: 0; }
+    .stage-tool span { color: #94A3B8; font-size: 10.5px; white-space: nowrap; flex-shrink: 0; }
+    .stage-ans {
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: #334155;
+    }
+    .stage-ans strong { color: #0B1220; font-weight: 600; }
+    .stage-cites {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .stage-cite {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      background: #EBF5FF;
+      color: #0055B3;
+      border: 1px solid rgba(0, 102, 214, 0.16);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .stage-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      background: #F8FAFC;
+      border-top: 1px solid #EAEEF4;
+      font-size: 11.5px;
+      color: var(--slc-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .stage-foot b { color: #0B1220; font-weight: 600; }
+
+    /* ── Section Headings (Editorial Vertical Stack) ───────────────────── */
+    .sec-head {
+      margin-bottom: 32px;
+      max-width: 640px;
+    }
+    .sec-head h2 {
+      font-size: clamp(24px, 3vw, 32px);
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+      font-weight: 700;
+      color: #0B1220;
+      margin: 0 0 8px;
+      text-wrap: balance;
+    }
+    .sec-head p {
+      margin: 0;
+      font-size: 15.5px;
+      line-height: 1.55;
+      color: var(--slc-muted);
     }
 
-    .tabs {
+    /* ── Band 2: Sources Ledger ────────────────────────────────────────── */
+    .sources-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+    .sources-head h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--slc-muted);
+    }
+    .sources-head span {
+      font-size: 13.5px;
+      color: var(--slc-faint);
+    }
+
+    /* ── Band 3: Interactive Setup Workbench (Left Rail + Right Stage) ─── */
+    .workbench {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 10px;
-      margin: 0 0 22px;
+      grid-template-columns: 248px minmax(0, 1fr);
+      gap: 36px;
+      align-items: start;
+    }
+    .tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      position: sticky;
+      top: 84px;
     }
     .tabs button {
       display: flex;
       flex-direction: column;
       align-items: flex-start;
-      gap: 4px;
+      gap: 3px;
       text-align: left;
-      background: var(--slc-panel);
-      border: 1px solid var(--slc-line-strong);
+      background: transparent;
+      border: 1px solid transparent;
+      border-left: 2px solid transparent;
       color: var(--slc-text);
-      border-radius: 12px;
+      border-radius: 10px;
       padding: 12px 14px;
       font: inherit;
       cursor: pointer;
-      transition: background .15s ease, border-color .15s ease, transform .12s ease;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
     }
     .tabs button:hover {
-      border-color: var(--slc-accent);
-      background: var(--slc-sunken);
+      background: #F8FAFC;
+      border-color: #EAEEF4;
     }
-    .tabs button:active { transform: scale(0.98); }
+    .tabs button:active { transform: scale(0.985); }
     .tabs button.is-active {
-      background: var(--slc-accent-soft);
-      border-color: var(--slc-accent);
+      background: #F2F7FF;
+      border-color: rgba(0, 102, 214, 0.22);
+      border-left-color: var(--slc-accent-strong);
     }
     .tab-top {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 9px;
       font-weight: 700;
       font-size: 14.5px;
     }
     .tabs button.is-active .tab-top { color: var(--slc-accent-ink); }
     .tabs svg { width: 17px; height: 17px; flex: 0 0 auto; }
-    .tab-sub { font-size: 12.5px; color: var(--slc-muted); }
+    .tab-sub { font-size: 12.5px; color: var(--slc-muted); padding-left: 37px; }
+    .tabs button .slc-badge { margin-left: 37px; margin-top: 3px; }
 
+    .workbench-stage {
+      min-width: 0;
+      padding-left: 32px;
+      border-left: 1px solid #EAEEF4;
+    }
     .panel { display: none; }
-    .panel.is-active { display: block; animation: fade .18s ease; }
+    .panel.is-active { display: block; animation: fade 0.18s ease; }
     @keyframes fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
-    .panel-head { display: flex; align-items: center; gap: 12px; margin: 0 0 18px; }
-    .panel-head .slc-brand-tile { width: 36px; height: 36px; border-radius: 10px; }
-    .panel-title { font-size: 16.5px; font-weight: 700; margin: 0 0 2px; }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 0 0 22px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid #EAEEF4;
+    }
+    .panel-head .slc-brand-tile { width: 38px; height: 38px; border-radius: 10px; }
+    .panel-title { font-size: 18px; font-weight: 700; margin: 0 0 2px; letter-spacing: -0.015em; }
     .panel-hint { color: var(--slc-muted); font-size: 14px; margin: 0; }
 
-    .two-col { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 24px; }
+    /* ── Band 4: Editorial Before / After Evidence Split ───────────────── */
+    .compare-head-bar {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 28px;
+    }
+    .compare-head-bar .sec-head { margin-bottom: 0; }
+    .diff-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+      gap: 24px;
+      align-items: stretch;
+    }
+    .diff-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 24px;
+      border-radius: 16px;
+      border: 1px solid #E2E8F0;
+      background: #FFFFFF;
+    }
+    .diff-col--before {
+      background: rgba(255, 255, 255, 0.55);
+      border-color: #E5E9F0;
+    }
+    .diff-col--after {
+      border-color: rgba(0, 102, 214, 0.28);
+      box-shadow: 0 12px 32px rgba(0, 85, 179, 0.08);
+    }
+    .diff-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: #0B1220;
+    }
+    .diff-prompt {
+      font-size: 13px;
+      color: var(--slc-muted);
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: #F8FAFC;
+      border: 1px solid #EAEEF4;
+    }
+    .diff-answer {
+      font-size: 14.5px;
+      line-height: 1.6;
+      color: #334155;
+      flex: 1;
+    }
+    .diff-col--before .diff-answer { color: #64748B; }
 
+    /* ── Band 5: Asymmetric 12-Column Bento (Capabilities + Privacy) ───── */
+    .bento {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .bento-cell {
+      border-radius: 16px;
+      border: 1px solid #E5E9F0;
+      background: #FFFFFF;
+      padding: 24px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .bento-hero {
+      grid-column: span 7;
+      background: linear-gradient(180deg, #F3F8FF 0%, #FFFFFF 100%);
+      border-color: rgba(0, 102, 214, 0.18);
+      gap: 20px;
+    }
+    .bento-hero-foot {
+      margin-top: auto;
+      padding-top: 14px;
+      border-top: 1px solid rgba(0, 102, 214, 0.12);
+      font-size: 12.5px;
+      color: var(--slc-muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+    }
+    .bento-hero-foot b { color: #0055B3; font-weight: 600; }
+    .bento-metrics {
+      display: flex;
+      gap: 32px;
+      flex-wrap: wrap;
+      padding-bottom: 18px;
+      border-bottom: 1px solid rgba(0, 102, 214, 0.12);
+    }
+    .bento-metric strong {
+      display: block;
+      font-size: 30px;
+      line-height: 1.05;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      color: #0055B3;
+    }
+    .bento-metric span {
+      font-size: 13px;
+      color: var(--slc-muted);
+      font-weight: 500;
+    }
+    .bento-two {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+    }
+    .bento-item b {
+      display: block;
+      font-size: 14.5px;
+      color: #0B1220;
+      margin-bottom: 4px;
+    }
+    .bento-item p {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--slc-muted);
+    }
+
+    /* High-contrast Navy Privacy Pillar */
+    .bento-privacy {
+      grid-column: span 5;
+      background: #0B1526;
+      border-color: #1E293B;
+      color: #F8FAFC;
+    }
+    .bento-privacy h3 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: #FFFFFF;
+    }
+    .bento-privacy .priv-sub {
+      margin: -4px 0 6px;
+      font-size: 13.5px;
+      color: #94A3B8;
+    }
+    .privacy-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 14px;
+    }
+    .privacy-list li {
+      display: flex;
+      gap: 11px;
+      align-items: flex-start;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: #CBD5E1;
+    }
+    .privacy-list svg {
+      width: 18px;
+      height: 18px;
+      color: #7DD3FC;
+      flex: 0 0 auto;
+      margin-top: 2px;
+    }
+    .privacy-list b {
+      display: block;
+      color: #FFFFFF;
+      font-size: 14px;
+      margin-bottom: 1px;
+    }
+    .privacy-foot {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.10);
+      font-size: 12.5px;
+      color: #94A3B8;
+    }
+    .privacy-foot a { color: #7DD3FC; }
+    .privacy-foot a:hover { color: #BAE6FD; }
+
+    .bento-third {
+      grid-column: span 4;
+      background: #F8FAFC;
+    }
+    .bento-third svg {
+      width: 20px;
+      height: 20px;
+      color: var(--slc-accent-strong);
+    }
+    .bento-third b {
+      font-size: 15px;
+      color: #0B1220;
+    }
+    .bento-third p {
+      margin: 0;
+      font-size: 13.8px;
+      line-height: 1.5;
+      color: var(--slc-muted);
+    }
+
+    /* ── Band 6: Horizontal 4-Stage SITREP Timeline + Test/Access Split ── */
+    .pipeline-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      border-top: 1px solid #DCE3EE;
+      border-bottom: 1px solid #DCE3EE;
+      margin-bottom: 44px;
+    }
+    .pipe-step {
+      padding: 24px 22px 24px 0;
+      border-right: 1px solid #E5E9F0;
+    }
+    .pipe-step:not(:first-child) { padding-left: 22px; }
+    .pipe-step:last-child { border-right: 0; padding-right: 0; }
+    .pipe-num {
+      display: inline-block;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--slc-accent-strong);
+      margin-bottom: 10px;
+    }
+    .pipe-step h3 {
+      margin: 0 0 6px;
+      font-size: 15.5px;
+      font-weight: 700;
+      color: #0B1220;
+    }
+    .pipe-step p {
+      margin: 0;
+      font-size: 13.8px;
+      line-height: 1.55;
+      color: var(--slc-muted);
+    }
+    .sitrep-code {
+      background: #EBF5FF;
+      border: 1px solid rgba(0, 102, 214, 0.18);
+      border-radius: 6px;
+      padding: 1px 6px;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 12px;
+      color: #0055B3;
+    }
+
+    .split-lower {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+      gap: 48px;
+      align-items: start;
+    }
     .prompt-box {
       display: flex;
       align-items: center;
       gap: 12px;
       flex-wrap: wrap;
-      background: var(--slc-code-bg);
-      border: 1px solid var(--slc-code-line);
+      background: #FFFFFF;
+      border: 1px solid #DCE3EE;
       border-radius: 12px;
-      padding: 12px 14px;
-      margin-bottom: 14px;
+      padding: 13px 14px;
+      margin: 14px 0 18px;
     }
     .prompt-box code {
       flex: 1;
@@ -277,57 +689,21 @@
       font-family: 'JetBrains Mono', ui-monospace, monospace;
       font-size: 13px;
       line-height: 1.5;
-      color: var(--slc-text);
+      color: #0B1220;
     }
-    .checklist { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+    .checklist { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 9px; }
     .checklist li {
       display: flex;
       align-items: flex-start;
       gap: 8px;
-      font-size: 13.8px;
+      font-size: 14px;
       color: var(--slc-muted);
     }
-    .checklist svg { width: 16px; height: 16px; color: var(--slc-ok); flex: 0 0 auto; margin-top: 3px; }
-    .checklist-lead { margin: 0 0 8px; font-weight: 600; font-size: 14px; color: var(--slc-text); }
+    .checklist svg { width: 16px; height: 16px; color: var(--slc-accent-strong); flex: 0 0 auto; margin-top: 3px; }
+    .checklist-lead { margin: 0 0 10px; font-weight: 600; font-size: 14px; color: #0B1220; }
 
-    .privacy-list { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 12px; }
-    .privacy-list li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--slc-muted); }
-    .privacy-list svg { width: 18px; height: 18px; color: var(--slc-accent-ink); flex: 0 0 auto; margin-top: 2px; }
-    .privacy-list b { display: block; color: var(--slc-text); font-size: 14px; }
-
-    .cap-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-    .cap-card {
-      background: var(--slc-sunken);
-      border: 1px solid var(--slc-line);
-      border-radius: 12px;
-      padding: 16px;
-      display: flex;
-      gap: 11px;
-      align-items: flex-start;
-    }
-    .cap-card svg { width: 18px; height: 18px; color: var(--slc-accent-ink); flex: 0 0 auto; margin-top: 2px; }
-    .cap-card b { display: block; font-size: 14px; color: var(--slc-text); margin-bottom: 3px; }
-    .cap-card div { font-size: 13.5px; color: var(--slc-muted); line-height: 1.45; }
-
-    .sitrep-code {
-      background: var(--slc-code-bg);
-      border: 1px solid var(--slc-code-line);
-      border-radius: 6px;
-      padding: 2px 6px;
-      font-family: 'JetBrains Mono', ui-monospace, monospace;
-      font-size: 12.5px;
-      color: var(--slc-accent-ink);
-    }
-    .sitrep-note { margin-top: 16px; margin-bottom: 0; }
-    .note-flush { margin-bottom: 0; }
-
-    .access-box {
-      margin-top: 24px;
-      padding-top: 22px;
-      border-top: 1px solid var(--slc-line);
-    }
-    .access-box h3 { font-size: 16px; font-weight: 700; margin: 0 0 4px; color: var(--slc-text); }
-    .access-form { display: grid; gap: 12px; margin-top: 14px; }
+    .access-box h3 { font-size: 19px; font-weight: 700; margin: 0 0 6px; letter-spacing: -0.015em; color: #0B1220; }
+    .access-form { display: grid; gap: 12px; margin-top: 16px; }
     .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .access-form label {
       display: flex;
@@ -335,16 +711,16 @@
       gap: 6px;
       font-size: 13px;
       font-weight: 600;
-      color: var(--slc-text);
+      color: #0B1220;
     }
     .access-form label.wide { grid-column: 1 / -1; }
     .access-form input,
     .access-form textarea,
     .access-form select {
-      background: var(--slc-panel);
-      border: 1px solid var(--slc-line-strong);
+      background: #FFFFFF;
+      border: 1px solid #D1D5DB;
       border-radius: 10px;
-      color: var(--slc-text);
+      color: #0B1220;
       padding: 10px 12px;
       min-height: 44px;
       font: inherit;
@@ -364,54 +740,83 @@
     .access-form .is-ok { color: var(--slc-ok); }
     .access-form .is-error { color: #B42318; }
 
+    /* ── Band 7: Two-Column Editorial FAQ ──────────────────────────────── */
+    .faq-split {
+      display: grid;
+      grid-template-columns: 280px minmax(0, 1fr);
+      gap: 48px;
+      align-items: start;
+    }
+    .faq-split h2 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      letter-spacing: -0.025em;
+      color: #0B1220;
+    }
+    .faq-split .faq-intro {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--slc-muted);
+    }
+
+    /* ── Footer ────────────────────────────────────────────────────────── */
     footer {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 28px 44px;
       display: flex;
-      gap: 18px;
+      gap: 20px;
       flex-wrap: wrap;
       align-items: center;
-      margin-top: 40px;
-      padding-top: 20px;
-      border-top: 1px solid var(--slc-line);
       color: var(--slc-muted);
       font-size: 13px;
     }
     footer a { color: var(--slc-muted); }
     footer a:hover { color: var(--slc-accent-ink); }
     .footer-tag { margin-left: auto; }
+
     .toast {
       position: fixed;
       left: 50%;
       bottom: 24px;
       transform: translateX(-50%) translateY(20px);
-      background: var(--slc-text);
+      background: #0B1526;
       color: #FFFFFF;
       padding: 10px 16px;
       border-radius: 10px;
       font-size: 13.5px;
       font-weight: 600;
-      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.22);
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.24);
       opacity: 0;
       pointer-events: none;
-      transition: all .2s ease;
+      transition: all 0.2s ease;
       z-index: 50;
     }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-    @media (max-width: 900px) {
-      .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .two-col { grid-template-columns: 1fr; }
-      .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @media (max-width: 980px) {
+      .hero-grid { grid-template-columns: 1fr; gap: 36px; }
+      .workbench { grid-template-columns: 1fr; gap: 24px; }
+      .tabs { position: static; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .tabs button { border: 1px solid #E5E9F0; }
+      .workbench-stage { padding-left: 0; border-left: 0; }
+      .bento-hero, .bento-privacy { grid-column: span 12; }
+      .bento-third { grid-column: span 6; }
+      .pipeline-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .pipe-step { border-right: 0; border-bottom: 1px solid #E5E9F0; padding: 20px 0; }
+      .pipe-step:not(:first-child) { padding-left: 0; }
+      .split-lower, .faq-split, .diff-grid { grid-template-columns: 1fr; gap: 28px; }
     }
     @media (max-width: 640px) {
-      .wrap { padding: 8px 16px 56px; }
       .topbar { padding: 0 16px; }
-      .hero { padding: 24px 0 18px; }
-      .card { padding: 20px 18px; }
+      .topbar-nav { display: none; }
+      .container { padding: 0 16px; }
+      .band { padding: 48px 0; }
+      .hero-band { padding: 32px 0 44px; }
       .tabs { grid-template-columns: 1fr; }
-      .micro-steps { grid-template-columns: 1fr; }
-      .cap-grid { grid-template-columns: 1fr; }
-      .field-row { grid-template-columns: 1fr; }
-      .url-chip input { min-width: 0; }
+      .bento-two, .field-row, .pipeline-grid { grid-template-columns: 1fr; }
+      .bento-third { grid-column: span 12; }
+      footer { padding: 24px 16px 36px; }
       .footer-tag { margin-left: 0; }
     }
     @media (prefers-reduced-motion: reduce) {
@@ -422,114 +827,208 @@
 <body class="slc">
 <div class="topbar-wrap">
   <header class="topbar">
-    <img src="/static/logo-signal-horizon.png" alt="Sightline">
-    <span class="brand">Sightline</span>
+    <a class="topbar-brand" href="/">
+      <img src="/static/logo-signal-horizon.png" alt="Sightline">
+      <span>Sightline</span>
+    </a>
+    <nav class="topbar-nav" aria-label="Page sections">
+      <a href="#setup">Setup</a>
+      <a href="#capabilities">Capabilities</a>
+      <a href="#sitrep">SITREP workflow</a>
+      <a href="#faq">FAQ</a>
+    </nav>
     <span class="spacer"></span>
     <a class="app-link" href="/app">Open app</a>
   </header>
 </div>
 
-<main class="wrap">
-  <section class="hero">
-    <span class="hero-kicker">Works with Claude, ChatGPT, and Gemini</span>
-    <h1>Your AI assistant,<br><span class="hl">with humanitarian evidence it can cite.</span></h1>
-    <p class="lede">Sightline connects to the AI assistant you already use. Ask about any crisis and get answers backed by cited reports, with a direct link for every figure.</p>
-    <div class="cta-row">
-      <a class="slc-btn slc-btn-primary" href="#setup">Connect in 2 minutes</a>
-      <a class="slc-btn slc-btn-ghost" href="/app">Try it in the app first</a>
-    </div>
-    {{ cl.works_with_strip('hero') }}
-    <div class="fast-url">
-      <span>Already know how? Copy the connector URL:</span>
-      <div class="url-chip">
-        <input id="hero-url" value="{{ mcp_url }}" readonly aria-label="Connector URL">
-        <button class="slc-copy" type="button" data-copy-target="#hero-url"
-                data-track-event="connect_copy" data-track-name="hero_url">Copy URL</button>
+<main>
+  <!-- Band 1: Asymmetric Split Hero -->
+  <section class="band hero-band">
+    <div class="container hero-grid">
+      <div>
+        <span class="hero-kicker">Model Context Protocol · Read-only</span>
+        <h1>Your AI assistant,<br><span class="hl">with humanitarian evidence it can cite.</span></h1>
+        <p class="lede">Plug Sightline into Claude, ChatGPT, or Gemini. Ask about any crisis and get grounded answers where every figure carries a direct source link.</p>
+        <div class="cta-row">
+          <a class="slc-btn slc-btn-primary" href="#setup">Connect in 2 minutes</a>
+          <a class="slc-btn slc-btn-ghost" href="/app">Try it in the app first</a>
+        </div>
+        {{ cl.works_with_strip('hero') }}
+        <div class="fast-url">
+          <span>Remote MCP endpoint:</span>
+          <div class="url-chip">
+            <input id="hero-url" value="{{ mcp_url }}" readonly aria-label="Connector URL">
+            <button class="slc-copy" type="button" data-copy-target="#hero-url"
+                    data-track-event="connect_copy" data-track-name="hero_url">Copy URL</button>
+          </div>
+        </div>
       </div>
-    </div>
-    <div class="quick-stats">
-      <span><b>2 min</b> setup</span>
-      <span><b>Read-only</b> access</span>
-      <span><b>Private</b> assistant chats</span>
-      <span><b>Revoke</b> anytime</span>
+
+      <div class="stage-bezel" aria-label="Example of Sightline MCP returning cited humanitarian evidence">
+        <div class="stage-sheet">
+          <div class="stage-top">
+            <span class="stage-route"><span class="stage-route-dot" aria-hidden="true"></span>sightlinehumanitarian.com/mcp</span>
+            <span class="stage-meta">Read-only</span>
+          </div>
+          <div class="stage-body">
+            <div class="stage-q">“What changed in Sudan's displacement situation this month? Cite the reports.”</div>
+            <div class="stage-tool">
+              <code>search_evidence(country="SDN", topic="displacement")</code>
+              <span>3 sources · 0.4s</span>
+            </div>
+            <div class="stage-ans">
+              <strong>Verified findings:</strong> OCHA and IOM DTM situation updates report renewed cross-state displacement and updated border arrivals, paired with current OCHA FTS funding figures. Every number links to its primary update.
+            </div>
+            <div class="stage-cites">
+              <span class="stage-cite">reliefweb.int</span>
+              <span class="stage-cite">IOM DTM</span>
+              <span class="stage-cite">OCHA FTS</span>
+            </div>
+          </div>
+          <div class="stage-foot">
+            <span>Chats stay private · <b>Revoke anytime</b></span>
+            <span>Citation check: <b>Pass</b></span>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
-  <div class="stack">
-    <section class="card" aria-labelledby="how-title">
-      <h2 id="how-title">What is this?</h2>
-      <p class="sub">Your assistant keeps the conversation. Sightline supplies verified humanitarian sources.</p>
-      <div class="slc-diagram">
-        <div class="slc-node">
-          <span class="slc-node-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          </span>
-          <div>
-            <strong>Your assistant</strong>
-            <span>Claude, ChatGPT or Gemini</span>
-          </div>
-        </div>
-        <span class="slc-arrow" aria-hidden="true">↔</span>
-        <div class="slc-node slc-node--mid">
-          <span class="slc-node-icon" aria-hidden="true">
-            <img src="/static/logo-signal-horizon.png" alt="">
-          </span>
-          <div>
-            <strong>Sightline connector</strong>
-            <span>Finds the evidence (read-only)</span>
-          </div>
-        </div>
-        <span class="slc-arrow" aria-hidden="true">↔</span>
-        <div class="slc-node">
-          <span class="slc-node-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
-          </span>
-          <div>
-            <strong>5,000+ cited reports</strong>
-            <span>Indicators, country briefs &amp; SITREPs</span>
-          </div>
-        </div>
+  <!-- Band 2: Full-Bleed Institutional Sources Ledger -->
+  <section class="band band--tinted band--compact" aria-labelledby="sources-title">
+    <div class="container">
+      <div class="sources-head">
+        <h2 id="sources-title">Indexed public humanitarian sources</h2>
+        <span>Every figure returned to your assistant traces back to established public feeds</span>
       </div>
-      <div class="micro-steps">
-        <div class="micro-step"><b>1</b><span>Ask a question in your assistant</span></div>
-        <div class="micro-step"><b>2</b><span>Your assistant retrieves evidence from Sightline</span></div>
-        <div class="micro-step"><b>3</b><span>Receive an answer with verifiable links</span></div>
-      </div>
-    </section>
-
-    <section class="card" aria-labelledby="sources-title">
-      <h2 id="sources-title">Indexed public humanitarian sources</h2>
-      <p class="sub">Every figure and passage returned to your assistant traces back to established public feeds.</p>
       {{ cl.sources_strip(compact=False) }}
-    </section>
+    </div>
+  </section>
 
-    <section class="card" aria-labelledby="compare-title">
-      <div class="card-head">
-        <div>
+  <!-- Band 3: Interactive Setup Workbench -->
+  <section class="band" id="setup" aria-labelledby="setup-title">
+    <div class="container">
+      <div class="sec-head">
+        <h2 id="setup-title">Connect in 3 steps</h2>
+        <p>Select your assistant on the left. Same read-only endpoint, four ways in.</p>
+      </div>
+
+      <div class="workbench">
+        <div class="tabs" role="tablist" aria-label="Choose your assistant">
+          <button type="button" role="tab" data-path-tab="claude" data-track-event="connect_tab" data-track-name="claude">
+            <span class="tab-top">
+              {{ cl.assistant_logo('claude', 'pg-tab-claude', 18) }}
+              Claude
+            </span>
+            <span class="tab-sub">About 2 minutes</span>
+            {{ cs.listing_badge('claude') }}
+          </button>
+          <button type="button" role="tab" data-path-tab="chatgpt" data-track-event="connect_tab" data-track-name="chatgpt">
+            <span class="tab-top">
+              {{ cl.assistant_logo('chatgpt', 'pg-tab-chatgpt', 18) }}
+              ChatGPT
+            </span>
+            <span class="tab-sub">Developer mode</span>
+            {{ cs.listing_badge('chatgpt') }}
+          </button>
+          <button type="button" role="tab" data-path-tab="gemini" data-track-event="connect_tab" data-track-name="gemini">
+            <span class="tab-top">
+              {{ cl.assistant_logo('gemini', 'pg-tab-gemini', 18) }}
+              Gemini
+            </span>
+            <span class="tab-sub">Needs admin credentials</span>
+          </button>
+          <button type="button" role="tab" data-path-tab="cli" data-track-event="connect_tab" data-track-name="cli">
+            <span class="tab-top">
+              {{ cl.assistant_logo('cli', 'pg-tab-cli', 18) }}
+              Scripts &amp; IDEs
+            </span>
+            <span class="tab-sub">API key · Bearer</span>
+          </button>
+        </div>
+
+        <div class="workbench-stage">
+          <section class="panel is-active" data-path-panel="claude">
+            <div class="panel-head">
+              {{ cl.assistant_logo('claude', 'pg-hdr-claude', 22) }}
+              <div>
+                <h3 class="panel-title">Claude (web or desktop)</h3>
+                <p class="panel-hint">No API key required. Sign in once with Google to approve read-only access.</p>
+              </div>
+            </div>
+            {{ cs.listing_cta('claude', 'Claude') }}
+            {{ cs.steps('claude', 'page', mcp_url) }}
+          </section>
+
+          <section class="panel" data-path-panel="chatgpt" hidden>
+            <div class="panel-head">
+              {{ cl.assistant_logo('chatgpt', 'pg-hdr-chatgpt', 22) }}
+              <div>
+                <h3 class="panel-title">ChatGPT (custom connector)</h3>
+                <p class="panel-hint">Works on personal and enabled workspaces via developer mode.</p>
+              </div>
+            </div>
+            {{ cs.listing_cta('chatgpt', 'ChatGPT') }}
+            {{ cs.steps('chatgpt', 'page', mcp_url) }}
+          </section>
+
+          <section class="panel" data-path-panel="gemini" hidden>
+            <div class="panel-head">
+              {{ cl.assistant_logo('gemini', 'pg-hdr-gemini', 22) }}
+              <div>
+                <h3 class="panel-title">Google Gemini</h3>
+                <p class="panel-hint">Gemini asks for an OAuth client ID and secret instead of registering itself.</p>
+              </div>
+            </div>
+            {{ cs.steps('gemini', 'page', mcp_url) }}
+          </section>
+
+          <section class="panel" data-path-panel="cli" hidden>
+            <div class="panel-head">
+              {{ cl.assistant_logo('cli', 'pg-hdr-cli', 22) }}
+              <div>
+                <h3 class="panel-title">Scripts, CLIs and agents</h3>
+                <p class="panel-hint">An API key skips the browser round-trip for automated runs and code editors.</p>
+              </div>
+            </div>
+            {{ cs.steps('cli', 'page', mcp_url) }}
+          </section>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Band 4: Editorial Before / After Comparison -->
+  <section class="band band--tinted" aria-labelledby="compare-title">
+    <div class="container">
+      <div class="compare-head-bar">
+        <div class="sec-head">
           <h2 id="compare-title">Before and after connecting</h2>
-          <p class="sub">Same question in your assistant. The difference is verifiable citations.</p>
+          <p>Same question in your assistant. The difference is verifiable citations.</p>
         </div>
         <span class="slc-badge">Illustrative example</span>
       </div>
-      <div class="slc-compare">
-        <div class="slc-compare-card">
-          <div class="slc-compare-head">
+
+      <div class="diff-grid">
+        <div class="diff-col diff-col--before">
+          <div class="diff-label">
             <span>Without Sightline</span>
             <span class="slc-badge">No sources</span>
           </div>
-          <div class="slc-bubble slc-bubble--user">“What changed in Sudan's displacement situation this month?”</div>
-          <div class="slc-bubble slc-bubble--ai">
+          <div class="diff-prompt">“What changed in Sudan's displacement situation this month?”</div>
+          <div class="diff-answer">
             Displacement in Sudan continues to increase due to ongoing conflict, with many families moving across borders and toward neighbouring states. Conditions remain challenging…
           </div>
         </div>
-        <div class="slc-compare-card slc-compare-card--after">
-          <div class="slc-compare-head">
+        <div class="diff-col diff-col--after">
+          <div class="diff-label">
             <span>With Sightline</span>
             <span class="slc-badge slc-badge--ok">Every figure linked</span>
           </div>
-          <div class="slc-bubble slc-bubble--user">“What changed in Sudan's displacement situation this month? Cite the reports.”</div>
-          <div class="slc-bubble slc-bubble--ai">
-            Recent OCHA and IOM situation updates report new movements between states alongside updated cross-border arrivals and funding status, with each figure linked directly to its source.
+          <div class="diff-prompt">“What changed in Sudan's displacement situation this month? Cite the reports.”</div>
+          <div class="diff-answer">
+            Recent OCHA and IOM situation updates report new movements between states alongside updated cross-border arrivals and funding status, with each figure linked directly to its primary source.
             <div class="slc-chips">
               <span class="slc-chip">reliefweb.int</span>
               <span class="slc-chip">IOM DTM</span>
@@ -538,248 +1037,195 @@
           </div>
         </div>
       </div>
-    </section>
-
-    <section class="card" id="setup" aria-labelledby="setup-title">
-      <h2 id="setup-title">Connect in 3 steps</h2>
-      <p class="sub">Pick the assistant you use. Same connector, four ways in.</p>
-
-      <div class="tabs" role="tablist" aria-label="Choose your assistant">
-        <button type="button" role="tab" data-path-tab="claude" data-track-event="connect_tab" data-track-name="claude">
-          <span class="tab-top">
-            {{ cl.assistant_logo('claude', 'pg-tab-claude', 18) }}
-            Claude
-          </span>
-          <span class="tab-sub">About 2 minutes</span>
-          {{ cs.listing_badge('claude') }}
-        </button>
-        <button type="button" role="tab" data-path-tab="chatgpt" data-track-event="connect_tab" data-track-name="chatgpt">
-          <span class="tab-top">
-            {{ cl.assistant_logo('chatgpt', 'pg-tab-chatgpt', 18) }}
-            ChatGPT
-          </span>
-          <span class="tab-sub">Developer mode</span>
-          {{ cs.listing_badge('chatgpt') }}
-        </button>
-        <button type="button" role="tab" data-path-tab="gemini" data-track-event="connect_tab" data-track-name="gemini">
-          <span class="tab-top">
-            {{ cl.assistant_logo('gemini', 'pg-tab-gemini', 18) }}
-            Gemini
-          </span>
-          <span class="tab-sub">Needs admin credentials</span>
-        </button>
-        <button type="button" role="tab" data-path-tab="cli" data-track-event="connect_tab" data-track-name="cli">
-          <span class="tab-top">
-            {{ cl.assistant_logo('cli', 'pg-tab-cli', 18) }}
-            Scripts &amp; IDEs
-          </span>
-          <span class="tab-sub">For developers</span>
-        </button>
-      </div>
-
-      <section class="panel is-active" data-path-panel="claude">
-        <div class="panel-head">
-          {{ cl.assistant_logo('claude', 'pg-hdr-claude', 22) }}
-          <div>
-            <h3 class="panel-title">Claude (web or desktop)</h3>
-            <p class="panel-hint">No API key required. Sign in once to approve read-only access.</p>
-          </div>
-        </div>
-        {{ cs.listing_cta('claude', 'Claude') }}
-        {{ cs.steps('claude', 'page', mcp_url) }}
-      </section>
-
-      <section class="panel" data-path-panel="chatgpt" hidden>
-        <div class="panel-head">
-          {{ cl.assistant_logo('chatgpt', 'pg-hdr-chatgpt', 22) }}
-          <div>
-            <h3 class="panel-title">ChatGPT (custom connector)</h3>
-            <p class="panel-hint">Works on personal and enabled workspaces via developer mode.</p>
-          </div>
-        </div>
-        {{ cs.listing_cta('chatgpt', 'ChatGPT') }}
-        {{ cs.steps('chatgpt', 'page', mcp_url) }}
-      </section>
-
-      <section class="panel" data-path-panel="gemini" hidden>
-        <div class="panel-head">
-          {{ cl.assistant_logo('gemini', 'pg-hdr-gemini', 22) }}
-          <div>
-            <h3 class="panel-title">Google Gemini</h3>
-            <p class="panel-hint">Gemini asks for an OAuth client ID and secret instead of registering itself.</p>
-          </div>
-        </div>
-        {{ cs.steps('gemini', 'page', mcp_url) }}
-      </section>
-
-      <section class="panel" data-path-panel="cli" hidden>
-        <div class="panel-head">
-          {{ cl.assistant_logo('cli', 'pg-hdr-cli', 22) }}
-          <div>
-            <h3 class="panel-title">Scripts, CLIs and agents</h3>
-            <p class="panel-hint">An API key skips the browser round-trip for automated runs and code editors.</p>
-          </div>
-        </div>
-        {{ cs.steps('cli', 'page', mcp_url) }}
-      </section>
-    </section>
-
-    <div class="two-col">
-      <section class="card" aria-labelledby="test-title">
-        <h2 id="test-title">Check it works</h2>
-        <p class="sub">Copy this question into your assistant right after connecting.</p>
-        <div class="prompt-box">
-          <code id="sample-prompt">Using Sightline, what changed in Sudan's displacement situation this month? Cite the reports.</code>
-          <button class="slc-copy" type="button" data-copy-target="#sample-prompt"
-                  data-track-event="connect_copy" data-track-name="sample_prompt">Copy question</button>
-        </div>
-        <p class="checklist-lead">What a good answer looks like:</p>
-        <ul class="checklist">
-          <li>
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>
-            <span>Names real reports with links (reliefweb.int, HDX, WHO, IOM)</span>
-          </li>
-          <li>
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>
-            <span>Gives publication and indicator dates</span>
-          </li>
-          <li>
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>
-            <span>Says “no verified data” instead of guessing</span>
-          </li>
-        </ul>
-        <p class="slc-note note-flush">See a number without a link? Follow up with: “Which Sightline source supports that figure?”</p>
-      </section>
-
-      <section class="card" aria-labelledby="privacy-title">
-        <h2 id="privacy-title">Privacy, in one box</h2>
-        <p class="sub">Built to keep your workspace and drafts private.</p>
-        <ul class="privacy-list">
-          <li>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <div><b>Your chats stay private</b>Sightline sees which tools were called and with what parameters, never the text of your conversation.</div>
-          </li>
-          <li>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            <div><b>Strictly read-only</b>Your assistant can read evidence and build drafts, never modify Sightline data.</div>
-          </li>
-          <li>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-            <div><b>Revoke any time</b>Remove the connector in your assistant's settings or in the Sightline app and access stops at once.</div>
-          </li>
-        </ul>
-        <p class="slc-note note-flush">Daily quotas keep it fair. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
-      </section>
     </div>
+  </section>
 
-    <section class="card" aria-labelledby="cap-title">
-      <h2 id="cap-title">What your assistant can do with Sightline</h2>
-      <p class="sub">Read-only by design: it can see everything, change nothing, and it must cite whatever it repeats.</p>
-      <div class="cap-grid">
-        <div class="cap-card">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-          <div><b>Cited evidence search</b>5,060+ reports and 241,000+ passages, each result returned with its source URL.</div>
+  <!-- Band 5: Asymmetric 12-Col Bento (Capabilities + Privacy) -->
+  <section class="band" id="capabilities" aria-labelledby="cap-title">
+    <div class="container">
+      <div class="sec-head">
+        <h2 id="cap-title">What your assistant can do with Sightline</h2>
+        <p>Read-only by design: it can search everything, change nothing, and must cite whatever it repeats.</p>
+      </div>
+
+      <div class="bento">
+        <div class="bento-cell bento-hero">
+          <div class="bento-metrics">
+            <div class="bento-metric">
+              <strong>5,060+</strong>
+              <span>Indexed humanitarian reports</span>
+            </div>
+            <div class="bento-metric">
+              <strong>241,000+</strong>
+              <span>Citable evidence passages</span>
+            </div>
+          </div>
+          <div class="bento-two">
+            <div class="bento-item">
+              <b>Cited evidence search</b>
+              <p>Semantic and keyword retrieval across the full archive, each result paired with its direct source URL.</p>
+            </div>
+            <div class="bento-item">
+              <b>Browse the whole corpus</b>
+              <p>Every report newest first, filterable by country, publisher, theme and date, plus full report retrieval by ID.</p>
+            </div>
+          </div>
+          <div class="bento-hero-foot">
+            <span><b>Country briefs</b> with live indicators</span>
+            <span><b>Full reports</b> retrieved by ID</span>
+            <span><b>Zero hallucinated URLs</b></span>
+          </div>
         </div>
-        <div class="cap-card">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-          <div><b>Browse the whole corpus</b>Every report, newest first, filterable by country, publisher, theme and date.</div>
+
+        <div class="bento-cell bento-privacy" aria-labelledby="privacy-title">
+          <h3 id="privacy-title">Privacy, by architecture</h3>
+          <p class="priv-sub">Built to keep your workspace and drafts private.</p>
+          <ul class="privacy-list">
+            <li>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <div><b>Your chats stay private</b>Sightline sees which tools were called and with what parameters, never the text of your conversation.</div>
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <div><b>Strictly read-only</b>Your assistant can read evidence and build drafts, never modify Sightline data.</div>
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              <div><b>Revoke any time</b>Remove the connector in your assistant's settings or in the Sightline app and access ends immediately.</div>
+            </li>
+          </ul>
+          <div class="privacy-foot">
+            Daily quotas keep access fair. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a>
+          </div>
         </div>
-        <div class="cap-card">
+
+        <div class="bento-cell bento-third">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg>
-          <div><b>Tiered indicators</b>Funding (FTS), displacement (DTM/IDMC) and refugees, labelled by tier and as-of date.</div>
+          <b>Tiered indicators</b>
+          <p>Funding (FTS), displacement (DTM/IDMC) and refugees, labelled by evidence tier and as-of date.</p>
         </div>
-        <div class="cap-card">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
-          <div><b>Country briefs &amp; full reports</b>Open any report by ID, quote it, and cite it accurately.</div>
-        </div>
-        <div class="cap-card">
+
+        <div class="bento-cell bento-third">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 3l7 4v10l-7 4-7-4V7z"/><path d="M9 12h6"/></svg>
-          <div><b>No writes, ever</b>There is no update, delete or raw-SQL path; the database is opened read-only.</div>
+          <b>No writes, ever</b>
+          <p>There is no update, delete or raw-SQL path. Every database connection opens strictly read-only.</p>
         </div>
-        <div class="cap-card">
+
+        <div class="bento-cell bento-third">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
-          <div><b>Citation check</b>A deterministic checker flags any numeric sentence written without a source.</div>
+          <b>Citation check</b>
+          <p>A deterministic checker flags any numeric sentence written without a verifiable source.</p>
         </div>
       </div>
-    </section>
+    </div>
+  </section>
 
-    <section class="card" aria-labelledby="sitrep-title">
-      <h2 id="sitrep-title">Write a complete SITREP with your own model</h2>
-      <p class="sub">Sightline supplies the evidence and structure; your assistant writes the report. No extra AI billing.</p>
-      <ol class="slc-steps slc-steps--text">
-        <li class="slc-step">
-          <div class="slc-step-text">
-            <span class="slc-step-num" aria-hidden="true">1</span>
-            <h3>Ask for the bundle</h3>
-            <p>“Using Sightline, build a SITREP bundle for Sudan.” The tool returns the country, four evidence sections with URLs, indicator rows and the SITREP format.</p>
-          </div>
-        </li>
-        <li class="slc-step">
-          <div class="slc-step-text">
-            <span class="slc-step-num" aria-hidden="true">2</span>
-            <h3>Inspect the steps it ran</h3>
-            <p>The bundle lists each pipeline step with timing and counts: country resolved, passages retrieved, indicators attached, format loaded.</p>
-          </div>
-        </li>
-        <li class="slc-step">
-          <div class="slc-step-text">
-            <span class="slc-step-num" aria-hidden="true">3</span>
-            <h3>Draft from verified sources</h3>
-            <p>Your assistant writes the report from that bundle. It cites every figure and states “no verified data” instead of estimating.</p>
-          </div>
-        </li>
-        <li class="slc-step">
-          <div class="slc-step-text">
-            <span class="slc-step-num" aria-hidden="true">4</span>
-            <h3>Check the citations</h3>
-            <p>Ask it to run <code class="sitrep-code">check_sitrep_citations</code> on the draft. Uncited numeric sentences come back for fixing; a score of 80+ passes.</p>
-          </div>
-        </li>
-      </ol>
-      <p class="slc-note sitrep-note">Free tier: <strong>1 SITREP bundle per day</strong>. Reading is generous (500 indexed + 30 live requests/day).</p>
-
-      <div class="access-box" id="access-box">
-        <h3>Need more than one SITREP a day?</h3>
-        <p class="slc-note">Tell us what you produce and we will raise the limit for your account. One short form, no call required.</p>
-        <form class="access-form" id="access-form" data-endpoint="/api/access-requests">
-          <div class="field-row">
-            <label for="acc-name">Name
-              <input id="acc-name" name="name" maxlength="120" autocomplete="name">
-            </label>
-            <label for="acc-email">Work email
-              <input id="acc-email" name="email" type="email" required maxlength="254" autocomplete="email" spellcheck="false" autocapitalize="none">
-            </label>
-          </div>
-          <div class="field-row">
-            <label for="acc-org">Organisation
-              <input id="acc-org" name="organization" maxlength="160" autocomplete="organization">
-            </label>
-            <label for="acc-role">Role
-              <input id="acc-role" name="role" maxlength="120" autocomplete="organization-title">
-            </label>
-          </div>
-          <label class="wide" for="acc-case">What do you need to produce?
-            <textarea id="acc-case" name="use_case" rows="3" required minlength="10" maxlength="2000"
-              placeholder="e.g. weekly SITREPs for 4 countries, donor proposals with cited needs figures."></textarea>
-          </label>
-          <label class="wide" for="acc-req">How much do you need?
-            <select id="acc-req" name="requested">
-              <option value="bundle_5_per_day">5 SITREP bundles per day</option>
-              <option value="bundle_20_per_day">20 SITREP bundles per day</option>
-              <option value="organisation">Team / organisation access</option>
-              <option value="other">Something else</option>
-            </select>
-          </label>
-          <input type="text" name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
-          <button class="slc-btn slc-btn-primary" type="submit">Request access</button>
-          <p class="slc-note" id="access-status" role="status" aria-live="polite"></p>
-        </form>
+  <!-- Band 6: 4-Stage Horizontal SITREP Pipeline + Test & Access Split -->
+  <section class="band band--tinted" id="sitrep" aria-labelledby="sitrep-title">
+    <div class="container">
+      <div class="sec-head">
+        <h2 id="sitrep-title">Write a complete SITREP with your own model</h2>
+        <p>Sightline supplies verified evidence and structure; your assistant writes the report. Free tier: <strong>1 SITREP bundle per day</strong> and 500 indexed + 30 live lookups/day.</p>
       </div>
-    </section>
 
-    <section class="card" aria-labelledby="faq-title">
-      <h2 id="faq-title">Common questions</h2>
-      <p class="sub">Quick answers if something looks unfamiliar.</p>
+      <div class="pipeline-grid">
+        <div class="pipe-step">
+          <span class="pipe-num">01</span>
+          <h3>Ask for the bundle</h3>
+          <p>“Using Sightline, build a SITREP bundle for Sudan.” Returns the country, four evidence sections with URLs, indicators and format.</p>
+        </div>
+        <div class="pipe-step">
+          <span class="pipe-num">02</span>
+          <h3>Inspect pipeline steps</h3>
+          <p>The bundle lists each stage with counts and timing: country resolved, passages retrieved, indicators attached, format loaded.</p>
+        </div>
+        <div class="pipe-step">
+          <span class="pipe-num">03</span>
+          <h3>Draft from verified sources</h3>
+          <p>Your assistant writes from that bundle, citing every figure and stating “no verified data” instead of guessing.</p>
+        </div>
+        <div class="pipe-step">
+          <span class="pipe-num">04</span>
+          <h3>Verify every number</h3>
+          <p>Run <code class="sitrep-code">check_sitrep_citations</code> on the draft. Uncited numeric sentences are flagged for fixing; 80+ passes.</p>
+        </div>
+      </div>
+
+      <div class="split-lower">
+        <div aria-labelledby="test-title">
+          <h3 id="test-title" style="font-size:19px;font-weight:700;margin:0 0 6px;letter-spacing:-0.015em;color:#0B1220">Check it works</h3>
+          <p class="slc-note">Copy this question into your assistant right after connecting.</p>
+          <div class="prompt-box">
+            <code id="sample-prompt">Using Sightline, what changed in Sudan's displacement situation this month? Cite the reports.</code>
+            <button class="slc-copy" type="button" data-copy-target="#sample-prompt"
+                    data-track-event="connect_copy" data-track-name="sample_prompt">Copy question</button>
+          </div>
+          <p class="checklist-lead">What a good answer looks like:</p>
+          <ul class="checklist">
+            <li>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>
+              <span>Names real reports with links (reliefweb.int, HDX, WHO, IOM)</span>
+            </li>
+            <li>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>
+              <span>Gives publication and indicator dates</span>
+            </li>
+            <li>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>
+              <span>Says “no verified data” instead of guessing</span>
+            </li>
+          </ul>
+          <p class="slc-note">See a number without a link? Follow up with: “Which Sightline source supports that figure?”</p>
+        </div>
+
+        <div class="access-box" id="access-box">
+          <h3>Need more than one SITREP a day?</h3>
+          <p class="slc-note">Tell us what you produce and we will raise the limit for your account. One short form, no call required.</p>
+          <form class="access-form" id="access-form" data-endpoint="/api/access-requests">
+            <div class="field-row">
+              <label for="acc-name">Name
+                <input id="acc-name" name="name" maxlength="120" autocomplete="name">
+              </label>
+              <label for="acc-email">Work email
+                <input id="acc-email" name="email" type="email" required maxlength="254" autocomplete="email" spellcheck="false" autocapitalize="none">
+              </label>
+            </div>
+            <div class="field-row">
+              <label for="acc-org">Organisation
+                <input id="acc-org" name="organization" maxlength="160" autocomplete="organization">
+              </label>
+              <label for="acc-role">Role
+                <input id="acc-role" name="role" maxlength="120" autocomplete="organization-title">
+              </label>
+            </div>
+            <label class="wide" for="acc-case">What do you need to produce?
+              <textarea id="acc-case" name="use_case" rows="3" required minlength="10" maxlength="2000"
+                placeholder="e.g. weekly SITREPs for 4 countries, donor proposals with cited needs figures."></textarea>
+            </label>
+            <label class="wide" for="acc-req">How much do you need?
+              <select id="acc-req" name="requested">
+                <option value="bundle_5_per_day">5 SITREP bundles per day</option>
+                <option value="bundle_20_per_day">20 SITREP bundles per day</option>
+                <option value="organisation">Team / organisation access</option>
+                <option value="other">Something else</option>
+              </select>
+            </label>
+            <input type="text" name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
+            <button class="slc-btn slc-btn-primary" type="submit">Request access</button>
+            <p class="slc-note" id="access-status" role="status" aria-live="polite"></p>
+          </form>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Band 7: Two-Column Editorial FAQ -->
+  <section class="band" id="faq" aria-labelledby="faq-title">
+    <div class="container faq-split">
+      <div>
+        <h2 id="faq-title">Common questions</h2>
+        <p class="faq-intro">Straight answers on quotas, workspace policies, and how MCP works.</p>
+      </div>
       <div class="slc-faq">
         <details>
           <summary>Is it free?</summary>
@@ -806,18 +1252,18 @@
           <p>Official directory listings (such as ChatGPT's app directory) are currently in review. Until they go live, the 2-minute custom connector setup on this page gives you full access today.</p>
         </details>
       </div>
-    </section>
-  </div>
-
-  <footer>
-    <a href="/">Landing</a>
-    <a href="/app">Open app</a>
-    <a href="/privacy">Privacy</a>
-    <a href="/terms">Terms</a>
-    <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>
-    <span class="footer-tag">Sightline · humanitarian evidence for your assistant</span>
-  </footer>
+    </div>
+  </section>
 </main>
+
+<footer>
+  <a href="/">Landing</a>
+  <a href="/app">Open app</a>
+  <a href="/privacy">Privacy</a>
+  <a href="/terms">Terms</a>
+  <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>
+  <span class="footer-tag">Sightline · humanitarian evidence for your assistant</span>
+</footer>
 
 <div class="toast" id="connect-toast" role="status" aria-live="polite">Copied</div>
 <script defer src="/static/connect.js?v=3"></script>

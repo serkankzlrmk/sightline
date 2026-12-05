@@ -26,8 +26,8 @@
     }
   </style>
   <link rel="stylesheet" href="/static/dist/style.css?v={{ v }}">
-  <link rel="stylesheet" href="/static/connect-shared.css?v=3">
-  <link rel="stylesheet" href="/static/connect-widget.css?v=4">
+  <link rel="stylesheet" href="/static/connect-shared.css?v=4">
+  <link rel="stylesheet" href="/static/connect-widget.css?v=5">
   {% include '_analytics_head.html' %}
 </head>
 <body class="app-shell">
@@ -1259,25 +1259,10 @@
           </button>
         </div>
 
-        <div class="slc-diagram slc-diagram--compact">
-          <div class="slc-node">
-            <span class="slc-node-icon" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            </span>
-            <div><strong>Your assistant</strong><span>Asks Sightline</span></div>
-          </div>
-          <span class="slc-arrow" aria-hidden="true">↔</span>
-          <div class="slc-node slc-node--mid">
-            <span class="slc-node-icon" aria-hidden="true"><img src="/static/logo-signal-horizon.png" alt=""></span>
-            <div><strong>Sightline</strong><span>Read-only lookup</span></div>
-          </div>
-          <span class="slc-arrow" aria-hidden="true">↔</span>
-          <div class="slc-node">
-            <span class="slc-node-icon" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
-            </span>
-            <div><strong>5,000+ reports</strong><span>Cited answers</span></div>
-          </div>
+        <div class="conn-trust-strip">
+          <span><b>Read-only MCP</b> · zero write paths</span>
+          <span><b>Private chats</b> · never logged</span>
+          <span><b>5,060+</b> cited reports</span>
         </div>
         {{ cl.sources_strip(compact=True) }}
       </section>

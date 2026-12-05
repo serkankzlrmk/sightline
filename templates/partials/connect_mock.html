@@ -1,6 +1,6 @@
-{# Stylized, unbranded step illustrations for Connect surfaces.
+{# High-craft, unbranded step previews for Connect surfaces.
    If a matching file exists in static/connect/shots/<key>.(webp|png),
-   the real screenshot is rendered automatically in place of the mockup. #}
+   the real screenshot is rendered automatically in place of the preview. #}
 
 {% macro mock(kind, key, label, mcp_url='') %}
   {% if connect_shots and key in connect_shots %}
@@ -8,107 +8,113 @@
       <img src="/static/connect/shots/{{ connect_shots[key] }}" alt="{{ label }}" loading="lazy">
     </figure>
   {% else %}
-    <figure class="slc-mock slc-mock--{{ kind }}" role="img" aria-label="{{ label }}">
-      <div class="slc-mock-bar" aria-hidden="true">
-        <span class="slc-mock-dots"><i></i><i></i><i></i></span>
-        <span class="slc-mock-wintitle">
-          {%- if kind == 'consent' -%}Sightline authorization
-          {%- elif kind == 'terminal' -%}Terminal
-          {%- elif kind == 'apikey' -%}Sightline · Profile
-          {%- elif kind == 'form' -%}Add custom connector
-          {%- elif kind == 'devmode' -%}Settings · Advanced
-          {%- elif kind == 'keys' -%}Organisation setup
-          {%- else -%}Assistant · Settings
-          {%- endif -%}
-        </span>
-      </div>
-      <div class="slc-mock-body" aria-hidden="true">
-        {% if kind == 'nav' %}
-          <div class="slc-mock-split">
-            <div class="slc-mock-sidebar">
-              <span class="slc-mock-navitem">General</span>
-              <span class="slc-mock-navitem">Profile</span>
-              <span class="slc-mock-navitem is-selected slc-ring">Connectors</span>
-              <span class="slc-mock-navitem">Privacy</span>
-              <span class="slc-mock-navitem">Billing</span>
-            </div>
-            <div class="slc-mock-pane">
-              <div class="slc-mock-skel slc-mock-skel--title"></div>
-              <div class="slc-mock-skel"></div>
-              <div class="slc-mock-skel slc-mock-skel--short"></div>
-              <span class="slc-mock-btn slc-ring">Add custom connector</span>
-            </div>
-          </div>
-        {% elif kind == 'devmode' %}
-          <div class="slc-mock-crumb">Settings › Connectors › <strong>Advanced</strong></div>
-          <div class="slc-mock-toggle-row">
-            <div>
-              <div class="slc-mock-rowtitle">Developer mode</div>
-              <div class="slc-mock-rowsub">Allow custom connectors in your workspace</div>
-            </div>
-            <span class="slc-mock-switch slc-ring"><i></i></span>
-          </div>
-          <div class="slc-mock-pane-foot">
-            <span class="slc-mock-btn">Add custom connector</span>
-          </div>
-        {% elif kind == 'form' %}
-          <div class="slc-mock-field">
-            <span class="slc-mock-label">Name</span>
-            <span class="slc-mock-input">Sightline</span>
-          </div>
-          <div class="slc-mock-field">
-            <span class="slc-mock-label">Connector URL</span>
-            <span class="slc-mock-input slc-mock-input--mono slc-ring">{{ mcp_url or 'https://sightlinehumanitarian.com/mcp' }}</span>
-          </div>
-          <div class="slc-mock-field-row">
-            <div class="slc-mock-field">
-              <span class="slc-mock-label">Authentication</span>
-              <span class="slc-mock-select">OAuth ▾</span>
-            </div>
-            <span class="slc-mock-btn">Connect</span>
-          </div>
-        {% elif kind == 'consent' %}
-          <div class="slc-mock-consent">
-            <div class="slc-mock-consent-head">
-              <span class="slc-mock-logo">S</span>
-              <div>
-                <div class="slc-mock-rowtitle">Connect an AI assistant to Sightline</div>
-                <span class="slc-mock-pill">Read-only access</span>
+    <div class="slc-bezel">
+      <figure class="slc-mock slc-mock--{{ kind }}" role="img" aria-label="{{ label }}">
+        <div class="slc-mock-bar" aria-hidden="true">
+          <span class="slc-mock-dots"><i></i><i></i><i></i></span>
+          <span class="slc-mock-wintitle">
+            {%- if kind == 'consent' -%}sightlinehumanitarian.com/app/consent
+            {%- elif kind == 'terminal' -%}zsh · curl
+            {%- elif kind == 'apikey' -%}Sightline · Profile &amp; Keys
+            {%- elif kind == 'form' -%}New Custom Connector
+            {%- elif kind == 'devmode' -%}Settings / Connectors / Advanced
+            {%- elif kind == 'keys' -%}Organisation OAuth Credentials
+            {%- else -%}Assistant · Settings
+            {%- endif -%}
+          </span>
+        </div>
+        <div class="slc-mock-body" aria-hidden="true">
+          {% if kind == 'nav' %}
+            <div class="slc-mock-split">
+              <div class="slc-mock-sidebar">
+                <span class="slc-mock-navitem">General</span>
+                <span class="slc-mock-navitem">Account</span>
+                <span class="slc-mock-navitem is-selected slc-ring">Connectors</span>
+                <span class="slc-mock-navitem">Privacy</span>
+              </div>
+              <div class="slc-mock-pane">
+                <div class="slc-mock-pane-title">Connected tools</div>
+                <div class="slc-mock-pane-desc">Add remote MCP servers to query external data during chat.</div>
+                <div class="slc-mock-pane-row">
+                  <span class="slc-mock-mini-dot"></span>
+                  <span>No custom connectors yet</span>
+                </div>
+                <span class="slc-mock-btn slc-ring">+ Add custom connector</span>
               </div>
             </div>
-            <div class="slc-mock-skel"></div>
-            <div class="slc-mock-consent-actions">
-              <span class="slc-mock-btn-ghost">Deny</span>
-              <span class="slc-mock-btn slc-ring">Allow access</span>
+          {% elif kind == 'devmode' %}
+            <div class="slc-mock-crumb">Settings / Connectors / <strong>Advanced</strong></div>
+            <div class="slc-mock-toggle-row">
+              <div>
+                <div class="slc-mock-rowtitle">Developer mode</div>
+                <div class="slc-mock-rowsub">Enable custom MCP connectors in this workspace</div>
+              </div>
+              <span class="slc-mock-switch slc-ring"><i></i></span>
             </div>
-          </div>
-        {% elif kind == 'keys' %}
-          <div class="slc-mock-field">
-            <span class="slc-mock-label">Client ID (from your Sightline admin)</span>
-            <span class="slc-mock-input slc-mock-input--mono slc-ring">sl_org_••••••••••••</span>
-          </div>
-          <div class="slc-mock-field">
-            <span class="slc-mock-label">Client secret</span>
-            <span class="slc-mock-input slc-mock-input--mono">••••••••••••••••••••</span>
-          </div>
-        {% elif kind == 'apikey' %}
-          <div class="slc-mock-crumb">Sightline App › Profile › <strong>API keys</strong></div>
-          <div class="slc-mock-toggle-row">
-            <div>
-              <div class="slc-mock-rowtitle">Personal API key</div>
-              <div class="slc-mock-rowsub">Prefix sk_sl_… · shown once on creation</div>
+            <div class="slc-mock-pane-foot">
+              <span class="slc-mock-btn">+ Add custom connector</span>
             </div>
-            <span class="slc-mock-btn slc-ring">Create key</span>
-          </div>
-        {% elif kind == 'terminal' %}
-          <div class="slc-mock-code">
-            <span>curl -X POST {{ mcp_url or 'https://sightlinehumanitarian.com/mcp' }} \</span>
-            <span>  -H "Authorization: Bearer sk_sl_…" \</span>
-            <span>  -H "Accept: application/json" \</span>
-            <span>  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</span>
-          </div>
-        {% endif %}
-      </div>
-    </figure>
+          {% elif kind == 'form' %}
+            <div class="slc-mock-field">
+              <span class="slc-mock-label">Connector name</span>
+              <span class="slc-mock-input">Sightline</span>
+            </div>
+            <div class="slc-mock-field">
+              <span class="slc-mock-label">Server URL</span>
+              <span class="slc-mock-input slc-mock-input--mono slc-ring">{{ mcp_url or 'https://sightlinehumanitarian.com/mcp' }}</span>
+            </div>
+            <div class="slc-mock-field-row">
+              <div class="slc-mock-field">
+                <span class="slc-mock-label">Authentication</span>
+                <span class="slc-mock-select">OAuth 2.1 (Recommended)</span>
+              </div>
+              <span class="slc-mock-btn">Connect</span>
+            </div>
+          {% elif kind == 'consent' %}
+            <div class="slc-mock-consent">
+              <div class="slc-mock-consent-head">
+                <span class="slc-mock-logo">
+                  <img src="/static/logo-signal-horizon.png" alt="">
+                </span>
+                <div>
+                  <div class="slc-mock-rowtitle">Connect your assistant to Sightline</div>
+                  <div class="slc-mock-rowsub">Read-only access · chats stay private</div>
+                </div>
+              </div>
+              <div class="slc-mock-scope-line">Read cited reports, indicators and country briefs</div>
+              <div class="slc-mock-consent-actions">
+                <span class="slc-mock-btn-ghost">Deny</span>
+                <span class="slc-mock-btn slc-ring">Allow access</span>
+              </div>
+            </div>
+          {% elif kind == 'keys' %}
+            <div class="slc-mock-field">
+              <span class="slc-mock-label">OAuth Client ID</span>
+              <span class="slc-mock-input slc-mock-input--mono slc-ring">sl_org_9f2a8c4e1b70</span>
+            </div>
+            <div class="slc-mock-field">
+              <span class="slc-mock-label">OAuth Client Secret</span>
+              <span class="slc-mock-input slc-mock-input--mono">••••••••••••••••••••••••</span>
+            </div>
+          {% elif kind == 'apikey' %}
+            <div class="slc-mock-crumb">Sightline / Profile / <strong>API keys</strong></div>
+            <div class="slc-mock-toggle-row">
+              <div>
+                <div class="slc-mock-rowtitle">Personal bearer key</div>
+                <div class="slc-mock-rowsub">Prefix sk_sl_… · shown once on creation</div>
+              </div>
+              <span class="slc-mock-btn slc-ring">Create key</span>
+            </div>
+          {% elif kind == 'terminal' %}
+            <div class="slc-mock-code">
+              <span><em class="slc-tok-cmd">curl</em> -X POST {{ mcp_url or 'https://sightlinehumanitarian.com/mcp' }} \</span>
+              <span>  -H <em class="slc-tok-str">"Authorization: Bearer sk_sl_…"</em> \</span>
+              <span>  -H <em class="slc-tok-str">"Accept: application/json"</em> \</span>
+              <span>  -d <em class="slc-tok-str">'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</em></span>
+            </div>
+          {% endif %}
+        </div>
+      </figure>
+    </div>
   {% endif %}
 {% endmacro %}
