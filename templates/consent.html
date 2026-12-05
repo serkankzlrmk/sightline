@@ -52,6 +52,13 @@
     <p class="note" id="consent-signed" hidden>
       Signed in as <b id="consent-email">your account</b>.
     </p>
+    <form class="email-form" id="consent-email-form" hidden>
+      <label for="consent-email-input">Email</label>
+      <input id="consent-email-input" type="email" name="email" autocomplete="username" required>
+      <label for="consent-password-input">Password</label>
+      <input id="consent-password-input" type="password" name="password" autocomplete="current-password" required>
+      <button class="allow" id="consent-email-submit" type="submit">Sign in with email</button>
+    </form>
     <div class="actions">
       <button class="allow" id="consent-signin" type="button">Sign in with Google</button>
     </div>

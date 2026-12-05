@@ -67,6 +67,18 @@ def test_consent_page_uses_external_script_for_csp(client, oauth_db):
     assert "dataset.consentReq" in static.data.decode()
 
 
+def test_consent_page_has_email_password_signin(client, oauth_db):
+    """OpenAI reviewers sign in with email/password (2FA-free demo account)."""
+    request_id, _ = _pending_request(oauth_db)
+    html = client.get(f"/app/consent?req={request_id}").data.decode()
+    assert 'id="consent-email-form"' in html
+    assert 'id="consent-email-input"' in html
+    assert 'id="consent-password-input"' in html
+    js = client.get("/static/consent.js").data.decode()
+    assert "signInWithEmailAndPassword" in js
+    assert "consent-email-form" in js
+
+
 def test_consent_page_marks_invalid_requests_without_script(client, oauth_db):
     html = client.get("/app/consent?req=expired").data.decode()
     assert 'data-consent-req=""' in html

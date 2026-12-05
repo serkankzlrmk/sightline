@@ -16,6 +16,9 @@ const apiPath = body.dataset.consentApi || '/api/oauth/consent';
 const allowBtn = document.getElementById('allow');
 const denyBtn = document.getElementById('deny');
 const signinBtn = document.getElementById('consent-signin');
+const emailForm = document.getElementById('consent-email-form');
+const emailInput = document.getElementById('consent-email-input');
+const passwordInput = document.getElementById('consent-password-input');
 const signedBox = document.getElementById('consent-signed');
 const signedEmail = document.getElementById('consent-email');
 const statusEl = document.getElementById('consent-status');
@@ -70,6 +73,7 @@ if (!reqId || !allowBtn || !denyBtn) {
     if (allowBtn) allowBtn.disabled = !hasToken;
     if (denyBtn) denyBtn.disabled = false;
     if (signinBtn) signinBtn.hidden = hasToken;
+    if (emailForm) emailForm.hidden = hasToken;
     if (signedBox) {
       const user = firebaseAuth && firebaseAuth.currentUser;
       signedBox.hidden = !hasToken;
@@ -179,7 +183,43 @@ if (!reqId || !allowBtn || !denyBtn) {
     }
   }
 
-  signinBtn && signinBtn.addEventListener('click', signIn);
+  async function signInWithEmail(event) {
+    event.preventDefault();
+    clearError();
+    setStatus('Signing in…');
+    try {
+      const auth = await loadFirebase();
+      if (!auth) {
+        showError('Sign-in is not available on this page.', { href: '/app', label: 'Open the app' });
+        setStatus('');
+        return;
+      }
+      const mod = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
+      const result = await mod.signInWithEmailAndPassword(auth, emailInput.value.trim(), passwordInput.value);
+      const fresh = await result.user.getIdToken();
+      try {
+        localStorage.setItem('id_token', fresh);
+      } catch {
+        /* private mode */
+      }
+      clearError();
+      setStatus('Signed in. Choose Allow access.');
+      refreshSignedState();
+      if (signedEmail && result.user.email) signedEmail.textContent = result.user.email;
+    } catch (err) {
+      setStatus('');
+      const code = (err && err.code) || '';
+      if (/invalid-credential|wrong-password|user-not-found|invalid-login-credentials/i.test(code)) {
+        showError('Wrong email or password. Use the credentials provided for review, or sign in with Google.');
+        return;
+      }
+      showError('Email sign-in failed (' + (code || 'error') + ').');
+    }
+  }
+
+  emailForm && emailForm.addEventListener('submit', signInWithEmail);
+
+    signinBtn && signinBtn.addEventListener('click', signIn);
   allowBtn.addEventListener('click', function () {
     decide('allow');
   });

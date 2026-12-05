@@ -17,12 +17,17 @@ import re
 from typing import Literal
 
 from mcp.server.fastmcp import Context
+from mcp.types import ToolAnnotations
 
 from mcp_server import audit, quota
 from mcp_server.identity import context_identity
 from mcp_server.settings import Settings
 
 logger = logging.getLogger(__name__)
+
+# OpenAI app review: tools are read-only and closed-world; without explicit
+# annotations the scanner treats them as potentially destructive.
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
 Donor = Literal["ECHO", "USAID", "OCHA", "Generic", "USAID_BHA", "OCHA_CBPF"]
 
@@ -272,11 +277,12 @@ def citation_audit(text: str) -> dict:
 
 def register(app, settings: Settings) -> None:
     @app.tool(
+        annotations=READ_ONLY,
         description=(
             "Get a donor proposal template (section structure + word limits). Use it before "
             "drafting a proposal section so the structure matches the donor's expectations. "
             "Templates are rule-based data, not model output."
-        )
+        ),
     )
     def get_proposal_template(ctx: Context, donor: Donor = "ECHO") -> str:
         """Args:
@@ -319,13 +325,14 @@ def register(app, settings: Settings) -> None:
         return json.dumps(payload, ensure_ascii=False)
 
     @app.tool(
+        annotations=READ_ONLY,
         description=(
             "Score a draft SITREP end-to-end: structural coverage via Sightline's SITREP eval "
             "harness plus citation discipline (every number needs a source). Returns the combined "
             "score (0-100), both components, the uncited sentences to fix and a pass flag "
             "(>=70 and citations >=80). Pass sources_json with the URLs you used so the citation "
             "checks can verify them. Only scores are stored — never the draft text."
-        )
+        ),
     )
     def score_sitrep_draft(ctx: Context, text: str, sources_json: str = "") -> str:
         """Args:
@@ -395,12 +402,13 @@ def register(app, settings: Settings) -> None:
             return json.dumps({"ok": False, "error": f"scoring failed: {type(exc).__name__}"})
 
     @app.tool(
+        annotations=READ_ONLY,
         description=(
             "Check a draft SITREP for citation discipline: every sentence containing a number "
             "must carry a citation ([n] or a URL). Returns the uncited sentences, a citation "
             "ratio and a pass/fail score (>=80). Run it on the draft before delivering it; fix "
             "flagged sentences rather than deleting the numbers."
-        )
+        ),
     )
     def check_sitrep_citations(ctx: Context, text: str) -> str:
         """Args:
@@ -417,13 +425,14 @@ def register(app, settings: Settings) -> None:
         return json.dumps({"ok": True, **result}, ensure_ascii=False)
 
     @app.tool(
+        annotations=READ_ONLY,
         description=(
             "Rule-based SMART assessment of proposed indicators. Pass a list of indicators "
             "(JSON array with text/baseline/target/timeframe) and get per-indicator pass/fail "
             "for Specific, Measurable, Achievable, Relevant, Time-bound with reasons. "
             "No model is used — use this to self-check before submitting a proposal. "
             "If you need judgement on wording, ask the user's model to critique the text."
-        )
+        ),
     )
     def check_smart_indicators(ctx: Context, indicators_json: str) -> str:
         """Args:
@@ -454,11 +463,12 @@ def register(app, settings: Settings) -> None:
         return json.dumps(result, ensure_ascii=False)
 
     @app.tool(
+        annotations=READ_ONLY,
         description=(
             "Rule-based consistency check across proposal sections: duplicate/conflicting "
             "numbers, implausible date spreads and mismatched totals. Pass a JSON object of "
             "section name -> text. Use it as a last pass before sharing a draft."
-        )
+        ),
     )
     def check_section_consistency(ctx: Context, sections_json: str) -> str:
         """Args:

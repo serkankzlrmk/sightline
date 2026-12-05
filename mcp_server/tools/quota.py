@@ -11,6 +11,9 @@ from __future__ import annotations
 import json
 
 from mcp.server.fastmcp import Context
+from mcp.types import ToolAnnotations
+
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
 from mcp_server import quota as quota_store
 from mcp_server.identity import context_identity
@@ -19,11 +22,12 @@ from mcp_server.settings import Settings
 
 def register(app, settings: Settings) -> None:
     @app.tool(
+        annotations=READ_ONLY,
         description=(
             "Show this connection's Sightline tier, remaining daily quota for indexed "
             "and live tools, and whether bring-your-own-key is active. Use this when the "
             "user asks how much they can query today, or before heavy research batches."
-        )
+        ),
     )
     def get_quota_status(ctx: Context) -> str:
         uid, _client, tier, byok = context_identity(ctx, settings)

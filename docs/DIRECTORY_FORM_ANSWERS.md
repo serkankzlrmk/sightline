@@ -106,6 +106,7 @@ database and MCP state backed up nightly with a documented restore procedure.
 | Item | Value |
 |---|---|
 | Reviewer key | issued privately (uid `directory-reviewer`, key id 19, `sightline:read`) |
+| Reviewer demo account (email/password, no 2FA) | `reviewer@sightlinehumanitarian.com` · password issued privately · tier `verified_org` |
 | Endpoint | https://sightlinehumanitarian.com/mcp |
 | Header | `Authorization: Bearer sk_sl_…` + `Accept: application/json` |
 
