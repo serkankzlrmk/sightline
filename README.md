@@ -38,6 +38,13 @@ donor-compliance-aware Proposal Studio.
 
 ---
 
+## Published elsewhere
+
+- **Official MCP Registry:** [`io.github.serkankzlrmk/sightline`](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.serkankzlrmk/sightline) — status **active**
+- **Gemini CLI extension gallery:** `gemini extensions install https://github.com/serkankzlrmk/sightline`
+- **ChatGPT plugin (MCP directory):** in review
+- **Claude:** add `https://sightlinehumanitarian.com/mcp` as a custom connector
+
 ## Quick Start
 
 ```bash
