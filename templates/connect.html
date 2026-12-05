@@ -126,6 +126,7 @@
       gap: 52px;
       align-items: center;
     }
+    .hero-grid > * { min-width: 0; }
     .hero-kicker {
       display: inline-block;
       font-size: 12.5px;
@@ -217,6 +218,8 @@
       display: inline-flex;
       align-items: center;
       gap: 8px;
+      min-width: 0;
+      overflow-wrap: anywhere;
       font-family: 'JetBrains Mono', ui-monospace, monospace;
       font-size: 11.5px;
       font-weight: 600;
@@ -254,17 +257,18 @@
     }
     .stage-tool {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 8px 12px;
+      gap: 4px 8px;
+      padding: 9px 12px;
       border-radius: 8px;
       background: #0B1526;
       color: #E2E8F0;
       font-family: 'JetBrains Mono', ui-monospace, monospace;
       font-size: 11.5px;
     }
-    .stage-tool code { color: #7DD3FC; font: inherit; min-width: 0; }
+    .stage-tool code { color: #7DD3FC; font: inherit; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
     .stage-tool span { color: #94A3B8; font-size: 10.5px; white-space: nowrap; flex-shrink: 0; }
     .stage-ans {
       font-size: 13.5px;
@@ -795,8 +799,8 @@
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
     @media (max-width: 980px) {
-      .hero-grid { grid-template-columns: 1fr; gap: 36px; }
-      .workbench { grid-template-columns: 1fr; gap: 24px; }
+      .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+      .workbench { grid-template-columns: minmax(0, 1fr); gap: 24px; }
       .tabs { position: static; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .tabs button { border: 1px solid #E5E9F0; }
       .workbench-stage { padding-left: 0; border-left: 0; }
@@ -805,7 +809,7 @@
       .pipeline-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .pipe-step { border-right: 0; border-bottom: 1px solid #E5E9F0; padding: 20px 0; }
       .pipe-step:not(:first-child) { padding-left: 0; }
-      .split-lower, .faq-split, .diff-grid { grid-template-columns: 1fr; gap: 28px; }
+      .split-lower, .faq-split, .diff-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
     }
     @media (max-width: 640px) {
       .topbar { padding: 0 16px; }
@@ -813,8 +817,10 @@
       .container { padding: 0 16px; }
       .band { padding: 48px 0; }
       .hero-band { padding: 32px 0 44px; }
-      .tabs { grid-template-columns: 1fr; }
-      .bento-two, .field-row, .pipeline-grid { grid-template-columns: 1fr; }
+      .cta-row .slc-btn { flex: 1 1 auto; }
+      .url-chip { width: 100%; }
+      .tabs { grid-template-columns: minmax(0, 1fr); }
+      .bento-two, .field-row, .pipeline-grid { grid-template-columns: minmax(0, 1fr); }
       .bento-third { grid-column: span 12; }
       footer { padding: 24px 16px 36px; }
       .footer-tag { margin-left: 0; }
@@ -911,7 +917,7 @@
     <div class="container">
       <div class="sec-head">
         <h2 id="setup-title">Connect in 3 steps</h2>
-        <p>Select your assistant on the left. Same read-only endpoint, four ways in.</p>
+        <p>Choose your assistant below. Same read-only endpoint, four ways in.</p>
       </div>
 
       <div class="workbench">

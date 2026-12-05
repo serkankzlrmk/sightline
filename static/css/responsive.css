@@ -830,6 +830,7 @@ body.sidebar-hidden .db-header {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 2px;
   background: none;
   border: none;
@@ -839,8 +840,13 @@ body.sidebar-hidden .db-header {
   padding: 4px 0;
   cursor: pointer;
   transition: color var(--transition-fast);
-  min-width: 56px;
+  min-width: 44px;
+  min-height: 44px;
 }
+.mobile-user-fallback { display: none; }
+#mobile-user-photo[style*="display: none"] + .mobile-user-fallback,
+#mobile-user-photo[style*="display:none"] + .mobile-user-fallback,
+#mobile-user-photo[src=""] + .mobile-user-fallback { display: block; }
 .mobile-tab svg { transition: transform var(--transition-fast); }
 .mobile-tab.active {
   color: var(--primary);
@@ -961,8 +967,12 @@ body.sidebar-hidden .db-header {
   :root { --nav-h: 0px; }
 
   .mobile-tab-bar { padding: 4px 0 env(safe-area-inset-bottom, 6px); }
-  .mobile-tab { font-size: 9px; min-width: 48px; }
+  .mobile-tab { font-size: 9px; min-width: 44px; min-height: 44px; }
   .mobile-tab svg { width: 20px; height: 20px; }
+  .mobile-user-fallback { display: none; }
+  #mobile-user-photo[style*="display: none"] + .mobile-user-fallback,
+  #mobile-user-photo[style*="display:none"] + .mobile-user-fallback,
+  #mobile-user-photo[src=""] + .mobile-user-fallback { display: block; }
 
   /* Auth */
   .auth-overlay { flex-direction: column; }
