@@ -128,3 +128,110 @@ def test_connect_widget_assets_are_served(client):
 def test_landing_links_to_connect(client):
     html = client.get("/").data.decode()
     assert 'href="/connect"' in html
+
+
+def test_connect_page_shows_listing_review_badge(client):
+    html = client.get("/connect").data.decode()
+    assert "Directory listing in review" in html
+
+
+def test_connect_page_has_faq_and_explainer(client):
+    html = client.get("/connect").data.decode()
+    assert "<details" in html
+    assert "Can Sightline see my conversations?" in html
+    assert "Illustrative example" in html
+
+
+def test_connect_mockups_render_without_shots(client):
+    html = client.get("/connect").data.decode()
+    assert "slc-mock" in html
+    assert "aria-label=" in html
+
+
+def test_app_modal_is_a_wizard(client):
+    html = client.get("/app").data.decode()
+    assert 'data-conn-screen="pick"' in html
+    assert "data-conn-next" in html
+    assert "data-conn-back" in html
+    assert 'data-conn-step="1"' in html
+
+
+def test_consent_template_keeps_ids():
+    from flask import render_template
+
+    import server
+
+    with server.app.test_request_context():
+        html = render_template(
+            "consent.html",
+            valid=True,
+            client_name="Claude",
+            scopes=["sightline:read"],
+            req_id="x",
+            message="",
+        )
+    for elem_id in (
+        "allow",
+        "deny",
+        "consent-signin",
+        "consent-email-form",
+        "consent-email-input",
+        "consent-password-input",
+        "consent-email-submit",
+        "consent-signed",
+        "consent-email",
+        "consent-status",
+        "consent-error",
+    ):
+        assert f'id="{elem_id}"' in html
+    assert "data-consent-api" in html
+    assert "/static/consent.js" in html
+    assert "Allow access" in html
+
+
+def test_connect_shot_slot_used_when_file_present(client, monkeypatch):
+    import blueprints.main_bp as main_bp
+
+    orig = main_bp._connect_context
+
+    def _with_shot():
+        ctx = orig()
+        ctx["connect_shots"] = dict(ctx["connect_shots"], **{"claude-1": "claude-1.webp"})
+        return ctx
+
+    monkeypatch.setattr(main_bp, "_connect_context", _with_shot)
+    html = client.get("/connect").data.decode()
+    assert "/static/connect/shots/claude-1" in html
+
+
+def test_connect_page_renders_platform_logos_and_sources(client):
+    html = client.get("/connect").data.decode()
+    for token in (
+        "slc-brand-tile--claude",
+        "slc-brand-tile--chatgpt",
+        "slc-brand-tile--gemini",
+        "slc-works",
+        "slc-sources-grid",
+        "ReliefWeb",
+        "HDX",
+        "UNHCR",
+        "IOM DTM",
+        "IDMC",
+        "WHO",
+        "GDACS",
+        "World Bank",
+        "no official partnership or endorsement is implied",
+    ):
+        assert token in html
+
+
+def test_app_modal_renders_platform_logos_and_compact_sources(client):
+    html = client.get("/app").data.decode()
+    for token in (
+        "slc-brand-tile--claude",
+        "slc-brand-tile--chatgpt",
+        "slc-brand-tile--gemini",
+        "slc-sources-compact",
+        "no endorsement implied",
+    ):
+        assert token in html

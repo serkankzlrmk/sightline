@@ -213,3 +213,36 @@ def test_consent_approval_records_admin_tier(client, oauth_db, monkeypatch):
     assert decision.allowed is True
     assert decision.tier == mcp_quota.TIER_ADMIN
     assert decision.limit == 10**9
+
+
+def test_consent_page_prioritizes_google_signin_and_assistant_bridge(client, oauth_db):
+    """Google Sign-In must sit above the secondary email form with clear guidance and assistant branding."""
+    request_id, _ = _pending_request(oauth_db)
+    html = client.get(f"/app/consent?req={request_id}").data.decode()
+
+    assert 'id="consent-auth-box"' in html
+    assert 'id="consent-step-signin"' in html
+    assert 'id="consent-step-allow"' in html
+    assert 'id="consent-action-hint"' in html
+    assert html.index('id="consent-signin"') < html.index('id="consent-email-form"')
+    assert "Sign in with Google" in html
+    assert "no separate registration or password needed" in html
+    assert "free account is created automatically" in html
+    assert "slc-brand-tile--claude" in html
+    assert "localStorage" not in html
+    assert "—" not in html
+
+    # Sightline White & Blue tokens serve on shared stylesheet and consent styling.
+    assert "#0066D6" in html
+    shared_css = client.get("/static/connect-shared.css").data.decode()
+    assert "--slc-accent-strong: #0066D6;" in shared_css
+    assert "--slc-bg: #F5F5F7;" in shared_css
+
+    # Also verify ChatGPT branding switches the assistant tile.
+    cgpt = oauth_db.register_client("ChatGPT", ["https://chatgpt.com/connector_platform_oauth_redirect"])
+    cgpt_req = oauth_db.create_request(
+        cgpt.client_id, "https://chatgpt.com/connector_platform_oauth_redirect", [SCOPE], "ch_123", "st_1"
+    )
+    cgpt_html = client.get(f"/app/consent?req={cgpt_req}").data.decode()
+    assert "ChatGPT" in cgpt_html
+    assert "slc-brand-tile--chatgpt" in cgpt_html

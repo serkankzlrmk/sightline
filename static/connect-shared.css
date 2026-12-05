@@ -1,0 +1,1120 @@
+/* Shared tokens & components for all Sightline Connect surfaces (.slc).
+   Strictly scoped under .slc / .slc-* so nothing leaks into the main SPA.
+   Aligned with Sightline's crisp white & Sightline Blue system (base.css). */
+
+.slc {
+  --slc-bg: #F5F5F7;
+  --slc-panel: #FFFFFF;
+  --slc-sunken: #F8FAFC;
+  --slc-line: #E5E7EB;
+  --slc-line-strong: #D1D5DB;
+  --slc-text: #1D1D1F;
+  --slc-muted: #525866;
+  --slc-faint: #6E6E73;
+  --slc-accent: #007AFF;
+  --slc-accent-strong: #0066D6;
+  --slc-accent-strong-hover: #0055B3;
+  --slc-accent-ink: #0055B3;
+  --slc-accent-soft: #EBF5FF;
+  --slc-accent-line: rgba(0, 122, 255, 0.30);
+  --slc-ok: #15803D;
+  --slc-ok-soft: #F0FDF4;
+  --slc-ok-line: #BBF7D0;
+  --slc-warn: #9A5B13;
+  --slc-warn-soft: #FFFBEB;
+  --slc-warn-line: #FDE68A;
+  --slc-code-bg: #F8FAFC;
+  --slc-code-line: #E2E8F0;
+  --slc-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.04);
+  --slc-shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+  font-family: 'Outfit', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--slc-text);
+}
+
+.slc *, .slc *::before, .slc *::after {
+  box-sizing: border-box;
+}
+
+/* ── Buttons ───────────────────────────────────────────────────────────── */
+.slc .slc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 10px 18px;
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  text-decoration: none;
+  transition: transform 0.12s cubic-bezier(0.32, 0.72, 0, 1), background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.slc .slc-btn:focus-visible,
+.slc .slc-copy:focus-visible {
+  outline: 2px solid var(--slc-accent);
+  outline-offset: 2px;
+}
+
+.slc .slc-btn:active {
+  transform: scale(0.97);
+}
+
+.slc .slc-btn-primary {
+  background: var(--slc-accent-strong);
+  color: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(0, 85, 179, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.slc .slc-btn-primary:hover {
+  background: var(--slc-accent-strong-hover);
+  color: #FFFFFF;
+  text-decoration: none;
+}
+
+.slc .slc-btn-ghost {
+  background: var(--slc-panel);
+  color: var(--slc-text);
+  border-color: var(--slc-line-strong);
+}
+
+.slc .slc-btn-ghost:hover {
+  border-color: var(--slc-accent);
+  color: var(--slc-accent-ink);
+  text-decoration: none;
+}
+
+.slc .slc-btn[hidden] {
+  display: none;
+}
+
+.slc .slc-copy {
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line-strong);
+  color: var(--slc-accent-ink);
+  border-radius: 10px;
+  padding: 10px 15px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.slc .slc-copy:hover {
+  border-color: var(--slc-accent);
+  background: var(--slc-accent-soft);
+}
+
+.slc .slc-copy:active {
+  transform: scale(0.97);
+}
+
+.slc .slc-copy.is-done {
+  background: var(--slc-ok-soft);
+  border-color: var(--slc-ok-line);
+  color: var(--slc-ok);
+}
+
+/* ── Badges ────────────────────────────────────────────────────────────── */
+.slc .slc-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  border: 1px solid var(--slc-line);
+  background: var(--slc-sunken);
+  color: var(--slc-muted);
+  white-space: nowrap;
+}
+
+.slc .slc-badge--warn {
+  background: var(--slc-warn-soft);
+  border-color: var(--slc-warn-line);
+  color: var(--slc-warn);
+}
+
+.slc .slc-badge--ok {
+  background: var(--slc-ok-soft);
+  border-color: var(--slc-ok-line);
+  color: var(--slc-ok);
+}
+
+/* ── Notes & Callouts ──────────────────────────────────────────────────── */
+.slc .slc-note {
+  margin: 0 0 14px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--slc-muted);
+}
+
+.slc .slc-note--callout {
+  background: var(--slc-warn-soft);
+  border: 1px solid var(--slc-warn-line);
+  color: var(--slc-warn);
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 13.5px;
+}
+
+.slc .slc-note--sub {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--slc-line);
+}
+
+.slc .slc-dir-cta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.slc .slc-dir-cta .slc-note {
+  margin: 0;
+}
+
+.slc .slc-callout {
+  margin-top: 16px;
+  background: var(--slc-sunken);
+  border: 1px solid var(--slc-line);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.slc .slc-callout-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 13.5px;
+}
+
+.slc .slc-callout code {
+  display: block;
+  overflow-x: auto;
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-code-line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12.5px;
+  color: var(--slc-text);
+}
+
+/* ── URL / input field ─────────────────────────────────────────────────── */
+.slc .slc-field {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.slc .slc-field input {
+  flex: 1;
+  min-width: 210px;
+  background: var(--slc-sunken);
+  border: 1px solid var(--slc-line-strong);
+  border-radius: 10px;
+  color: var(--slc-text);
+  padding: 10px 12px;
+  font: 13px 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.slc .slc-field input:focus {
+  outline: 2px solid var(--slc-accent-line);
+  border-color: var(--slc-accent);
+}
+
+/* ── Step list (2-column on page, dashed vertical rail) ────────────────── */
+.slc .slc-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 22px;
+}
+
+.slc .slc-step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 28px;
+  align-items: center;
+  position: relative;
+}
+
+.slc .slc-step-text {
+  position: relative;
+  padding-left: 42px;
+}
+
+.slc .slc-step-num {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  background: var(--slc-accent-soft);
+  border: 1px solid var(--slc-accent-line);
+  color: var(--slc-accent-ink);
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.slc .slc-step:not(:last-child) .slc-step-text::after {
+  content: '';
+  position: absolute;
+  left: 13px;
+  top: 34px;
+  bottom: -24px;
+  width: 0;
+  border-left: 1px solid var(--slc-line);
+}
+
+.slc .slc-step-text h3 {
+  margin: 2px 0 4px;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--slc-text);
+  outline: none;
+}
+
+.slc .slc-step-text p {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--slc-muted);
+}
+
+.slc .slc-step-text strong {
+  color: var(--slc-text);
+  font-weight: 600;
+}
+
+.slc .slc-step-text code {
+  background: var(--slc-code-bg);
+  border: 1px solid var(--slc-code-line);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12.5px;
+  color: var(--slc-accent-ink);
+}
+
+.slc .slc-step-media {
+  min-width: 0;
+}
+
+.slc .slc-steps--text .slc-step {
+  grid-template-columns: 1fr;
+}
+
+/* ── Stylized HTML/CSS mockups & real screenshot slot ──────────────────── */
+.slc .slc-shot {
+  margin: 0;
+}
+
+.slc .slc-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+  border: 1px solid var(--slc-line);
+  background: var(--slc-sunken);
+}
+
+.slc .slc-mock {
+  margin: 0;
+  aspect-ratio: 16 / 10;
+  border-radius: 12px;
+  border: 1px solid var(--slc-line);
+  background: var(--slc-sunken);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--slc-text);
+  user-select: none;
+}
+
+.slc .slc-mock-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  background: var(--slc-panel);
+  border-bottom: 1px solid var(--slc-line);
+}
+
+.slc .slc-mock-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.slc .slc-mock-dots i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--slc-line-strong);
+}
+
+.slc .slc-mock-wintitle {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--slc-muted);
+}
+
+.slc .slc-mock-body {
+  flex: 1;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  min-height: 0;
+}
+
+.slc .slc-mock-split {
+  display: grid;
+  grid-template-columns: 0.85fr 1.35fr;
+  gap: 10px;
+  height: 100%;
+}
+
+.slc .slc-mock-sidebar {
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line);
+  border-radius: 8px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.slc .slc-mock-navitem {
+  padding: 4px 7px;
+  border-radius: 6px;
+  color: var(--slc-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.slc .slc-mock-navitem.is-selected {
+  background: var(--slc-accent-soft);
+  color: var(--slc-accent-ink);
+  font-weight: 700;
+}
+
+.slc .slc-mock-pane {
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  align-items: flex-start;
+}
+
+.slc .slc-mock-skel {
+  width: 100%;
+  height: 7px;
+  border-radius: 6px;
+  background: var(--slc-sunken);
+}
+
+.slc .slc-mock-skel--title {
+  width: 52%;
+  height: 9px;
+  background: var(--slc-line);
+}
+
+.slc .slc-mock-skel--short {
+  width: 68%;
+  margin-bottom: auto;
+}
+
+.slc .slc-mock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--slc-accent-strong);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.slc .slc-mock-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line-strong);
+  color: var(--slc-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.slc .slc-mock-crumb {
+  font-size: 11px;
+  color: var(--slc-muted);
+}
+
+.slc .slc-mock-crumb strong {
+  color: var(--slc-text);
+}
+
+.slc .slc-mock-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.slc .slc-mock-rowtitle {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--slc-text);
+}
+
+.slc .slc-mock-rowsub {
+  font-size: 10.5px;
+  color: var(--slc-muted);
+  margin-top: 2px;
+}
+
+.slc .slc-mock-switch {
+  width: 34px;
+  height: 20px;
+  border-radius: 9999px;
+  background: var(--slc-accent);
+  padding: 2px;
+  display: inline-flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.slc .slc-mock-switch i {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+}
+
+.slc .slc-mock-pane-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.slc .slc-mock-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+}
+
+.slc .slc-mock-field-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.slc .slc-mock-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--slc-muted);
+}
+
+.slc .slc-mock-input,
+.slc .slc-mock-select {
+  display: block;
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line-strong);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 11px;
+  color: var(--slc-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slc .slc-mock-input--mono {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+}
+
+.slc .slc-mock-consent {
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line);
+  border-radius: 10px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.slc .slc-mock-consent-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.slc .slc-mock-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--slc-accent-strong);
+  color: #FFFFFF;
+  font-weight: 700;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.slc .slc-mock-pill {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  background: var(--slc-ok-soft);
+  border: 1px solid var(--slc-ok-line);
+  color: var(--slc-ok);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.slc .slc-mock-consent-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.slc .slc-mock--terminal .slc-mock-body {
+  background: #0F172A;
+  color: #E2E8F0;
+}
+
+.slc .slc-mock-code {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10px;
+  line-height: 1.45;
+  overflow: hidden;
+}
+
+.slc .slc-mock-code span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slc .slc-ring {
+  outline: 2px solid var(--slc-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.12);
+}
+
+/* ── "What is this?" 3-node diagram ────────────────────────────────────── */
+.slc .slc-diagram {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.slc .slc-node {
+  flex: 1;
+  background: var(--slc-sunken);
+  border: 1px solid var(--slc-line);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.slc .slc-node--mid {
+  background: var(--slc-panel);
+  border-color: var(--slc-accent-line);
+}
+
+.slc .slc-node-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line);
+  color: var(--slc-accent-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.slc .slc-node-icon img {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+
+.slc .slc-node strong {
+  display: block;
+  font-size: 14px;
+  color: var(--slc-text);
+  line-height: 1.25;
+}
+
+.slc .slc-node span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--slc-muted);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.slc .slc-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--slc-faint);
+  font-size: 16px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.slc .slc-diagram--compact .slc-node {
+  padding: 9px 10px;
+  gap: 8px;
+}
+
+.slc .slc-diagram--compact .slc-node-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+
+.slc .slc-diagram--compact .slc-node-icon img {
+  width: 16px;
+  height: 16px;
+}
+
+.slc .slc-diagram--compact .slc-node strong {
+  font-size: 12px;
+}
+
+.slc .slc-diagram--compact .slc-node span {
+  font-size: 11px;
+}
+
+/* ── Before / After comparison cards ───────────────────────────────────── */
+.slc .slc-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.slc .slc-compare-card {
+  background: var(--slc-sunken);
+  border: 1px solid var(--slc-line);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.slc .slc-compare-card--after {
+  background: var(--slc-panel);
+  border-color: var(--slc-accent-line);
+  box-shadow: 0 2px 10px rgba(0, 102, 214, 0.06);
+}
+
+.slc .slc-compare-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--slc-text);
+}
+
+.slc .slc-bubble {
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.slc .slc-bubble--user {
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line);
+  color: var(--slc-muted);
+  font-size: 12.8px;
+}
+
+.slc .slc-bubble--ai {
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line);
+  color: var(--slc-text);
+}
+
+.slc .slc-compare-card--after .slc-bubble--ai {
+  background: var(--slc-sunken);
+}
+
+.slc .slc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.slc .slc-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--slc-accent-soft);
+  border: 1px solid rgba(0, 122, 255, 0.18);
+  color: var(--slc-accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+/* ── FAQ accordion (<details> / <summary>) ─────────────────────────────── */
+.slc .slc-faq {
+  display: grid;
+  border-top: 1px solid var(--slc-line);
+}
+
+.slc .slc-faq details {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--slc-line);
+  border-radius: 0;
+  padding: 0;
+  transition: background 0.15s ease;
+}
+
+.slc .slc-faq details[open] {
+  background: transparent;
+}
+
+.slc .slc-faq summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 14px 0;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--slc-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.slc .slc-faq summary::-webkit-details-marker {
+  display: none;
+}
+
+.slc .slc-faq summary::after {
+  content: '+';
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--slc-muted);
+  flex: 0 0 auto;
+}
+
+.slc .slc-faq details[open] summary::after {
+  content: '−';
+  color: var(--slc-accent-ink);
+}
+
+.slc .slc-faq details p {
+  margin: 0 0 14px;
+  color: var(--slc-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+/* ── Responsive & reduced motion ───────────────────────────────────────── */
+@media (max-width: 860px) {
+  .slc .slc-step {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .slc .slc-step:not(:last-child) .slc-step-text::after {
+    display: none;
+  }
+  .slc .slc-compare {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .slc .slc-diagram {
+    flex-direction: column;
+  }
+  .slc .slc-arrow {
+    transform: rotate(90deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slc .slc-ring,
+  .slc .slc-btn,
+  .slc .slc-copy {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ── Assistant brand tiles & Works-with strip ──────────────────────────── */
+.slc .slc-brand-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex: 0 0 auto;
+  border: 1px solid var(--slc-line);
+  background: var(--slc-panel);
+}
+
+.slc .slc-brand-tile--claude {
+  background: #FDF3EF;
+  border-color: rgba(217, 119, 87, 0.28);
+}
+
+.slc .slc-brand-tile--chatgpt {
+  background: #EFFBF7;
+  border-color: rgba(16, 163, 127, 0.26);
+}
+
+.slc .slc-brand-tile--gemini {
+  background: #F1F5FF;
+  border-color: rgba(66, 133, 244, 0.26);
+}
+
+.slc .slc-brand-tile--cli {
+  background: #F4F1F2;
+  border-color: var(--slc-line-strong);
+}
+
+.slc .slc-works {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+}
+
+.slc .slc-works-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--slc-muted);
+  margin-right: 4px;
+}
+
+.slc .slc-works-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px 5px 5px;
+  border-radius: 10px;
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--slc-text);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.slc .slc-works-item .slc-brand-tile {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+/* ── Institutional public data sources grid & compact row ──────────────── */
+.slc .slc-sources-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.slc .slc-source-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: var(--slc-panel);
+  border: 1px solid var(--slc-line);
+  min-width: 0;
+}
+
+.slc .slc-source-card strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--slc-text);
+  line-height: 1.25;
+}
+
+.slc .slc-source-card > div span {
+  display: block;
+  font-size: 12px;
+  color: var(--slc-muted);
+  line-height: 1.3;
+  margin-top: 1px;
+}
+
+.slc .slc-source-emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 34px;
+  border-radius: 8px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-align: center;
+  flex: 0 0 auto;
+  background: var(--slc-accent-soft);
+  border: 1px solid rgba(0, 122, 255, 0.16);
+  color: var(--slc-accent-ink);
+}
+
+.slc .slc-source-emblem--rw,
+.slc .slc-source-emblem--hdx,
+.slc .slc-source-emblem--unhcr,
+.slc .slc-source-emblem--iom {
+  background: #EBF5FF;
+  border-color: rgba(0, 102, 214, 0.18);
+  color: #0055B3;
+}
+
+.slc .slc-source-emblem--idmc,
+.slc .slc-source-emblem--who,
+.slc .slc-source-emblem--gdacs,
+.slc .slc-source-emblem--wb {
+  background: #F8FAFC;
+  border-color: #E2E8F0;
+  color: #334155;
+}
+
+.slc .slc-sources-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--slc-muted);
+  line-height: 1.45;
+}
+
+.slc .slc-sources-compact {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--slc-line);
+}
+
+.slc .slc-sources-compact-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--slc-muted);
+  margin-bottom: 7px;
+}
+
+.slc .slc-sources-compact-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.slc .slc-src-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--slc-sunken);
+  border: 1px solid var(--slc-line);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--slc-text);
+}
+
+.slc .slc-src-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  display: inline-block;
+  background: var(--slc-accent);
+}
+
+.slc .slc-src-dot--rw,
+.slc .slc-src-dot--hdx,
+.slc .slc-src-dot--unhcr,
+.slc .slc-src-dot--iom { background: #0066D6; }
+.slc .slc-src-dot--idmc,
+.slc .slc-src-dot--who,
+.slc .slc-src-dot--gdacs,
+.slc .slc-src-dot--wb { background: #64748B; }
+
+.slc .slc-sources-compact .slc-sources-note {
+  margin-top: 7px;
+  font-size: 11px;
+}
+
+@media (max-width: 900px) {
+  .slc .slc-sources-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .slc .slc-sources-grid {
+    grid-template-columns: 1fr;
+  }
+}
+

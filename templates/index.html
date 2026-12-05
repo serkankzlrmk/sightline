@@ -26,7 +26,8 @@
     }
   </style>
   <link rel="stylesheet" href="/static/dist/style.css?v={{ v }}">
-  <link rel="stylesheet" href="/static/connect-widget.css?v=1">
+  <link rel="stylesheet" href="/static/connect-shared.css?v=3">
+  <link rel="stylesheet" href="/static/connect-widget.css?v=4">
   {% include '_analytics_head.html' %}
 </head>
 <body class="app-shell">
@@ -37,31 +38,32 @@
      AUTH LOGIN PANEL (slide-in from right)
      — appears only when user clicks a gated tab
      ═══════════════════════════════════════════════ -->
-<div id="auth-overlay" class="auth-overlay hidden">
+<div id="auth-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
   <!-- Login Card (slide-in panel) -->
   <div class="auth-card">
     <button type="button" id="auth-close-btn" class="auth-close-btn" aria-label="Close sign-in panel" title="Close">✕</button>
     <div class="auth-card-inner">
       <img src="/static/logo-signal-horizon.png" alt="Sightline" class="auth-logo">
-      <h1>Sightline</h1>
-      <p class="auth-subtitle">Create your own account and sign in to unlock AI chat, database, and your personal SITREP &amp; proposal workspace</p>
+      <span class="auth-free-badge">Free Google account · 1 click</span>
+      <h1 id="auth-title">Sign in to Sightline</h1>
+      <p class="auth-subtitle" id="auth-subtitle">Keep your preview conversation, unlock full-length cited answers, and browse humanitarian reports.</p>
       <div class="auth-card-features">
+        <div class="auth-card-feature">
+          <div class="auth-card-feature-icon" style="background:rgba(14,165,233,.10);color:#0284c7;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </div>
+          <div>
+            <strong>Full Cited Answers (20/day free)</strong>
+            <span>No length caps, saved chat history &amp; follow-ups</span>
+          </div>
+        </div>
         <div class="auth-card-feature">
           <div class="auth-card-feature-icon" style="background:rgba(37,99,235,.08);color:#2563eb;">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
           </div>
           <div>
-            <strong>Search &amp; Discover</strong>
-            <span>Query ReliefWeb by country, theme, or source</span>
-          </div>
-        </div>
-        <div class="auth-card-feature">
-          <div class="auth-card-feature-icon" style="background:rgba(232,54,78,.08);color:#E8364E;">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          </div>
-          <div>
-            <strong>Ask &amp; Analyze</strong>
-            <span>AI chat with cited humanitarian answers</span>
+            <strong>Report Archive &amp; Sources</strong>
+            <span>Query ReliefWeb, HDX, UNHCR &amp; GDACS evidence</span>
           </div>
         </div>
         <div class="auth-card-feature">
@@ -69,17 +71,17 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           </div>
           <div>
-            <strong>SITREP Reports</strong>
-            <span>Automated situation report generation</span>
+            <strong>SITREPs &amp; Country Briefs</strong>
+            <span>Explore situation reports or bring your own AI key</span>
           </div>
         </div>
       </div>
-      <button id="auth-google-btn" class="auth-google-btn">
-        <svg viewBox="0 0 24 24" width="20" height="20"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 4.07v2.84l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
-        <span>Sign in with Google</span>
+      <button id="auth-google-btn" class="auth-google-btn" type="button">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 4.07v2.84l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
+        <span>Continue with Google</span>
       </button>
-      <div class="auth-premium-hint">Premium: your own SITREPs, weekly bulletins &amp; donor-ready proposals</div>
-      <div id="auth-error" class="auth-error"></div>
+      <div class="auth-premium-hint">No password required · Upgrade anytime for custom SITREPs &amp; full database filters</div>
+      <div id="auth-error" class="auth-error" role="alert"></div>
       <div class="auth-legal">By signing in you agree to the <a href="/terms" id="terms-link">Terms of Use</a> and <a href="/privacy" id="privacy-link">Privacy Policy</a></div>
     </div>
   </div>
@@ -96,13 +98,19 @@
   </div>
 </div>
 
-<!-- Guest preview side banner (non-blocking) -->
+<!-- Guest preview notification banner (docked, non-blocking) -->
 <aside id="guest-limit-banner" class="guest-limit-banner" role="status" aria-live="polite" hidden>
   <button type="button" class="guest-limit-close" id="guest-limit-close" aria-label="Dismiss">×</button>
   <p class="guest-limit-kicker" id="guest-limit-kicker">Free preview complete</p>
-  <h3 id="guest-limit-title">Keep the conversation going</h3>
-  <p id="guest-limit-copy">Sign in for full cited answers, SITREPs, proposals and country intelligence.</p>
-  <button type="button" class="guest-limit-cta" data-action="guest-signin">Sign in to continue →</button>
+  <h3 id="guest-limit-title">Sign in with Google to continue</h3>
+  <p id="guest-limit-copy">Keep this conversation and unlock 20 daily full-length cited answers, chat history, and reports.</p>
+  <div class="guest-limit-actions">
+    <button type="button" class="guest-limit-cta" data-action="google-signin">
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 4.07v2.84l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
+      <span>Sign in with Google</span>
+    </button>
+    <button type="button" class="guest-limit-more" data-action="guest-signin">Details</button>
+  </div>
 </aside>
 
 <!-- ═══════════════════════════════════════════════
@@ -151,6 +159,10 @@
 
   <div class="sidebar-nav-footer">
     <div class="busy-dot" id="busy-dot" title="Agent is running..."></div>
+    <button type="button" id="guest-sidebar-signin" class="guest-sidebar-signin" data-action="google-signin" hidden title="Sign in with Google">
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 4.07v2.84l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
+      <span class="sidebar-tab-label">Sign in</span>
+    </button>
     <div id="user-bar" class="user-bar hidden">
       <img id="user-photo" src="" alt="">
       <div class="user-bar-info">
@@ -389,11 +401,18 @@
           <span style="font-size: 12.5px; font-weight: 600; color: var(--text-secondary); margin-left: 2px;">Chat History</span>
         </button>
         <span class="topbar-title">Sightline</span>
-        <div class="mode-selector" id="mode-selector" style="margin-left:auto; display:flex; gap:4px;">
-          <button class="mode-btn active" data-mode="analyst" title="Humanitarian data analyst">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg>
-            <span class="mode-label">Analyst</span>
+        <span class="guest-topbar-pill" id="guest-topbar-pill" hidden>Free preview</span>
+        <div class="chat-topbar-right" style="margin-left:auto; display:flex; align-items:center; gap:8px;">
+          <button type="button" class="guest-topbar-signin" id="guest-topbar-signin" data-action="google-signin" hidden>
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 4.07v2.84l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
+            <span>Sign in with Google</span>
           </button>
+          <div class="mode-selector" id="mode-selector" style="display:flex; gap:4px;">
+            <button class="mode-btn active" data-mode="analyst" title="Humanitarian data analyst">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg>
+              <span class="mode-label">Analyst</span>
+            </button>
+          </div>
         </div>
       </div>
       <div class="chat-scroll" id="chat-messages" role="log" aria-label="Chat messages" aria-live="polite">
@@ -403,30 +422,23 @@
             <div class="msg-body">
               <div class="welcome-greeting">Sightline</div>
               <div class="welcome-desc">Ask me anything about humanitarian data.</div>
-              <div class="guest-chat-demo" aria-label="Sightline chat">
-                <div class="guest-chat-demo-thread">
-                  <div class="guest-chat-demo-message guest-chat-demo-message-user"><span class="guest-chat-demo-type">Show latest headlines</span></div>
-                  <div class="guest-chat-demo-message guest-chat-demo-message-assistant">
-                    <span class="guest-chat-demo-label">Sightline</span>
-                    <span class="guest-chat-demo-typing"><i></i><i></i><i></i></span>
-                    <span class="guest-chat-demo-result">I found 3 relevant updates across verified sources.</span>
-                    <span class="guest-chat-demo-source">ReliefWeb · Humanitarian news and reports</span>
-                  </div>
-                  <div class="guest-chat-demo-message guest-chat-demo-message-user guest-chat-demo-message-second"><span>Summarize the situation in Sudan</span></div>
-                  <div class="guest-chat-demo-message guest-chat-demo-message-assistant guest-chat-demo-message-second">
-                    <span class="guest-chat-demo-label">Sightline</span>
-                    <span class="guest-chat-demo-result">Reviewing recent reports, key trends, and source context.</span>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
         </div>
       </div>
       <div class="chat-footer">
           <div class="guest-preview-bar" id="guest-preview-bar" hidden>
-            <span>Guest preview · <strong id="guest-preview-remaining">3</strong> free messages</span>
-            <button type="button" class="guest-signin-btn" data-action="guest-signin">Sign in to continue</button>
+            <div class="guest-preview-meta">
+              <span class="guest-preview-dot" aria-hidden="true"></span>
+              <span class="guest-preview-text" id="guest-preview-status">Free preview · <strong id="guest-preview-remaining">3</strong> of 3 messages left</span>
+            </div>
+            <div class="guest-preview-actions">
+              <button type="button" class="guest-signin-google-pill" data-action="google-signin">
+                <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 4.07v2.84l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
+                <span>Sign in with Google</span>
+              </button>
+              <button type="button" class="guest-signin-btn" data-action="guest-signin">Details</button>
+            </div>
           </div>
           <div class="chat-input-wrap">
             <button class="attach-btn" id="attach-btn" title="Attach image (Vision model)" aria-label="Attach image">
@@ -1163,6 +1175,10 @@
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h8M8 17h6"/></svg>
     <span>Proposal</span>
   </a>
+  <button class="mobile-tab mobile-signin-tab" id="mobile-signin-btn" data-action="google-signin" style="display:none" aria-label="Sign in with Google">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+    <span>Sign in</span>
+  </button>
   <button class="mobile-tab mobile-user-tab" id="mobile-user-btn" style="display:none">
     <img id="mobile-user-photo" src="" alt="" width="22" height="22" style="border-radius:50%;">
     <span id="mobile-user-name">User</span>
@@ -1181,104 +1197,169 @@
 <script defer src="/static/firebase-config.js?v={{ v }}"></script>
 <script type="module" src="/static/auth.js?v={{ v }}"></script>
 <script defer src="/static/dist/app.js?v={{ v }}"></script>
-<script defer src="/static/connect-widget.js?v=1"></script>
+<script defer src="/static/connect-widget.js?v=3"></script>
 
 <!-- ═══ Connect AI (MCP) wizard ═══════════════════════════════════════ -->
-<div class="conn-overlay" id="conn-overlay" data-mcp-url="{{ mcp_url }}"
+{% import 'partials/connect_steps.html' as cs with context %}
+{% import 'partials/connect_logos.html' as cl %}
+<div class="conn-overlay slc" id="conn-overlay" data-mcp-url="{{ mcp_url }}"
      aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="conn-title">
   <div class="conn-modal" role="document">
     <div class="conn-head">
       <img src="/static/logo-signal-horizon.png" alt="">
       <div>
         <h2 id="conn-title">Use Sightline from your AI assistant</h2>
-        <p>Connect once, then ask about any crisis — every figure comes back with a source.</p>
+        <p>Connect once, then ask about any crisis: every figure comes back with a source.</p>
       </div>
-      <button class="conn-close" type="button" data-conn-close aria-label="Close">×</button>
+      <div class="conn-head-actions">
+        <a class="conn-guide" href="/connect" target="_blank" rel="noopener">Full guide</a>
+        <button class="conn-close" type="button" data-conn-close aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
     </div>
 
-    <div class="conn-url">
-      <input id="conn-url" value="{{ mcp_url }}" readonly aria-label="MCP server URL">
-      <button class="conn-btn" type="button" data-conn-copy="url">Copy URL</button>
+    <div class="conn-progress" aria-hidden="true"></div>
+
+    <div class="conn-body">
+      <section class="conn-screen is-active" data-conn-screen="pick">
+        <p class="conn-pick-lead">Pick the assistant you use:</p>
+        <div class="conn-picks" role="tablist" aria-label="Choose your assistant">
+          <button type="button" role="tab" class="conn-pick" data-conn-tab="claude" aria-selected="false">
+            <span class="conn-pick-top">
+              {{ cl.assistant_logo('claude', 'mdl-pick-claude', 18) }}
+              Claude
+            </span>
+            <span class="conn-pick-sub">About 2 minutes</span>
+            {{ cs.listing_badge('claude') }}
+          </button>
+          <button type="button" role="tab" class="conn-pick" data-conn-tab="chatgpt" aria-selected="false">
+            <span class="conn-pick-top">
+              {{ cl.assistant_logo('chatgpt', 'mdl-pick-chatgpt', 18) }}
+              ChatGPT
+            </span>
+            <span class="conn-pick-sub">Developer mode</span>
+            {{ cs.listing_badge('chatgpt') }}
+          </button>
+          <button type="button" role="tab" class="conn-pick" data-conn-tab="gemini" aria-selected="false">
+            <span class="conn-pick-top">
+              {{ cl.assistant_logo('gemini', 'mdl-pick-gemini', 18) }}
+              Gemini
+            </span>
+            <span class="conn-pick-sub">Needs admin credentials</span>
+          </button>
+          <button type="button" role="tab" class="conn-pick" data-conn-tab="cli" aria-selected="false">
+            <span class="conn-pick-top">
+              {{ cl.assistant_logo('cli', 'mdl-pick-cli', 18) }}
+              API key
+            </span>
+            <span class="conn-pick-sub">Scripts, CLIs &amp; IDEs</span>
+          </button>
+        </div>
+
+        <div class="slc-diagram slc-diagram--compact">
+          <div class="slc-node">
+            <span class="slc-node-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            </span>
+            <div><strong>Your assistant</strong><span>Asks Sightline</span></div>
+          </div>
+          <span class="slc-arrow" aria-hidden="true">↔</span>
+          <div class="slc-node slc-node--mid">
+            <span class="slc-node-icon" aria-hidden="true"><img src="/static/logo-signal-horizon.png" alt=""></span>
+            <div><strong>Sightline</strong><span>Read-only lookup</span></div>
+          </div>
+          <span class="slc-arrow" aria-hidden="true">↔</span>
+          <div class="slc-node">
+            <span class="slc-node-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+            </span>
+            <div><strong>5,000+ reports</strong><span>Cited answers</span></div>
+          </div>
+        </div>
+        {{ cl.sources_strip(compact=True) }}
+      </section>
+
+      <section class="conn-screen conn-panel" data-conn-panel="claude">
+        <div class="conn-panel-head">
+          {{ cl.assistant_logo('claude', 'mdl-hdr-claude', 20) }}
+          <div>
+            <h3>Claude · About 2 minutes</h3>
+            <p>No API key needed. Sign in once to approve read-only access.</p>
+          </div>
+        </div>
+        {{ cs.listing_cta('claude', 'Claude') }}
+        {{ cs.steps('claude', 'modal', mcp_url) }}
+      </section>
+
+      <section class="conn-screen conn-panel" data-conn-panel="chatgpt">
+        <div class="conn-panel-head">
+          {{ cl.assistant_logo('chatgpt', 'mdl-hdr-chatgpt', 20) }}
+          <div>
+            <h3>ChatGPT · Custom connector</h3>
+            <p>Enable developer mode in connector settings, then add Sightline.</p>
+          </div>
+        </div>
+        {{ cs.listing_cta('chatgpt', 'ChatGPT') }}
+        {{ cs.steps('chatgpt', 'modal', mcp_url) }}
+      </section>
+
+      <section class="conn-screen conn-panel" data-conn-panel="gemini">
+        <div class="conn-panel-head">
+          {{ cl.assistant_logo('gemini', 'mdl-hdr-gemini', 20) }}
+          <div>
+            <h3>Google Gemini</h3>
+            <p>Uses an organisation client ID and secret from your Sightline administrator.</p>
+          </div>
+        </div>
+        {{ cs.steps('gemini', 'modal', mcp_url) }}
+      </section>
+
+      <section class="conn-screen conn-panel" data-conn-panel="cli">
+        <div class="conn-panel-head">
+          {{ cl.assistant_logo('cli', 'mdl-hdr-cli', 20) }}
+          <div>
+            <h3>API key for scripts and agents</h3>
+            <p>Create a key in your profile, then send it as a Bearer header.</p>
+          </div>
+        </div>
+        {{ cs.steps('cli', 'modal', mcp_url) }}
+      </section>
+
+      <section class="conn-screen conn-test-screen" data-conn-screen="test">
+        <h3 tabindex="-1">Test it in one question</h3>
+        <div class="conn-prompt">
+          <p class="conn-prompt-label">Copy this into your assistant</p>
+          <code id="conn-sample">Using Sightline, what changed in Sudan's displacement situation this month? Cite the reports.</code>
+          <button class="slc-btn slc-btn-primary" type="button" data-conn-copy="sample">Copy question</button>
+        </div>
+
+        <div class="conn-test">
+          <button class="slc-btn slc-btn-ghost" type="button" id="conn-test-btn">Test my connection</button>
+          <span class="conn-hint" id="conn-test-result" role="status" aria-live="polite"></span>
+        </div>
+
+        <div class="conn-prompt">
+          <p class="conn-prompt-label">Write a complete SITREP with your own model</p>
+          <code>Using Sightline, build a SITREP bundle for Sudan, then write the report and run the citation check.</code>
+          <p class="conn-prompt-sub">
+            The bundle lists every pipeline step (country, evidence, indicators, format) and requires a
+            source for every number. Free tier: 1 bundle/day; reading is generous and read-only.
+          </p>
+        </div>
+      </section>
     </div>
 
-    <div class="conn-tabs" role="tablist" aria-label="Choose your assistant">
-      <button type="button" role="tab" class="is-active" data-conn-tab="claude" aria-selected="true">Claude</button>
-      <button type="button" role="tab" data-conn-tab="chatgpt" aria-selected="false">ChatGPT</button>
-      <button type="button" role="tab" data-conn-tab="gemini" aria-selected="false">Gemini</button>
-      <button type="button" role="tab" data-conn-tab="cli" aria-selected="false">API key</button>
-    </div>
-
-    <section class="conn-panel is-active" data-conn-panel="claude">
-      <h3>Claude — about two minutes</h3>
-      <p class="conn-hint">No account setup, no API key; sign in once to approve read-only access.</p>
-      <ol class="conn-steps">
-        <li><b>Settings → Connectors → Add custom connector.</b>
-          <p>Paste the URL above and keep authentication on OAuth.</p></li>
-        <li><b>Approve access.</b>
-          <p>A Sightline page opens: sign in, check it says read-only, press Allow access.</p></li>
-        <li><b>Ask your first question.</b>
-          <p>See the box below; answers should cite report titles with links.</p></li>
-      </ol>
-    </section>
-
-    <section class="conn-panel" data-conn-panel="chatgpt">
-      <h3>ChatGPT — developer mode</h3>
-      <p class="conn-hint">Settings → Connectors → Advanced → Developer mode → Add custom connector.</p>
-      <ol class="conn-steps">
-        <li><b>Paste the URL and choose OAuth.</b>
-          <p>If your workspace blocks MCP connectors, ask the workspace admin to enable them, or use a
-          personal account.</p></li>
-        <li><b>Approve access in the browser.</b>
-          <p>Sign in and press Allow access; the connector then shows as connected.</p></li>
-      </ol>
-    </section>
-
-    <section class="conn-panel" data-conn-panel="gemini">
-      <h3>Google Gemini</h3>
-      <p class="conn-hint">Gemini asks for an OAuth client ID and secret — get them from your Sightline
-      administrator (one pair per organisation).</p>
-      <ol class="conn-steps">
-        <li><b>Open More options in Gemini's connector dialog.</b>
-          <p>Enter the client ID and secret your administrator provided.</p></li>
-        <li><b>Paste the URL and approve.</b>
-          <p>Sign in and press Allow access.</p></li>
-      </ol>
-    </section>
-
-    <section class="conn-panel" data-conn-panel="cli">
-      <h3>API key for scripts and agents</h3>
-      <p class="conn-hint">Create a key in your profile, then send it as a Bearer header.</p>
-      <ol class="conn-steps">
-        <li><b>Profile → API keys → create.</b>
-          <p>The key is shown once; keep it in a secret manager.</p></li>
-        <li><b>POST to the URL with <code>Authorization: Bearer sk_sl_…</code></b>
-          <p>Use JSON-RPC 2.0 and <code>Accept: application/json</code>.</p></li>
-      </ol>
-    </section>
-
-    <div class="conn-prompt">
-      <p>Test question</p>
-      <code id="conn-sample">Using Sightline, what changed in Sudan's displacement situation this month? Cite the reports.</code>
-      <button class="conn-btn" type="button" data-conn-copy="sample">Copy question</button>
-    </div>
-
-    <div class="conn-test">
-      <button class="conn-btn conn-btn-outline" type="button" id="conn-test-btn">Test my connection</button>
-      <span class="conn-hint" id="conn-test-result" role="status" aria-live="polite"></span>
-    </div>
-
-    <div class="conn-prompt">
-      <p>Write a complete SITREP with your own model</p>
-      <code>Using Sightline, build a SITREP bundle for Sudan, then write the report and run the citation check.</code>
-      <p style="margin:10px 0 0;color:#a1a1aa;font-size:12.6px">
-        The bundle lists every pipeline step (country, evidence, indicators, format) and requires a
-        source for every number. Free tier: 1 bundle/day; reading is generous and read-only.
-      </p>
+    <div class="conn-nav">
+      <button class="slc-btn slc-btn-ghost" type="button" data-conn-back hidden>Back</button>
+      <span class="conn-step-label" aria-live="polite"></span>
+      <button class="slc-btn slc-btn-primary" type="button" data-conn-next hidden>Next</button>
     </div>
 
     <div class="conn-foot">
       <span>Read-only · revocable · Sightline never sees your conversation.</span>
-      <a href="/connect" target="_blank" rel="noopener">Full setup guide</a>
       <a href="/privacy">Privacy</a>
     </div>
   </div>

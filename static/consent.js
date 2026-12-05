@@ -91,12 +91,30 @@ if (!reqId || !allowBtn || !denyBtn) {
 
   function refreshSignedState() {
     const hasToken = Boolean(token());
+    const authBox = document.getElementById('consent-auth-box');
+    const stepSignin = document.getElementById('consent-step-signin');
+    const stepAllow = document.getElementById('consent-step-allow');
+    const actionHint = document.getElementById('consent-action-hint');
+
     // Allow stays clickable: a click without a session starts sign-in and then
     // continues automatically. Deny follows the same rule.
     allowBtn.disabled = busy;
     denyBtn.disabled = busy;
+    if (authBox) authBox.hidden = hasToken;
     if (signinBtn) signinBtn.hidden = hasToken;
     if (emailForm) emailForm.hidden = hasToken;
+    if (stepSignin) {
+      stepSignin.classList.toggle('is-here', !hasToken);
+      stepSignin.classList.toggle('is-done', hasToken);
+    }
+    if (stepAllow) {
+      stepAllow.classList.toggle('is-here', hasToken);
+    }
+    if (actionHint) {
+      actionHint.textContent = hasToken
+        ? 'Signed in. Approve to connect and return automatically to your assistant.'
+        : 'Sign in with Google above, or click Allow access directly to sign in and connect.';
+    }
     if (signedBox) {
       const user = firebaseAuth && firebaseAuth.currentUser;
       signedBox.hidden = !hasToken;
@@ -151,7 +169,7 @@ if (!reqId || !allowBtn || !denyBtn) {
       // Popups are frequently blocked in assistant webviews/custom tabs; fall
       // back to a full-page redirect and resume from sessionStorage on return.
       if (/popup-blocked|popup-closed|cancelled-popup-request|operation-not-supported|auth\/web-storage-unsupported/i.test(code)) {
-        setStatus('Popup unavailable — continuing with full-page sign-in…');
+        setStatus('Popup unavailable: continuing with full-page sign-in…');
         remember(pending() || 'allow');
         await authMod.signInWithRedirect(auth, provider);
         return false;
@@ -222,7 +240,7 @@ if (!reqId || !allowBtn || !denyBtn) {
         }
         refreshSignedState();
         remember(decision);
-        showError('Your session expired — sign in again and the approval continues automatically.', {
+        showError('Your session expired: sign in again and the approval continues automatically.', {
           href: '/app',
           label: 'Open the app',
         });

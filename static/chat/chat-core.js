@@ -35,17 +35,40 @@ const GUEST_PROMPTS = [
   },
 ];
 
+const GOOGLE_ICON_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 4.07v2.84l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>';
+
 function isGuestView() {
   if (window.__guestPreview && window.__guestPreview.guest) return true;
   return !(typeof getIdToken === 'function' && getIdToken());
 }
 
 function getGuestWelcomeHTML() {
+  const gp = window.__guestPreview || {};
+  const limit = Number(gp.limit ?? 3);
+  const remaining = Math.max(0, Number(gp.remaining ?? limit));
+  if (remaining <= 0) {
+    return `<div class="chat-center">
+  <div class="guest-welcome is-exhausted">
+    <p class="guest-welcome-kicker">Free preview complete · ${limit}/${limit} used</p>
+    <h2>Sign in with Google to keep asking</h2>
+    <p class="guest-welcome-desc">Your free preview messages are used. Sign in free with Google in one click to unlock full-length cited answers, saved chat history, and report previews.</p>
+    <div class="guest-welcome-perks">
+      <span>20 free messages / day</span>
+      <span>Full-length answers</span>
+      <span>Saved chat history</span>
+    </div>
+    <div class="guest-welcome-cta-row">
+      <button type="button" class="guest-google-btn" data-action="google-signin">${GOOGLE_ICON_SVG}<span>Continue with Google</span></button>
+      <button type="button" class="guest-details-btn" data-action="guest-signin">What's included</button>
+    </div>
+  </div>
+</div>`;
+  }
   return `<div class="chat-center">
   <div class="guest-welcome">
-    <p class="guest-welcome-kicker">Try before you sign up</p>
-    <h2>Ask a short question.<br>See what Sightline can do.</h2>
-    <p class="guest-welcome-desc">Three free messages, answered with sources. No account needed.</p>
+    <p class="guest-welcome-kicker">Free preview · ${remaining} of ${limit} messages left</p>
+    <h2>Try Sightline before signing in</h2>
+    <p class="guest-welcome-desc">Ask up to ${limit} humanitarian questions for free — every answer cites real ReliefWeb, HDX, and UN sources.</p>
     <div class="guest-trial-grid">
       ${GUEST_PROMPTS.map(p => `<button type="button" class="guest-trial-card" data-action="quick-prompt" data-text="${esc(p.text.replace(/"/g, '&quot;'))}">
         <span class="guest-trial-icon">${p.icon}</span>
@@ -53,9 +76,57 @@ function getGuestWelcomeHTML() {
         <span class="guest-trial-arrow" aria-hidden="true">→</span>
       </button>`).join('')}
     </div>
-    <p class="guest-welcome-note">Answers are concise in the preview. Sign in anytime for the full workspace.</p>
+    <div class="guest-welcome-signin">
+      <span>Want full-length cited answers, saved chats &amp; 20 daily messages?</span>
+      <div class="guest-welcome-signin-actions">
+        <button type="button" class="guest-google-btn guest-google-btn--sm" data-action="google-signin">${GOOGLE_ICON_SVG}<span>Sign in with Google</span></button>
+        <button type="button" class="guest-details-btn" data-action="guest-signin">Details</button>
+      </div>
+    </div>
   </div>
 </div>`;
+}
+
+function renderGuestContinueCard(kind, guestData) {
+  if (!chatDiv) return;
+  let center = chatDiv.querySelector('.chat-center');
+  if (!center) {
+    center = document.createElement('div');
+    center.className = 'chat-center';
+    chatDiv.appendChild(center);
+  }
+  chatDiv.querySelectorAll('.guest-continue').forEach(el => el.remove());
+  const remaining = Math.max(0, Number((guestData && guestData.remaining) ?? 0));
+  const limit = Number((guestData && guestData.limit) ?? 3);
+  const isLimit = kind === 'limit' || remaining <= 0;
+  const card = document.createElement('div');
+  card.className = 'guest-continue' + (isLimit ? ' is-limit' : '');
+  card.setAttribute('role', 'region');
+  card.setAttribute('aria-label', isLimit ? 'Free preview complete' : 'Continue with Google');
+
+  const kicker = isLimit
+    ? `${limit} of ${limit} preview messages used`
+    : 'Preview answer shortened';
+  const title = isLimit
+    ? 'Sign in with Google to continue this chat'
+    : 'Read the full cited response with Google';
+  const copy = isLimit
+    ? 'Your conversation here stays with your account when you sign in. Free Google accounts unlock full answers, 20 daily messages, and saved chats.'
+    : `Guest preview caps answer length (${remaining} preview ${remaining === 1 ? 'message' : 'messages'} left). Sign in free with Google to read complete answers and keep this thread.`;
+  const secondary = isLimit
+    ? '<button type="button" class="guest-details-btn" data-action="guest-signin">What\'s included</button>'
+    : `<button type="button" class="guest-details-btn" data-action="dismiss-guest-continue">Continue preview (${remaining} left)</button>`;
+
+  card.innerHTML = `
+    <div class="guest-continue-kicker">${esc(kicker)}</div>
+    <h4>${esc(title)}</h4>
+    <p>${esc(copy)}</p>
+    <div class="guest-continue-actions">
+      <button type="button" class="guest-google-btn guest-google-btn--sm" data-action="google-signin">${GOOGLE_ICON_SVG}<span>Continue with Google</span></button>
+      ${secondary}
+    </div>`;
+  center.appendChild(card);
+  chatDiv.scrollTop = chatDiv.scrollHeight;
 }
 
 function getWelcomeHTML() {
@@ -218,7 +289,23 @@ function updateChatPlaceholder(text) {
   if (inp) inp.placeholder = text;
 }
 
+function promptGuestLimitAction() {
+  const inline = chatDiv && chatDiv.querySelector('.guest-continue, .guest-welcome.is-exhausted');
+  if (inline) {
+    inline.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    inline.classList.remove('is-pulse');
+    void inline.offsetWidth;
+    inline.classList.add('is-pulse');
+    return;
+  }
+  if (typeof window.showGuestLimitBanner === 'function') window.showGuestLimitBanner('limit');
+}
+
 function sendQuickPrompt(text) {
+  if (isGuestView() && window.__guestPreview && Number(window.__guestPreview.remaining ?? 0) <= 0) {
+    promptGuestLimitAction();
+    return;
+  }
   const rl = window.__rateLimit;
   const role = window.__userRole || 'free';
   if (rl && rl.remaining <= 0 && role !== 'admin') {
@@ -231,6 +318,10 @@ function sendQuickPrompt(text) {
 
 async function sendMessage() {
   if (chatState.isStreaming) return;
+  if (isGuestView() && window.__guestPreview && Number(window.__guestPreview.remaining ?? 0) <= 0) {
+    promptGuestLimitAction();
+    return;
+  }
   // Exit welcome mode — animate input bar sliding down
   const chatMain = chatDiv ? chatDiv.closest('.chat-main') : null;
   if (chatMain && chatMain.classList.contains('welcome-mode')) {
@@ -284,8 +375,13 @@ async function sendMessage() {
       let guestErr = null;
       try { guestErr = await resp.json(); } catch { /* ignore */ }
       if (guestErr && guestErr.login_required) {
-        if (window.updateGuestPreviewUI) window.updateGuestPreviewUI(guestErr.guest || { guest: true, remaining: 0 });
-        if (chatState.currentAiEl) chatState.currentAiEl.innerHTML = '';
+        const gData = guestErr.guest || { guest: true, remaining: 0, limit: 3 };
+        if (window.updateGuestPreviewUI) window.updateGuestPreviewUI(gData);
+        if (chatState.currentAiEl) {
+          const msgWrap = chatState.currentAiEl.closest('.msg');
+          if (msgWrap) msgWrap.remove();
+        }
+        renderGuestContinueCard('limit', gData);
         if (window.showGuestLimitBanner) window.showGuestLimitBanner('limit');
         return;
       }
@@ -377,15 +473,17 @@ async function sendMessage() {
           }
           if (evt.guest) {
             if (window.updateGuestPreviewUI) window.updateGuestPreviewUI(evt.guest);
-            if (evt.guest.truncated || Number(evt.guest.remaining) <= 0) {
-              if (window.showGuestLimitBanner) {
-                window.showGuestLimitBanner(evt.guest.truncated ? 'truncated' : 'limit');
-              }
+            if (Number(evt.guest.remaining) <= 0) {
+              renderGuestContinueCard('limit', evt.guest);
+            } else if (evt.guest.truncated) {
+              renderGuestContinueCard('truncated', evt.guest);
             }
           }
           renderObsFooter(evt);
           refreshObsTotals();
-          if (typeof checkAdminStatus === 'function') checkAdminStatus();
+          if (typeof getIdToken === 'function' && getIdToken() && typeof checkAdminStatus === 'function') {
+            checkAdminStatus();
+          }
         }
       }
     }
@@ -401,10 +499,11 @@ async function sendMessage() {
     busyDot.classList.remove('visible');
     chatState.currentAiEl = null;
     chatDiv.scrollTop = chatDiv.scrollHeight;
-    // Only update sidebar — do NOT re-render messages (causes layout shift)
-    loadChatSidebar();
-    // Refresh chat list after delay to pick up auto-generated title (full reload)
-    setTimeout(() => loadChatList(), 3000);
+    if (typeof getIdToken === 'function' && getIdToken()) {
+      // Only update sidebar for signed-in users — guests have no server chat list.
+      loadChatSidebar();
+      setTimeout(() => loadChatList(), 3000);
+    }
   }
 }
 
@@ -432,3 +531,4 @@ function lockChatInput() {
 
 // Allow the guest-status bootstrap to refresh the fallback welcome screen.
 window.getWelcomeHTML = getWelcomeHTML;
+window.renderGuestContinueCard = renderGuestContinueCard;

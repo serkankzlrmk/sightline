@@ -65,17 +65,47 @@ window.getIdToken = getIdToken;
 window.refreshIdToken = refreshIdToken;
 window.showLoginPanel = showLoginPanel;
 window.hideOverlay = hideOverlay;
+window.signInWithGoogle = doSignIn;
 
 // ═══════════════════════════════════════════════════════════
 // UI helpers
 // ═══════════════════════════════════════════════════════════
 
-function showLoginPanel() {
-  // Slide-in the login panel from the right (triggered by gated tab click).
-  // The backdrop locks the page behind it — the gated tab IS visible (the
-  // visitor can see where they clicked) but nothing behind is clickable
-  // until they sign in or close the panel.
+const AUTH_CONTEXT_COPY = {
+  db: {
+    title: "Sign in to browse the database",
+    subtitle: "Unlock all 5,000+ indexed humanitarian reports, country filters, and source links with a free Google account.",
+  },
+  admin: {
+    title: "Administrator sign-in",
+    subtitle: "Sign in with your authorized Google account to access admin tools.",
+  },
+  sitrep: {
+    title: "Sign in to generate SITREPs",
+    subtitle: "Create and save custom situation reports with a Sightline account.",
+  },
+  crisis: {
+    title: "Sign in for full country intelligence",
+    subtitle: "Unlock complete report sources, indicators, and SITREP analysis with one click.",
+  },
+  chat: {
+    title: "Keep your Sightline conversation",
+    subtitle: "Sign in free with Google to keep this chat, unlock 20 daily full-length cited answers, and save your history.",
+  },
+  default: {
+    title: "Sign in to Sightline",
+    subtitle: "Keep your preview conversation, unlock full-length cited answers, and browse humanitarian reports.",
+  },
+};
+
+function showLoginPanel(context) {
   const el = document.getElementById("auth-overlay");
+  const titleEl = document.getElementById("auth-title");
+  const subEl = document.getElementById("auth-subtitle");
+  const copy = AUTH_CONTEXT_COPY[context] || AUTH_CONTEXT_COPY.default;
+  if (titleEl) titleEl.textContent = copy.title;
+  if (subEl) subEl.textContent = copy.subtitle;
+  setAuthError("");
   if (el) {
     el.classList.remove("hidden");
     el.classList.add("slide-in");
@@ -83,11 +113,11 @@ function showLoginPanel() {
   }
   document.body.classList.add("auth-locked");
   if (window.sightlineTrack) {
-    window.sightlineTrack("login_prompt_view", { page_path: window.location.pathname });
+    window.sightlineTrack("login_prompt_view", { page_path: window.location.pathname, context: context || "default" });
   }
 }
 
-function hideOverlay() {
+function hideOverlay(isDismiss) {
   const el = document.getElementById("auth-overlay");
   if (el) {
     el.classList.add("hidden");
@@ -97,40 +127,79 @@ function hideOverlay() {
   document.body.classList.remove("preview-mode");
   document.body.classList.remove("auth-locked");
   document.body.offsetHeight;
-  // Remember the dismiss so the panel doesn't keep forcing itself open
-  // for the rest of this browser session (tab switch re-opens on demand).
   try { sessionStorage.setItem("sightline_login_dismissed", "1"); } catch (e) { console.debug(e); }
+  if (isDismiss && typeof window.onAuthOverlayDismissed === "function") {
+    window.onAuthOverlayDismissed();
+  }
 }
 
-// Close button on the slide-in login panel
+// Close button, backdrop click, or Escape on the slide-in login panel
 document.addEventListener("click", (e) => {
-  if (e.target && e.target.id === "auth-close-btn") {
-    hideOverlay();
+  if (!e.target) return;
+  if (e.target.id === "auth-close-btn" || e.target.closest("#auth-close-btn")) {
+    hideOverlay(true);
+    return;
+  }
+  const overlay = document.getElementById("auth-overlay");
+  const legal = document.getElementById("legal-modal");
+  if (overlay && !overlay.classList.contains("hidden") && e.target === overlay && (!legal || !legal.classList.contains("open"))) {
+    hideOverlay(true);
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const overlay = document.getElementById("auth-overlay");
+  const legal = document.getElementById("legal-modal");
+  if (legal && legal.classList.contains("open")) return;
+  if (overlay && !overlay.classList.contains("hidden")) {
+    hideOverlay(true);
   }
 });
 
 function showUserBar(user) {
-  const bar   = document.getElementById("user-bar");
+  const bar = document.getElementById("user-bar");
   const photo = document.getElementById("user-photo");
-  const name  = document.getElementById("user-name");
-  if (!bar) return;
+  const name = document.getElementById("user-name");
+  const guestSidebarBtn = document.getElementById("guest-sidebar-signin");
+  const mSigninBtn = document.getElementById("mobile-signin-btn");
+  const mBtn = document.getElementById("mobile-user-btn");
+  const mPhoto = document.getElementById("mobile-user-photo");
+  const mName = document.getElementById("mobile-user-name");
+
   if (user) {
-    if (photo) photo.src = user.photoURL || "";
-    if (name)  name.textContent = user.displayName || user.email || "User";
-    bar.classList.remove("hidden");
-    // Mobile user button
-    const mBtn  = document.getElementById("mobile-user-btn");
-    const mPhoto = document.getElementById("mobile-user-photo");
-    const mName = document.getElementById("mobile-user-name");
+    if (guestSidebarBtn) guestSidebarBtn.hidden = true;
+    if (mSigninBtn) mSigninBtn.style.display = "none";
+    if (bar) {
+      if (photo) {
+        if (user.photoURL) {
+          photo.src = user.photoURL;
+          photo.style.display = "";
+        } else {
+          photo.removeAttribute("src");
+          photo.style.display = "none";
+        }
+      }
+      if (name) name.textContent = user.displayName || user.email || "User";
+      bar.classList.remove("hidden");
+    }
     if (mBtn) {
-      if (mPhoto) mPhoto.src = user.photoURL || "";
-      if (mName) mName.textContent = (user.displayName || user.email || "User").split(' ')[0];
-      mBtn.style.display = '';
+      if (mPhoto) {
+        if (user.photoURL) {
+          mPhoto.src = user.photoURL;
+          mPhoto.style.display = "";
+        } else {
+          mPhoto.removeAttribute("src");
+          mPhoto.style.display = "none";
+        }
+      }
+      if (mName) mName.textContent = (user.displayName || user.email || "User").split(" ")[0];
+      mBtn.style.display = "";
     }
   } else {
-    bar.classList.add("hidden");
-    const mBtn = document.getElementById("mobile-user-btn");
-    if (mBtn) mBtn.style.display = 'none';
+    if (bar) bar.classList.add("hidden");
+    if (mBtn) mBtn.style.display = "none";
+    if (guestSidebarBtn) guestSidebarBtn.hidden = false;
+    if (mSigninBtn) mSigninBtn.style.display = "";
   }
 }
 
@@ -316,8 +385,39 @@ function updateVisibility() {
 // Login / Logout
 // ═══════════════════════════════════════════════════════════
 
+let _guestClaimPromise = null;
+
+async function claimGuestChats(tok) {
+  if (!tok) return 0;
+  if (_guestClaimPromise) return _guestClaimPromise;
+  _guestClaimPromise = (async () => {
+    try {
+      const resp = await fetch("/api/agent/guest/claim", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + tok },
+        credentials: "same-origin",
+      });
+      if (!resp.ok) return 0;
+      const data = await resp.json();
+      const count = Number(data && data.claimed) || 0;
+      if (count > 0) window.__guestChatsClaimed = count;
+      return count;
+    } catch {
+      return 0;
+    } finally {
+      _guestClaimPromise = null;
+    }
+  })();
+  return _guestClaimPromise;
+}
+
 async function doSignIn() {
   setAuthError("");
+  if (!auth || !google) {
+    showLoginPanel("default");
+    setAuthError("Google Sign-In is unavailable in this environment.");
+    return;
+  }
   if (window.sightlineTrack) {
     window.sightlineTrack("login_start", { method: "Google" });
   }
@@ -325,9 +425,10 @@ async function doSignIn() {
     const result = await signInWithPopup(auth, google);
     const token  = await result.user.getIdToken(true);
     setToken(token);
+    await claimGuestChats(token);
     await checkAdminStatus();
     updateVisibility();
-    hideOverlay();
+    hideOverlay(false);
     showUserBar(result.user);
     window.__authReady = true;
     window.dispatchEvent(new Event('auth-ready'));
@@ -339,19 +440,27 @@ async function doSignIn() {
     }
   } catch (err) {
     console.error("Login failed:", err);
+    let errText = "Sign-in failed: " + (err && err.message ? err.message : "unknown error");
     if (err.code === "auth/popup-blocked" || err.code === "auth/operation-not-supported-in-this-environment") {
-      setAuthError("Popup was blocked by your browser. Please allow popups for this site and try again.");
+      errText = "Popup was blocked by your browser. Please allow popups for this site and try again.";
     } else if (err.code === "auth/popup-closed-by-user") {
-      setAuthError("Sign-in popup was closed before completing.");
+      errText = "Sign-in popup was closed before completing.";
     } else if (err.code === "auth/configuration-not-found") {
-      setAuthError("Google Sign-In is disabled in Firebase Console. Go to Firebase Console → Authentication → Sign-in method → Google → Enable.");
+      errText = "Google Sign-In is disabled in Firebase Console. Go to Firebase Console → Authentication → Sign-in method → Google → Enable.";
     } else if (err.code === "auth/auth-domain-config-required" || err.code === "auth/unauthorized-domain") {
-      setAuthError("This domain is not authorized in Firebase Console. Add it in Firebase Console → Authentication → Settings → Authorized domains.");
+      errText = "This domain is not authorized in Firebase Console. Add it in Firebase Console → Authentication → Settings → Authorized domains.";
     } else if (err.code === "auth/cancelled-by-user") {
-      setAuthError("Sign-in was cancelled.");
-    } else {
-      setAuthError("Sign-in failed: " + err.message);
+      errText = "Sign-in was cancelled.";
     }
+    const overlay = document.getElementById("auth-overlay");
+    if (overlay && overlay.classList.contains("hidden")) {
+      if (typeof window.toast === "function") {
+        window.toast(errText, "warning", 4500);
+      } else {
+        showLoginPanel("default");
+      }
+    }
+    setAuthError(errText);
     if (window.sightlineTrack) {
       window.sightlineTrack("login_error", { method: "Google", error_code: err.code || "unknown" });
     }
@@ -455,9 +564,10 @@ function _initFirebase() {
       const token = await user.getIdToken(true);
       setToken(token);
       console.log("[auth] token obtained, length=", token.length);
+      await claimGuestChats(token);
       await checkAdminStatus();
       updateVisibility();
-      hideOverlay();
+      hideOverlay(false);
       showUserBar(user);
       window.__authReady = true;
       window.dispatchEvent(new Event('auth-ready'));

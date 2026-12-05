@@ -42,6 +42,56 @@ def set_guest_cookie(response, guest_id: str):
     return response
 
 
+def clear_guest_cookie(response):
+    response.delete_cookie(_COOKIE, samesite="Lax")
+    return response
+
+
+def claim_chats(guest_id: str, uid: str) -> dict:
+    """Transfer non-empty guest preview chats to a newly signed-in user."""
+    if not guest_id or not uid:
+        return {"claimed": 0, "active": None}
+    guest_uid = f"guest-{guest_id[:12]}"
+    if uid == guest_uid:
+        return {"claimed": 0, "active": None}
+    with closing(chats_db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            """
+            SELECT c.id, c.title
+            FROM chats c
+            WHERE c.uid = ?
+              AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.chat_id = c.id)
+            ORDER BY c.created DESC
+            """,
+            (guest_uid,),
+        ).fetchall()
+        for row in rows:
+            title = (row["title"] or "").strip()
+            if not title or title == "New Chat":
+                first_msg = conn.execute(
+                    "SELECT content FROM chat_messages WHERE chat_id = ? AND role = 'user' ORDER BY id LIMIT 1",
+                    (row["id"],),
+                ).fetchone()
+                if first_msg and first_msg["content"]:
+                    raw = " ".join(str(first_msg["content"]).split())
+                    title = (raw[:54] + "…") if len(raw) > 54 else raw
+                else:
+                    title = "Preview chat"
+            conn.execute("UPDATE chats SET uid = ?, title = ? WHERE id = ?", (uid, title, row["id"]))
+        # Drop any leftover empty shells created for the guest session.
+        conn.execute(
+            """
+            DELETE FROM chats
+            WHERE uid = ?
+              AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.chat_id = chats.id)
+            """,
+            (guest_uid,),
+        )
+        conn.commit()
+    return {"claimed": len(rows), "active": rows[0]["id"] if rows else None}
+
+
 def _ip_hash() -> str:
     ip = request.remote_addr or "0.0.0.0"
     salt = str(SECRET_KEY or "sightline-guest")

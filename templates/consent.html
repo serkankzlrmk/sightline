@@ -1,83 +1,769 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Connect to Sightline — Authorization</title>
-<style>
-  :root { color-scheme: dark; }
-  body { margin:0; min-height:100vh; display:grid; place-items:center;
-         background:#0b1220; color:#e7eefc;
-         font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
-  .card { width:min(520px, 92vw); background:#121c30; border:1px solid #22304d;
-          border-radius:14px; padding:26px 26px 20px; box-shadow:0 18px 50px rgba(0,0,0,.45); }
-  h1 { margin:0 0 6px; font-size:19px; }
-  .sub { color:#93a4c4; font-size:13px; margin:0 0 18px; }
-  .who { background:#0e1728; border:1px solid #22304d; border-radius:10px; padding:12px 14px; margin:0 0 16px; }
-  .who b { color:#cfe0ff; }
-  ul { margin:8px 0 0; padding-left:18px; color:#a9bbd8; font-size:13.5px; }
-  .actions { display:flex; gap:10px; margin-top:20px; }
-  button { flex:1; padding:11px 14px; border-radius:9px; border:1px solid transparent;
-           font-weight:600; font-size:14px; cursor:pointer; }
-  .allow { background:#2f6df6; color:#fff; }
-  .allow:hover { background:#3b78ff; }
-  .deny { background:transparent; color:#9fb2d1; border-color:#2a3a5c; }
-  .deny:hover { color:#dbe6f8; border-color:#3a4d75; }
-  .note { margin-top:16px; color:#7d8db0; font-size:12px; }
-  .err { background:#3a1220; border:1px solid #6b2440; color:#ffc9d8;
-         border-radius:10px; padding:12px 14px; font-size:13.5px; }
-  a { color:#7fb0ff; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>{% if valid %}Connect {{ client_name }} to Sightline{% else %}Connection link expired · Sightline{% endif %}</title>
+  <link rel="icon" href="/static/logo-signal-horizon.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/static/connect-shared.css?v=3">
+  <style>
+    :root {
+      color-scheme: light;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    body.consent-page {
+      margin: 0;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 16px 36px;
+      background: var(--slc-bg, #F5F5F7);
+      color: var(--slc-text, #1D1D1F);
+      font-family: 'Outfit', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .consent-card {
+      width: 100%;
+      max-width: 480px;
+      background: var(--slc-panel, #FFFFFF);
+      border: 1px solid var(--slc-line, #E5E7EB);
+      border-radius: 20px;
+      box-shadow:
+        0 1px 2px rgba(15, 23, 42, 0.04),
+        0 18px 44px rgba(15, 23, 42, 0.06);
+      padding: 28px 30px;
+    }
+
+    .consent-card a:focus-visible,
+    .consent-card button:focus-visible,
+    .consent-card input:focus-visible {
+      outline: 2px solid var(--slc-accent, #007AFF);
+      outline-offset: 2px;
+    }
+
+    /* Bridge header */
+    .consent-bridge {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .consent-pair {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .consent-assistant-wrap {
+      display: inline-flex;
+      flex-shrink: 0;
+    }
+
+    .consent-assistant-wrap .slc-brand-tile {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      border-color: var(--slc-line, #E5E7EB);
+      background: var(--slc-panel, #FFFFFF);
+    }
+
+    .consent-link-arrow {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--slc-faint, #6E6E73);
+      padding: 0 2px;
+    }
+
+    .consent-node {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--slc-line, #E5E7EB);
+      background: var(--slc-panel, #FFFFFF);
+      padding: 6px;
+      flex-shrink: 0;
+    }
+
+    .consent-node img {
+      width: 22px;
+      height: 22px;
+      object-fit: contain;
+      display: block;
+    }
+
+    .consent-scope-tag {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--slc-faint, #6E6E73);
+    }
+
+    h1 {
+      margin: 0 0 6px;
+      font-size: 22px;
+      line-height: 1.2;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      color: var(--slc-text, #1D1D1F);
+      text-wrap: balance;
+    }
+
+    .sub {
+      margin: 0 0 18px;
+      font-size: 14.5px;
+      line-height: 1.5;
+      color: var(--slc-muted, #525866);
+    }
+
+    .sub b {
+      color: var(--slc-text, #1D1D1F);
+      font-weight: 600;
+    }
+
+    /* Clean underlined step tracker (no extra box or scrollbars) */
+    .stepper {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 14px;
+      border-bottom: 1px solid var(--slc-line, #E5E7EB);
+      margin-bottom: 20px;
+      font-size: 12.5px;
+      color: var(--slc-faint, #6E6E73);
+    }
+
+    .step {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 0 10px;
+      border-bottom: 2px solid transparent;
+      white-space: nowrap;
+      font-weight: 500;
+      transition: color 0.16s ease, border-color 0.16s ease;
+    }
+
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 9999px;
+      background: var(--slc-sunken, #F8FAFC);
+      border: 1px solid var(--slc-line-strong, #D1D5DB);
+      color: var(--slc-muted, #525866);
+      font-size: 11px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .step.is-here {
+      color: var(--slc-accent-ink, #0055B3);
+      border-bottom-color: var(--slc-accent-strong, #0066D6);
+      font-weight: 600;
+    }
+
+    .step.is-here .step-num {
+      background: var(--slc-accent-strong, #0066D6);
+      border-color: var(--slc-accent-strong, #0066D6);
+      color: #FFFFFF;
+    }
+
+    .step.is-done {
+      color: var(--slc-ok, #15803D);
+    }
+
+    .step.is-done .step-num {
+      background: var(--slc-ok-soft, #F0FDF4);
+      border-color: var(--slc-ok-line, #BBF7D0);
+      color: var(--slc-ok, #15803D);
+    }
+
+    /* Primary Google Sign-In section (flat hierarchy, zero nested boxes) */
+    .auth-box {
+      padding: 2px 0 18px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--slc-line, #E5E7EB);
+    }
+
+    .auth-title {
+      margin: 0 0 6px;
+      font-size: 15.5px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--slc-text, #1D1D1F);
+    }
+
+    .auth-explain {
+      margin: 0 0 14px;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--slc-muted, #525866);
+    }
+
+    .auth-explain b {
+      color: var(--slc-text, #1D1D1F);
+      font-weight: 600;
+    }
+
+    .google-btn {
+      width: 100%;
+      min-height: 46px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--slc-line-strong, #D1D5DB);
+      background: #FFFFFF;
+      color: var(--slc-text, #1D1D1F);
+      font-family: inherit;
+      font-size: 14.5px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      transition: transform 0.12s cubic-bezier(0.32, 0.72, 0, 1), border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .google-btn:hover {
+      background: var(--slc-sunken, #F8FAFC);
+      border-color: var(--slc-accent, #007AFF);
+      box-shadow: 0 2px 6px rgba(0, 102, 214, 0.08);
+    }
+
+    .google-btn:active {
+      transform: scale(0.985);
+    }
+
+    .google-btn svg {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+    }
+
+    .auth-subnote {
+      margin: 8px 0 0;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--slc-faint, #6E6E73);
+      text-align: center;
+    }
+
+    .auth-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 16px 0 12px;
+      font-size: 12px;
+      color: var(--slc-faint, #6E6E73);
+      font-weight: 500;
+    }
+
+    .auth-divider::before,
+    .auth-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--slc-line, #E5E7EB);
+    }
+
+    .email-form {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .email-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .email-field label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--slc-muted, #525866);
+    }
+
+    .email-field input {
+      width: 100%;
+      min-height: 42px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--slc-line-strong, #D1D5DB);
+      background: #FFFFFF;
+      color: var(--slc-text, #1D1D1F);
+      font-family: inherit;
+      font-size: 14px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .email-field input:focus {
+      outline: none;
+      border-color: var(--slc-accent, #007AFF);
+      box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.14);
+    }
+
+    .email-submit {
+      grid-column: 1 / -1;
+      min-height: 42px;
+      padding: 9px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--slc-line-strong, #D1D5DB);
+      background: var(--slc-sunken, #F8FAFC);
+      color: var(--slc-text, #1D1D1F);
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+    }
+
+    .email-submit:hover {
+      background: #F1F5F9;
+      border-color: #94A3B8;
+    }
+
+    .email-submit:active {
+      transform: scale(0.985);
+    }
+
+    /* Signed-in confirmation strip */
+    .signed-pill {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 14px;
+      margin: 0 0 18px;
+      border-radius: 10px;
+      background: var(--slc-accent-soft, #EBF5FF);
+      border: 1px solid rgba(0, 122, 255, 0.22);
+      color: #004799;
+      font-size: 13.5px;
+      line-height: 1.45;
+    }
+
+    .signed-check {
+      width: 20px;
+      height: 20px;
+      border-radius: 9999px;
+      background: var(--slc-accent-strong, #0066D6);
+      color: #FFFFFF;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .signed-pill b {
+      color: var(--slc-text, #1D1D1F);
+      font-weight: 700;
+    }
+
+    /* Clean flat permissions summary */
+    .who {
+      margin-bottom: 18px;
+    }
+
+    .who-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      font-size: 13.5px;
+      color: var(--slc-muted, #525866);
+    }
+
+    .who-head b {
+      color: var(--slc-text, #1D1D1F);
+      font-weight: 600;
+    }
+
+    .ro-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--slc-accent-soft, #EBF5FF);
+      color: var(--slc-accent-ink, #0055B3);
+      border: 1px solid rgba(0, 122, 255, 0.18);
+      white-space: nowrap;
+    }
+
+    .perm-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .perm-label {
+      margin: 0 0 6px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--slc-faint, #6E6E73);
+    }
+
+    .perm-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--slc-muted, #525866);
+    }
+
+    .perm-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+    }
+
+    .perm-icon {
+      width: 15px;
+      height: 15px;
+      margin-top: 2px;
+      flex-shrink: 0;
+    }
+
+    .perm-icon--can {
+      color: var(--slc-accent-ink, #0055B3);
+    }
+
+    .perm-icon--cant {
+      color: #94A3B8;
+    }
+
+    /* Errors */
+    .err {
+      padding: 11px 13px;
+      margin-bottom: 14px;
+      border-radius: 10px;
+      background: #FEF2F2;
+      border: 1px solid #FECACA;
+      color: #B91C1C;
+      font-size: 13.5px;
+      line-height: 1.45;
+    }
+
+    /* Decision buttons */
+    .decision-box {
+      padding-top: 16px;
+      border-top: 1px solid var(--slc-line, #E5E7EB);
+    }
+
+    .decision-hint {
+      margin: 0 0 10px;
+      font-size: 13px;
+      color: var(--slc-muted, #525866);
+      font-weight: 500;
+    }
+
+    .actions {
+      display: flex;
+      gap: 10px;
+    }
+
+    .allow {
+      flex: 1;
+      min-height: 46px;
+      padding: 10px 18px;
+      border-radius: 10px;
+      border: none;
+      background: var(--slc-accent-strong, #0066D6);
+      color: #FFFFFF;
+      font-family: inherit;
+      font-size: 14.5px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 1px 2px rgba(0, 85, 179, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      transition: transform 0.12s cubic-bezier(0.32, 0.72, 0, 1), background 0.15s ease;
+    }
+
+    .allow:hover:not(:disabled) {
+      background: var(--slc-accent-strong-hover, #0055B3);
+    }
+
+    .allow:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    .allow:disabled {
+      background: #E5E7EB;
+      color: #4B5563;
+      box-shadow: none;
+      cursor: not-allowed;
+    }
+
+    .deny {
+      min-height: 46px;
+      padding: 10px 18px;
+      border-radius: 10px;
+      border: 1px solid var(--slc-line-strong, #D1D5DB);
+      background: #FFFFFF;
+      color: var(--slc-text, #1D1D1F);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+    }
+
+    .deny:hover:not(:disabled) {
+      background: var(--slc-sunken, #F8FAFC);
+      border-color: #94A3B8;
+    }
+
+    .deny:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    .status-note {
+      margin: 10px 0 0;
+      min-height: 1.2em;
+      font-size: 13px;
+      color: var(--slc-accent-ink, #0055B3);
+      font-weight: 500;
+    }
+
+    .legal-note {
+      margin: 14px 0 0;
+      padding-top: 14px;
+      border-top: 1px solid var(--slc-line, #E5E7EB);
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--slc-faint, #6E6E73);
+    }
+
+    .note {
+      margin: 12px 0 0;
+      font-size: 14px;
+      color: var(--slc-muted, #525866);
+    }
+
+    .note a {
+      color: var(--slc-accent-ink, #0055B3);
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    .note a:hover {
+      text-decoration: underline;
+    }
+
+    @media (max-width: 560px) {
+      body.consent-page {
+        padding: 16px 12px 28px;
+        justify-content: flex-start;
+      }
+
+      .consent-card {
+        padding: 22px 18px;
+        border-radius: 16px;
+      }
+
+      .perm-grid,
+      .email-form {
+        grid-template-columns: 1fr;
+      }
+
+      .actions {
+        flex-direction: column;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; transition: none !important; }
+    }
+  </style>
 </head>
-<body data-consent-req="{{ req_id if valid else '' }}" data-consent-api="/api/oauth/consent">
-<main class="card">
-  <h1>Connect an AI assistant to Sightline</h1>
+<body class="slc consent-page" data-consent-req="{{ req_id if valid else '' }}" data-consent-api="/api/oauth/consent">
+{% import 'partials/connect_logos.html' as cl %}
+{% set lc = (client_name or '')|lower %}
+{% set assistant_key = 'claude' if 'claude' in lc else ('chatgpt' if 'chatgpt' in lc or 'openai' in lc else ('gemini' if 'gemini' in lc or 'google' in lc else 'cli')) %}
+<main class="consent-card">
+  <div class="consent-bridge">
+    <div class="consent-pair">
+      {% if valid %}
+        <span class="consent-assistant-wrap" aria-hidden="true">
+          {{ cl.assistant_logo(assistant_key, 'consent', 20) }}
+        </span>
+        <span class="consent-link-arrow" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 5.5 2.5 8 5 10.5M11 5.5 13.5 8 11 10.5M3 8h10"/>
+          </svg>
+        </span>
+      {% endif %}
+      <span class="consent-node">
+        <img src="/static/logo-signal-horizon.png" alt="Sightline">
+      </span>
+    </div>
+    <span class="consent-scope-tag">{% if valid %}Read-only MCP{% else %}Sightline{% endif %}</span>
+  </div>
+
   {% if valid %}
-    <p class="sub">An AI assistant is asking for read-only access to Sightline's humanitarian data.</p>
-    <div class="who">
-      <div><b>{{ client_name }}</b> requests:</div>
-      <ul>
-        {% for scope in scopes %}
-          <li>
-            {% if scope == 'sightline:read' %}
-              Read cited reports, country briefs, indicators and situation reports
-            {% else %}
-              {{ scope }}
-            {% endif %}
-          </li>
-        {% endfor %}
-      </ul>
-    </div>
-    <div class="err" id="consent-error" hidden></div>
-    <p class="note" id="consent-signed" hidden>
-      Signed in as <b id="consent-email">your account</b>.
+    <h1>Connect {{ client_name }} to Sightline</h1>
+    <p class="sub">
+      <b>{{ client_name }}</b> is requesting read-only access to cited Sightline evidence.
     </p>
-    <form class="email-form" id="consent-email-form" hidden>
-      <label for="consent-email-input">Email</label>
-      <input id="consent-email-input" type="email" name="email" autocomplete="username" required>
-      <label for="consent-password-input">Password</label>
-      <input id="consent-password-input" type="password" name="password" autocomplete="current-password" required>
-      <button class="allow" id="consent-email-submit" type="submit">Sign in with email</button>
-    </form>
-    <div class="actions">
-      <button class="allow" id="consent-signin" type="button">Sign in with Google</button>
+
+    <div class="stepper" aria-hidden="true">
+      <span class="step is-here" id="consent-step-signin">
+        <span class="step-num">1</span> Sign in
+      </span>
+      <span class="step" id="consent-step-allow">
+        <span class="step-num">2</span> Allow access
+      </span>
+      <span class="step">
+        <span class="step-num">3</span> Return to {{ client_name }}
+      </span>
     </div>
-    <div class="actions">
-      <button class="allow" id="allow" type="button">Allow access</button>
-      <button class="deny" id="deny" type="button">Deny</button>
+
+    <div class="err" id="consent-error" hidden></div>
+
+    <p class="signed-pill" id="consent-signed" hidden>
+      <span class="signed-check" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3.5 8.5 6.5 11.5 12.5 5"/>
+        </svg>
+      </span>
+      <span>
+        Signed in as <b id="consent-email">your account</b>
+      </span>
+    </p>
+
+    <section class="auth-box" id="consent-auth-box" aria-labelledby="consent-auth-heading">
+      <h2 class="auth-title" id="consent-auth-heading">Sign in with Google</h2>
+      <p class="auth-explain">
+        Sign in quickly with Google to continue: no separate registration or password needed. If you're new to Sightline, your free account is created automatically so you can approve access right away.
+      </p>
+      <button class="google-btn" id="consent-signin" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89z"/>
+          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.02c-1.08.72-2.45 1.15-4.05 1.15-3.12 0-5.77-2.11-6.72-4.96H1.28v3.12A12 12 0 0 0 12 24z"/>
+          <path fill="#FBBC05" d="M5.28 14.26a7.2 7.2 0 0 1 0-4.52V6.62H1.28a12 12 0 0 0 0 10.76l4-3.12z"/>
+          <path fill="#EA4335" d="M12 4.78c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.62l4 3.12c.95-2.85 3.6-4.96 6.72-4.96z"/>
+        </svg>
+        <span>Sign in with Google</span>
+      </button>
+      <p class="auth-subnote">
+        Opens Google sign-in and returns you here to approve <b>{{ client_name }}</b>.
+      </p>
+
+      <div class="auth-divider">Or sign in with email and password</div>
+
+      <form class="email-form" id="consent-email-form" hidden>
+        <div class="email-field">
+          <label for="consent-email-input">Email</label>
+          <input id="consent-email-input" type="email" name="email" autocomplete="username" spellcheck="false" autocapitalize="none" required>
+        </div>
+        <div class="email-field">
+          <label for="consent-password-input">Password</label>
+          <input id="consent-password-input" type="password" name="password" autocomplete="current-password" required>
+        </div>
+        <button class="email-submit" id="consent-email-submit" type="submit">Sign in with email</button>
+      </form>
+    </section>
+
+    <div class="who">
+      <div class="who-head">
+        <span>What <b>{{ client_name }}</b> gets</span>
+        <span class="ro-pill">Read-only</span>
+      </div>
+      <div class="perm-grid">
+        <div class="perm-group">
+          <p class="perm-label">It can</p>
+          <ul class="perm-list perm-list--can">
+            {% for scope in scopes %}
+              <li>
+                <svg class="perm-icon perm-icon--can" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3.5 8.5 6.5 11.5 12.5 5"/>
+                </svg>
+                <span>
+                  {% if scope == 'sightline:read' %}
+                    Read cited reports, country briefs, indicators and situation reports
+                  {% else %}
+                    {{ scope }}
+                  {% endif %}
+                </span>
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+        <div class="perm-group">
+          <p class="perm-label">It can't</p>
+          <ul class="perm-list perm-list--cant">
+            <li>
+              <svg class="perm-icon perm-icon--cant" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
+              </svg>
+              <span>Change or delete anything</span>
+            </li>
+            <li>
+              <svg class="perm-icon perm-icon--cant" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
+              </svg>
+              <span>See your conversation with the assistant</span>
+            </li>
+          </ul>
+        </div>
+      </div>
     </div>
-    <p class="note" id="consent-status" role="status" aria-live="polite"></p>
-    <p class="note">
+
+    <div class="decision-box">
+      <p class="decision-hint" id="consent-action-hint">
+        Sign in with Google above, or click Allow access directly to sign in and connect.
+      </p>
+      <div class="actions">
+        <button class="allow" id="allow" type="button">Allow access</button>
+        <button class="deny" id="deny" type="button">Deny</button>
+      </div>
+    </div>
+
+    <p class="status-note" id="consent-status" role="status" aria-live="polite"></p>
+    <p class="legal-note">
       Sightline logs which tools are called and with which parameters. Your conversation
       with the assistant is never sent to Sightline. You can disconnect at any time from
       Settings in the app.
     </p>
   {% else %}
+    <h1>Connection link expired</h1>
     <div class="err">{{ message }}</div>
-    <p class="note"><a href="/app">Open Sightline</a></p>
+    <p class="note">
+      Close this tab and start Connect again from your AI assistant, or return to <a href="/app">Open Sightline</a>.
+    </p>
   {% endif %}
 </main>
 <script defer src="/static/firebase-config.js"></script>
-<script type="module" src="/static/consent.js?v=2"></script>
+<script type="module" src="/static/consent.js?v=4"></script>
 </body>
 </html>

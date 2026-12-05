@@ -188,7 +188,7 @@ async function runPipeline() {
     // Anonymous visitors can browse reports but generation is premium —
     // prompt sign-in instead of showing a raw error.
     if (resp.status === 401) {
-      if (window.showLoginPanel) window.showLoginPanel();
+      if (window.showLoginPanel) window.showLoginPanel('sitrep');
       document.getElementById('btn-run').disabled = false;
       return;
     }

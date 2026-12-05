@@ -1,0 +1,88 @@
+{# Shared platform marks (Claude, ChatGPT, Gemini, Scripts/CLI) and
+   institutional public data source badges for /connect and the in-app wizard. #}
+
+{% macro assistant_logo(name, uid_prefix='pg', size=20) %}
+  {% if name == 'claude' %}
+    <span class="slc-brand-tile slc-brand-tile--claude" aria-hidden="true">
+      <svg width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="#D97757">
+        <path d="M12.95 2.2l-.95 6.8 5.2-4.55 1.35 1.35-4.55 5.2 6.8-.95v1.9l-6.8-.95 4.55 5.2-1.35 1.35-5.2-4.55.95 6.8h-1.9l.95-6.8-5.2 4.55-1.35-1.35 4.55-5.2-6.8.95v-1.9l6.8.95-4.55-5.2L6.8 4.45l5.2 4.55-.95-6.8h1.9z"/>
+      </svg>
+    </span>
+  {% elif name == 'chatgpt' %}
+    <span class="slc-brand-tile slc-brand-tile--chatgpt" aria-hidden="true">
+      <svg width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="#10A37F">
+        <path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/>
+      </svg>
+    </span>
+  {% elif name == 'gemini' %}
+    <span class="slc-brand-tile slc-brand-tile--gemini" aria-hidden="true">
+      <svg width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24">
+        <defs>
+          <linearGradient id="slc-gem-{{ uid_prefix }}" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#1C7DFF"/>
+            <stop offset="55%" stop-color="#7B61FF"/>
+            <stop offset="100%" stop-color="#D95C9E"/>
+          </linearGradient>
+        </defs>
+        <path d="M12 1.5C12 7.3 7.3 12 1.5 12 7.3 12 12 16.7 12 22.5 12 16.7 16.7 12 22.5 12 16.7 12 12 7.3 12 1.5Z" fill="url(#slc-gem-{{ uid_prefix }})"/>
+      </svg>
+    </span>
+  {% else %}
+    <span class="slc-brand-tile slc-brand-tile--cli" aria-hidden="true">
+      <svg width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="none" stroke="#17141A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 17l5-5-5-5"/>
+        <path d="M12 17h7"/>
+      </svg>
+    </span>
+  {% endif %}
+{% endmacro %}
+
+{% macro works_with_strip(uid_prefix='hero') %}
+  <div class="slc-works" aria-label="Supported AI assistants">
+    <span class="slc-works-label">Works with</span>
+    <span class="slc-works-item">{{ assistant_logo('claude', uid_prefix ~ '-c', 16) }}<span>Claude</span></span>
+    <span class="slc-works-item">{{ assistant_logo('chatgpt', uid_prefix ~ '-g', 16) }}<span>ChatGPT</span></span>
+    <span class="slc-works-item">{{ assistant_logo('gemini', uid_prefix ~ '-m', 16) }}<span>Gemini</span></span>
+    <span class="slc-works-item">{{ assistant_logo('cli', uid_prefix ~ '-k', 16) }}<span>Cursor · VS Code · CLI</span></span>
+  </div>
+{% endmacro %}
+
+{% macro sources_strip(compact=False) %}
+  {% set orgs = [
+    ('RW', 'rw', 'ReliefWeb', 'UN OCHA reports & updates'),
+    ('HDX', 'hdx', 'HDX', 'UN OCHA humanitarian datasets'),
+    ('UNHCR', 'unhcr', 'UNHCR', 'Refugee & asylum statistics'),
+    ('IOM', 'iom', 'IOM DTM', 'Displacement tracking matrix'),
+    ('IDMC', 'idmc', 'IDMC', 'Internal displacement (GIDD)'),
+    ('WHO', 'who', 'WHO', 'Health & outbreak surveillance'),
+    ('GDACS', 'gdacs', 'GDACS', 'Global disaster alerts'),
+    ('WB', 'wb', 'World Bank', 'Macro & development indicators')
+  ] %}
+  {% if compact %}
+    <div class="slc-sources-compact" aria-label="Indexed public humanitarian sources">
+      <span class="slc-sources-compact-label">Indexed public sources</span>
+      <div class="slc-sources-compact-row">
+        {% for abbr, tone, title, desc in orgs %}
+          <span class="slc-src-chip" title="{{ title }}: {{ desc }}">
+            <i class="slc-src-dot slc-src-dot--{{ tone }}" aria-hidden="true"></i>
+            <span>{{ title }}</span>
+          </span>
+        {% endfor %}
+      </div>
+      <p class="slc-sources-note">Public humanitarian sources indexed read-only; no endorsement implied.</p>
+    </div>
+  {% else %}
+    <div class="slc-sources-grid" aria-label="Indexed public humanitarian sources">
+      {% for abbr, tone, title, desc in orgs %}
+        <div class="slc-source-card">
+          <span class="slc-source-emblem slc-source-emblem--{{ tone }}" aria-hidden="true">{{ abbr }}</span>
+          <div>
+            <strong>{{ title }}</strong>
+            <span>{{ desc }}</span>
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+    <p class="slc-sources-note">Publicly available humanitarian data indexed read-only. Names and marks identify original publishers; no official partnership or endorsement is implied.</p>
+  {% endif %}
+{% endmacro %}

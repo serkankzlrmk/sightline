@@ -1,0 +1,189 @@
+{% import 'partials/connect_mock.html' as cm with context %}
+
+{% macro listing_badge(name) %}
+  {% set info = (listings.get(name, {}) if listings else {}) %}
+  {% set st = info.get('status', 'none') %}
+  {% if st == 'review' %}
+    <span class="slc-badge slc-badge--warn">Directory listing in review</span>
+  {% elif st == 'live' %}
+    <span class="slc-badge slc-badge--ok">In the directory</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro listing_cta(name, label) %}
+  {% set info = (listings.get(name, {}) if listings else {}) %}
+  {% set st = info.get('status', 'none') %}
+  {% set url = info.get('url', '') %}
+  {% if st == 'live' and url %}
+    <div class="slc-dir-cta">
+      <a class="slc-btn slc-btn-primary" href="{{ url }}" target="_blank" rel="noopener"
+         data-track-event="connect_directory" data-track-name="{{ name }}">Install from {{ label }} directory ↗</a>
+      <p class="slc-note">or set it up manually:</p>
+    </div>
+  {% elif st == 'review' %}
+    <p class="slc-note slc-note--callout">One-click install from the {{ label }} directory is coming. Until then, the 2-minute setup below works today.</p>
+  {% endif %}
+{% endmacro %}
+
+{% macro _url_field(assistant, ctx, mcp_url) %}
+  <div class="slc-field">
+    <input {% if ctx == 'page' %}id="url-{{ assistant }}" {% endif %}value="{{ mcp_url }}" readonly aria-label="Connector URL">
+    {% if ctx == 'page' %}
+      <button class="slc-copy" type="button" data-copy-target="#url-{{ assistant }}"
+              data-track-event="connect_copy" data-track-name="{{ assistant }}_url">Copy</button>
+    {% else %}
+      <button class="slc-copy" type="button" data-conn-copy="url">Copy</button>
+    {% endif %}
+  </div>
+{% endmacro %}
+
+{% macro steps(assistant, ctx, mcp_url) %}
+  <ol class="slc-steps">
+    {% if assistant == 'claude' %}
+      <li class="slc-step" data-conn-step="1">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">1</span>
+          <h3 tabindex="-1">Open Connectors</h3>
+          <p>In Claude (web or desktop), open <strong>Settings → Connectors</strong>.</p>
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('nav', 'claude-1', 'Settings showing Connectors and Add custom connector', mcp_url) }}
+        </div>
+      </li>
+      <li class="slc-step" data-conn-step="2">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">2</span>
+          <h3 tabindex="-1">Add a custom connector</h3>
+          <p>Click <strong>Add custom connector</strong>, name it Sightline and paste this URL. Leave authentication on <strong>OAuth</strong>.</p>
+          {{ _url_field(assistant, ctx, mcp_url) }}
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('form', 'claude-2', 'Add custom connector form with Sightline URL and OAuth selected', mcp_url) }}
+        </div>
+      </li>
+      <li class="slc-step" data-conn-step="3">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">3</span>
+          <h3 tabindex="-1">Sign in and press Allow</h3>
+          <p>A Sightline window opens. Sign in, check it says read-only, then press <strong>Allow access</strong>.</p>
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('consent', 'consent', 'Sightline authorization screen with Allow access highlighted', mcp_url) }}
+        </div>
+      </li>
+
+    {% elif assistant == 'chatgpt' %}
+      <li class="slc-step" data-conn-step="1">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">1</span>
+          <h3 tabindex="-1">Turn on developer mode</h3>
+          <p>Open <strong>Settings → Connectors → Advanced → Developer mode</strong>.</p>
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('devmode', 'chatgpt-1', 'Advanced connector settings with Developer mode toggled on', mcp_url) }}
+        </div>
+      </li>
+      <li class="slc-step" data-conn-step="2">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">2</span>
+          <h3 tabindex="-1">Create the connector</h3>
+          <p>Click <strong>Add custom connector</strong>, paste this URL and choose <strong>OAuth</strong>.</p>
+          {{ _url_field(assistant, ctx, mcp_url) }}
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('form', 'chatgpt-2', 'Custom connector dialog with Sightline URL and OAuth', mcp_url) }}
+        </div>
+      </li>
+      <li class="slc-step" data-conn-step="3">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">3</span>
+          <h3 tabindex="-1">Sign in and press Allow</h3>
+          <p>Sign in, press <strong>Allow access</strong>, return to ChatGPT: it shows as connected.</p>
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('consent', 'consent', 'Sightline authorization screen with Allow access highlighted', mcp_url) }}
+        </div>
+      </li>
+
+    {% elif assistant == 'gemini' %}
+      <li class="slc-step" data-conn-step="1">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">1</span>
+          <h3 tabindex="-1">Get your organisation's credentials</h3>
+          <p>Ask your Sightline administrator for the <strong>client ID</strong> and <strong>client secret</strong>. One pair serves your whole organisation.</p>
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('keys', 'gemini-1', 'Organisation client ID and client secret fields', mcp_url) }}
+        </div>
+      </li>
+      <li class="slc-step" data-conn-step="2">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">2</span>
+          <h3 tabindex="-1">Add the connector</h3>
+          <p>Paste this URL, open <strong>More options</strong> and fill in the client ID and secret.</p>
+          {{ _url_field(assistant, ctx, mcp_url) }}
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('form', 'gemini-2', 'Connector dialog with Sightline URL and OAuth credentials', mcp_url) }}
+        </div>
+      </li>
+      <li class="slc-step" data-conn-step="3">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">3</span>
+          <h3 tabindex="-1">Sign in and press Allow</h3>
+          <p>Sign in, press <strong>Allow access</strong>, then return to your conversation.</p>
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('consent', 'consent', 'Sightline authorization screen with Allow access highlighted', mcp_url) }}
+        </div>
+      </li>
+
+    {% elif assistant == 'cli' %}
+      <li class="slc-step" data-conn-step="1">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">1</span>
+          <h3 tabindex="-1">Create an API key</h3>
+          <p>Sign in to <a href="/app">the app</a>, open your profile, create a key. It's shown once; store it in a secret manager.</p>
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('apikey', 'cli-1', 'Profile API keys panel with Create key highlighted', mcp_url) }}
+        </div>
+      </li>
+      <li class="slc-step" data-conn-step="2">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">2</span>
+          <h3 tabindex="-1">Call the endpoint</h3>
+          <p><code>POST</code> the URL with <code>Authorization: Bearer sk_sl_…</code>, JSON-RPC 2.0 bodies and <code>Accept: application/json</code>.</p>
+          {{ _url_field(assistant, ctx, mcp_url) }}
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('terminal', 'cli-2', 'Sample curl request calling Sightline endpoint with Bearer key', mcp_url) }}
+        </div>
+      </li>
+      <li class="slc-step" data-conn-step="3">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">3</span>
+          <h3 tabindex="-1">Start with tools/list</h3>
+          <p>Then call <code>search_evidence</code> with a country and topic. Quotas are per key.</p>
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('terminal', 'cli-3', 'Calling tools/list on Sightline endpoint', mcp_url) }}
+        </div>
+      </li>
+    {% endif %}
+  </ol>
+
+  {% if assistant == 'chatgpt' %}
+    <p class="slc-note slc-note--sub">Seeing “your workspace does not allow MCP plugins”? Your workspace administrator must enable connectors, or use a personal account.</p>
+  {% elif assistant == 'gemini' %}
+    <div class="slc-callout">
+      <div class="slc-callout-head">
+        <strong>Using Gemini CLI?</strong>
+        <span class="slc-badge slc-badge--ok">Available</span>
+      </div>
+      <code>gemini extensions install https://github.com/serkankzlrmk/sightline</code>
+    </div>
+  {% elif assistant == 'cli' %}
+    <p class="slc-note slc-note--sub">Also supported: Cursor, VS Code, Cline, Claude Code, and n8n. See copy-paste configs in <a href="https://github.com/serkankzlrmk/sightline/blob/main/docs/MCP_CLIENTS.md" target="_blank" rel="noopener">the client guide</a>.</p>
+  {% endif %}
+{% endmacro %}

@@ -598,6 +598,12 @@ DESKTOP_MODE: bool = os.getenv("DESKTOP_MODE", "false").lower() == "true"
 # Public contact email shown in the frontend (rate-limit messages, etc.)
 CONTACT_EMAIL: str = os.getenv("CONTACT_EMAIL", "support@sightline.ai")
 
+# Connect page: marketplace listing state per assistant ("none" | "review" | "live")
+CONNECT_CHATGPT_LISTING: str = os.getenv("CONNECT_CHATGPT_LISTING", "review").strip().lower()
+CONNECT_CHATGPT_LISTING_URL: str = os.getenv("CONNECT_CHATGPT_LISTING_URL", "").strip()
+CONNECT_CLAUDE_LISTING: str = os.getenv("CONNECT_CLAUDE_LISTING", "none").strip().lower()
+CONNECT_CLAUDE_LISTING_URL: str = os.getenv("CONNECT_CLAUDE_LISTING_URL", "").strip()
+
 # Firebase service account JSON path (env-driven, falls back to well-known locations)
 FIREBASE_SERVICE_ACCOUNT_PATH: str = os.getenv("FIREBASE_SERVICE_ACCOUNT_PATH", "")
 

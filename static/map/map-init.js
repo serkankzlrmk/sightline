@@ -458,6 +458,9 @@ document.addEventListener('DOMContentLoaded', () => {
       case 'quick-prompt':
         sendQuickPrompt(target.dataset.text);
         break;
+      case 'dismiss-guest-continue':
+        target.closest('.guest-continue')?.remove();
+        break;
       case 'open-chat-history':
         toggleChatSidebar();
         break;
@@ -642,7 +645,12 @@ document.addEventListener('DOMContentLoaded', () => {
     _appInited = true;
     const tok = window.getIdToken ? window.getIdToken() : '';
     if (!tok) return;
-    switchTab(window.initialTabFromLocation());
+    const stayOnTab = _previewInited && currentTab && currentTab !== 'crisis-map';
+    if (stayOnTab) {
+      switchTab(currentTab);
+    } else {
+      switchTab(window.initialTabFromLocation());
+    }
     loadChatList();
     updateVisibilityFromAuth();
   }
@@ -671,10 +679,17 @@ document.addEventListener('DOMContentLoaded', () => {
     // Listen for auth-ready (user signed in — load full app)
     window.addEventListener('auth-ready', () => {
       console.warn('[app] auth-ready event — loading full app after sign-in');
+      const hadGuestFlow = _previewInited;
       _previewInited = true; // prevent double-load
       // Reset dashboard loaded flag so it reloads with authed endpoints
       dashboardLoaded = false;
       initAppData();
+      if (hadGuestFlow && window.__guestChatsClaimed > 0) {
+        toast('Signed in — your preview conversation is saved.', 'success', 4000);
+        window.__guestChatsClaimed = 0;
+      } else if (hadGuestFlow) {
+        toast('Signed in with Google.', 'success', 2500);
+      }
       // Reload dashboard now that we have a token — force reload
       setTimeout(() => {
         dashboardLoaded = false;

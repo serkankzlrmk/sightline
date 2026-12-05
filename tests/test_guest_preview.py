@@ -77,3 +77,56 @@ def test_guest_chat_rejects_after_three(guest_env, monkeypatch):
     resp = client.post("/api/agent/chat", json={"message": "hello"})
     assert resp.status_code == 401
     assert resp.get_json()["login_required"] is True
+
+
+def test_guest_claim_transfers_non_empty_chats(guest_env, monkeypatch):
+    import auth
+    import blueprints.helpers as helpers
+    import server
+
+    gid = "b" * 32
+    guest_uid = f"guest-{gid[:12]}"
+    helpers._db_create_chat("c_empty", uid=guest_uid)
+    helpers._db_create_chat("c_real", uid=guest_uid)
+    helpers._db_add_message("c_real", "user", "What is happening in Sudan right now?")
+    helpers._db_add_message("c_real", "assistant", "Cited answer.")
+
+    # Simulate authenticated user claiming the guest cookie
+    monkeypatch.setattr(auth, "_dev_mode", lambda: True)
+    client = server.app.test_client()
+    client.set_cookie("sightline_guest", gid)
+    resp = client.post("/api/agent/guest/claim")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["claimed"] == 1
+    assert body["active"] == "c_real"
+
+    chats = helpers._db_get_chats_by_uid("dev-local")
+    claimed = [c for c in chats if c["id"] == "c_real"]
+    assert len(claimed) == 1
+    assert "Sudan" in claimed[0]["title"]
+    assert helpers._db_get_chats_by_uid(guest_uid) == []
+    assert "sightline_guest=;" in resp.headers.get("Set-Cookie", "")
+
+
+def test_guest_claim_without_cookie_returns_zero(guest_env, monkeypatch):
+    import auth
+    import server
+
+    monkeypatch.setattr(auth, "_dev_mode", lambda: True)
+    client = server.app.test_client()
+    resp = client.post("/api/agent/guest/claim")
+    assert resp.status_code == 200
+    assert resp.get_json() == {"claimed": 0, "active": None}
+
+
+def test_app_exposes_direct_google_signin_and_guest_ui():
+    import server
+
+    server.app.config["TESTING"] = True
+    html = server.app.test_client().get("/app").data.decode()
+    assert 'id="guest-sidebar-signin"' in html
+    assert 'id="guest-topbar-signin"' in html
+    assert 'id="mobile-signin-btn"' in html
+    assert 'data-action="google-signin"' in html
+    assert 'id="auth-close-btn"' in html

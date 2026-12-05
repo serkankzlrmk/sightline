@@ -197,6 +197,15 @@ function renderObsFooter(meta) {
 }
 
 async function renderObsOverview() {
+  const tok = typeof getIdToken === 'function' ? getIdToken() : '';
+  if (!tok) {
+    const sourcesEl = obsEl('obs-sources');
+    const statsEl = obsEl('obs-stats');
+    if (sourcesEl) sourcesEl.innerHTML = '<div class="obs-hint">Live tool trace appears here as you ask a question.</div>';
+    if (statsEl) statsEl.innerHTML = '<div class="obs-hint">Sign in with Google to save usage totals across sessions.</div>';
+    updateObsModel();
+    return;
+  }
   // Sources: load once (the tool set rarely changes mid-session)
   if (!obsState.capabilitiesLoaded) {
     const sourcesEl = obsEl('obs-sources');
@@ -237,6 +246,7 @@ function renderObsTotals(d) {
 }
 
 async function refreshObsTotals() {
+  if (!(typeof getIdToken === 'function' && getIdToken())) return;
   try {
     const ures = await api('/api/agent/usage');
     const udata = await ures.json();

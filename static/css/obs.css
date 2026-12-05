@@ -18,8 +18,9 @@
   transition: background var(--transition), color var(--transition), border-color var(--transition);
 }
 .obs-toggle-btn.hidden { display: none; }
-/* When the topbar is visible (not welcome mode), drop below it to avoid overlap */
-#panel-agent:has(.chat-main:not(.welcome-mode)) .obs-toggle-btn {
+/* When the topbar is visible (not welcome mode, or guest preview), drop below it */
+#panel-agent:has(.chat-main:not(.welcome-mode)) .obs-toggle-btn,
+body.guest-mode #panel-agent .obs-toggle-btn {
   top: 58px;
 }
 .obs-toggle-btn:hover { background: var(--surface); color: var(--text); }

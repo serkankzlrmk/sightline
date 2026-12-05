@@ -16,6 +16,10 @@ from flask import Blueprint, jsonify, render_template, send_from_directory
 from config import (
     _LLM_API_KEY,
     BASE_DIR,
+    CONNECT_CHATGPT_LISTING,
+    CONNECT_CHATGPT_LISTING_URL,
+    CONNECT_CLAUDE_LISTING,
+    CONNECT_CLAUDE_LISTING_URL,
     CONTACT_EMAIL,
     DB_PATH,
     RELEASE_SHA,
@@ -68,6 +72,36 @@ def google_verification():
     return send_from_directory(BASE_DIR / "static", "googleb68b482e730d338b.html")
 
 
+_VALID_LISTING_STATES = {"none", "review", "live"}
+
+
+def _normalize_listing(status: str, url: str) -> dict:
+    s = (status or "none").strip().lower()
+    if s not in _VALID_LISTING_STATES:
+        s = "none"
+    u = (url or "").strip()
+    if s == "live" and not u:
+        s = "review"
+    return {"status": s, "url": u}
+
+
+def _connect_context() -> dict:
+    """Shared context for /connect and the in-app Connect wizard."""
+    listings = {
+        "chatgpt": _normalize_listing(CONNECT_CHATGPT_LISTING, CONNECT_CHATGPT_LISTING_URL),
+        "claude": _normalize_listing(CONNECT_CLAUDE_LISTING, CONNECT_CLAUDE_LISTING_URL),
+    }
+    shots: dict[str, str] = {}
+    shots_dir = BASE_DIR / "static" / "connect" / "shots"
+    if shots_dir.is_dir():
+        for entry in sorted(shots_dir.iterdir()):
+            if entry.is_file() and entry.suffix.lower() in {".webp", ".png"}:
+                # Prefer .webp if both .webp and .png exist for the same stem
+                if entry.stem not in shots or entry.suffix.lower() == ".webp":
+                    shots[entry.stem] = entry.name
+    return {"listings": listings, "connect_shots": shots}
+
+
 @main_bp.route("/app")
 def spa():
     from config import CARTO_API_KEY, GOOGLE_ANALYTICS_ID
@@ -80,6 +114,7 @@ def spa():
         carto_api_key=CARTO_API_KEY,
         release=RELEASE_SHA,
         mcp_url=f"{SITE_URL.rstrip('/')}/mcp",
+        **_connect_context(),
     )
 
 
@@ -98,6 +133,7 @@ def connect_page():
         contact_email=CONTACT_EMAIL,
         analytics_id=GOOGLE_ANALYTICS_ID,
         analytics_enabled=bool(GOOGLE_ANALYTICS_ID),
+        **_connect_context(),
     )
 
 

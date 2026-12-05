@@ -16,7 +16,21 @@ async function reloadReports() {
   const recentList = document.getElementById('db-recent-list');
   const fullAccess = document.getElementById('db-full-access');
 
+  const resetBannerAction = () => {
+    if (!banner) return;
+    const bt = banner.querySelector('.db-premium-title');
+    const bd = banner.querySelector('.db-premium-desc');
+    const bb = banner.querySelector('.db-premium-btn');
+    if (bt) bt.textContent = 'Full Database Access';
+    if (bd) bd.textContent = 'Upgrade to Premium to search, filter, and browse all 1,500+ reports with advanced tools.';
+    if (bb) {
+      bb.textContent = 'Upgrade';
+      bb.dataset.action = 'go-chat';
+    }
+  };
+
   if (isPremium) {
+    resetBannerAction();
     if (banner) banner.style.display = 'none';
     if (recentList) recentList.style.display = 'none';
     if (fullAccess) fullAccess.classList.remove('hidden');
@@ -29,8 +43,11 @@ async function reloadReports() {
       const bt = banner.querySelector('.db-premium-title');
       const bd = banner.querySelector('.db-premium-desc');
       const bb = banner.querySelector('.db-premium-btn');
-      if (bt) bt.textContent = 'Sign in to browse the database';
-      if (bb) bb.textContent = 'Sign in';
+      if (bt) bt.textContent = 'Sign in with Google to browse the database';
+      if (bb) {
+        bb.textContent = 'Sign in with Google';
+        bb.dataset.action = 'google-signin';
+      }
       if (bd) {
         // Fill real counts from the public stats call.
         try {
@@ -39,9 +56,9 @@ async function reloadReports() {
           bd.textContent =
             `${(sd.report_count || 0).toLocaleString()} reports and ` +
             `${(sd.chunk_count || 0).toLocaleString()} data chunks ` +
-            `from ReliefWeb, HDX and GDACS. Sign in for full search and filters.`;
+            `from ReliefWeb, HDX and GDACS. Sign in free with Google to explore.`;
         } catch {
-          bd.textContent = 'Sign in for full search, filters and report browsing.';
+          bd.textContent = 'Sign in free with Google for search, filters and report browsing.';
         }
       }
     }
@@ -49,6 +66,7 @@ async function reloadReports() {
     if (fullAccess) fullAccess.classList.add('hidden');
     await loadStats();
   } else {
+    resetBannerAction();
     // Authenticated free user: premium pitch + last 3 days preview.
     if (banner) banner.style.display = 'flex';
     if (recentList) recentList.style.display = 'block';

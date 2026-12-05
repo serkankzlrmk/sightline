@@ -164,29 +164,26 @@ function resetMapScrollPosition() {
   }
 }
 
+let lastPublicTab = 'crisis-map';
+
 function switchTab(name) {
-  // Freemium preview: gated tabs require auth — Chat and Database stay
-  // locked behind the login panel; Bulletin, SITREP, Map and Countries
-  // are open to anonymous visitors (public read APIs serve them).
+  // Freemium preview: gated tabs require auth — Database and Admin stay
+  // locked behind the login panel; Map, Chat (3-msg preview), SITREP
+  // and Bulletin are open to anonymous visitors.
   const tok = window.getIdToken ? window.getIdToken() : '';
   const isAuthed = !!tok;
-  // Chat is open to anonymous visitors with a 3-message guest preview.
   const GATED_TABS = ['db', 'admin'];
+  if (!GATED_TABS.includes(name)) {
+    lastPublicTab = name;
+  }
   if (!isAuthed && GATED_TABS.includes(name)) {
-    // Open the gated tab's panel so the visitor sees where they clicked,
-    // then slide in the login panel over it (backdrop locks the page).
-    // Public tabs (bulletin/sitrep/map) never show the login panel —
-    // anonymous visitors browse them freely.
     if (window.showLoginPanel) {
-      window.showLoginPanel();
+      window.showLoginPanel(name);
     }
     // NOTE: deliberately NO return — the tab switch continues below so the
     // gated panel becomes visible behind the locked login overlay.
   } else if (window.hideOverlay) {
-    // Moving to a PUBLIC tab (bulletin/sitrep/map) releases the login
-    // panel — anonymous visitors browse those freely. Sign-in also lands
-    // here (isAuthed=true), where the overlay is already hidden.
-    window.hideOverlay();
+    window.hideOverlay(false);
   }
 
   // Track virtual SPA navigation after analytics consent.
@@ -277,14 +274,24 @@ function switchTab(name) {
     hideGuestLimitBanner();
   }
 
-  // Chat-only guest paywall: do not cover the map or other panels.
+  // If guest re-enters Chat with 0 messages left and already has a conversation
+  // loaded (or non-welcome view without an inline card), surface a clear nudge.
   if (name === 'agent' && window.__guestPreview && window.__guestPreview.guest) {
     const remaining = Number(window.__guestPreview.remaining);
-    if (remaining <= 0 && typeof showGuestLimitBanner === 'function') {
+    const hasInline = !!document.querySelector('#chat-messages .guest-continue');
+    const inWelcome = !!document.querySelector('#panel-agent .chat-main.welcome-mode');
+    if (remaining <= 0 && !hasInline && !inWelcome && typeof showGuestLimitBanner === 'function') {
       showGuestLimitBanner('limit');
     }
   }
 }
+
+window.onAuthOverlayDismissed = () => {
+  const tok = window.getIdToken ? window.getIdToken() : '';
+  if (!tok && (currentTab === 'db' || currentTab === 'admin')) {
+    switchTab(lastPublicTab || 'crisis-map');
+  }
+};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // INIT
@@ -389,39 +396,62 @@ function updateUploadBtnVisibility() {
 function updateGuestPreviewUI(data) {
   window.__guestPreview = data || null;
   const bar = document.getElementById('guest-preview-bar');
-  const remainingEl = document.getElementById('guest-preview-remaining');
+  const statusEl = document.getElementById('guest-preview-status');
+  const topPill = document.getElementById('guest-topbar-pill');
+  const topSignin = document.getElementById('guest-topbar-signin');
   const input = document.getElementById('chat-input');
-  const isGuest = !!(data && data.guest);
+  const isGuest = !!(data && (data.guest === true || (data.guest !== false && 'remaining' in data)));
   document.body.classList.toggle('guest-mode', isGuest);
-  if (!bar) return;
-  bar.hidden = !isGuest;
-  if (!isGuest) {
-    if (typeof hideGuestLimitBanner === 'function') hideGuestLimitBanner();
-    return;
-  }
-  if (remainingEl) remainingEl.textContent = String(data.remaining ?? 0);
-  // The server-rendered welcome is a fallback. Once we know this is an
-  // anonymous guest, replace it with the trial-prompt welcome (if the visitor
-  // has not started a conversation yet).
+  if (topPill) topPill.hidden = !isGuest;
+  if (topSignin) topSignin.hidden = !isGuest;
+  if (bar) bar.hidden = !isGuest;
+
   const chatDiv = document.getElementById('chat-messages');
   const chatMain = chatDiv ? chatDiv.closest('.chat-main') : null;
+
+  if (!isGuest) {
+    if (typeof hideGuestLimitBanner === 'function') hideGuestLimitBanner();
+    if (bar) bar.classList.remove('is-exhausted');
+    if (chatDiv) {
+      chatDiv.querySelectorAll('.guest-continue').forEach((n) => n.remove());
+      if (chatMain && chatMain.classList.contains('welcome-mode') &&
+          !chatDiv.querySelector('.msg.user') && typeof window.getWelcomeHTML === 'function') {
+        chatDiv.innerHTML = window.getWelcomeHTML();
+      }
+    }
+    if (input) {
+      input.disabled = false;
+      input.placeholder = 'Message Sightline...';
+    }
+    return;
+  }
+
+  const limit = Number(data.limit ?? 3);
+  const remaining = Math.max(0, Number(data.remaining ?? 0));
+  const exhausted = remaining <= 0;
+
+  if (bar) bar.classList.toggle('is-exhausted', exhausted);
+  if (statusEl) {
+    if (exhausted) {
+      statusEl.innerHTML = `Free preview complete (<strong>${limit}/${limit}</strong> used) · Sign in free to continue`;
+    } else if (remaining === 1) {
+      statusEl.innerHTML = `Last free preview message (<strong>1</strong> of ${limit} left)`;
+    } else {
+      statusEl.innerHTML = `Free preview · <strong id="guest-preview-remaining">${remaining}</strong> of ${limit} messages left`;
+    }
+  }
+
+  // Keep the welcome screen synced with guest quota (trial cards vs completed state).
   if (chatDiv && chatMain && chatMain.classList.contains('welcome-mode') &&
-      !chatDiv.querySelector('.msg.user') && !chatDiv.querySelector('.guest-welcome') &&
-      typeof window.getWelcomeHTML === 'function') {
+      !chatDiv.querySelector('.msg.user') && typeof window.getWelcomeHTML === 'function') {
     chatDiv.innerHTML = window.getWelcomeHTML();
   }
-  const exhausted = Number(data.remaining || 0) <= 0;
+
   if (input) {
     input.disabled = exhausted;
     input.placeholder = exhausted
-      ? 'Sign in to continue the conversation'
-      : 'Ask a short humanitarian question…';
-  }
-  // Also cover the reload case: if the quota was already exhausted before the
-  // page loaded, the user must still see the sign-in banner (not just a
-  // disabled input).
-  if (exhausted && currentTab === 'agent' && typeof showGuestLimitBanner === 'function') {
-    showGuestLimitBanner('limit');
+      ? 'Sign in with Google to continue…'
+      : 'Ask a humanitarian question (free preview)…';
   }
 }
 
@@ -440,18 +470,20 @@ async function initGuestPreview() {
 function showGuestLimitBanner(kind) {
   const el = document.getElementById('guest-limit-banner');
   if (!el) return;
-  try {
-    if (sessionStorage.getItem('sightline_guest_banner_dismissed') === '1') return;
-  } catch { /* ignore */ }
+  if (kind === 'truncated') {
+    try {
+      if (sessionStorage.getItem('sightline_guest_banner_dismissed') === '1') return;
+    } catch { /* ignore */ }
+  }
   const paused = kind === 'truncated';
   const kicker = document.getElementById('guest-limit-kicker');
   const title = document.getElementById('guest-limit-title');
   const copy = document.getElementById('guest-limit-copy');
-  if (kicker) kicker.textContent = paused ? 'Preview answer paused' : 'Free preview complete';
-  if (title) title.textContent = paused ? 'Read the full answer' : 'Keep the conversation going';
+  if (kicker) kicker.textContent = paused ? 'Preview answer shortened' : 'Free preview complete';
+  if (title) title.textContent = paused ? 'Read the full answer with Google' : 'Sign in with Google to continue';
   if (copy) copy.textContent = paused
-    ? 'Sign in to unlock the complete cited response and continue where the preview stopped.'
-    : 'Sign in for full cited answers, SITREPs, proposals and country intelligence.';
+    ? 'Sign in free with Google to unlock full cited responses and save your conversation.'
+    : 'Keep this conversation and unlock 20 daily full-length cited answers, chat history, and reports.';
   el.hidden = false;
   document.body.classList.add('guest-limit-open');
   requestAnimationFrame(() => el.classList.add('visible'));
@@ -467,6 +499,7 @@ function hideGuestLimitBanner() {
 
 window.showGuestLimitBanner = showGuestLimitBanner;
 window.hideGuestLimitBanner = hideGuestLimitBanner;
+window.updateGuestPreviewUI = updateGuestPreviewUI;
 
 document.addEventListener('click', (event) => {
   const close = event.target.closest('#guest-limit-close');
@@ -475,11 +508,22 @@ document.addEventListener('click', (event) => {
     try { sessionStorage.setItem('sightline_guest_banner_dismissed', '1'); } catch { /* ignore */ }
     return;
   }
+  const googleBtn = event.target.closest('[data-action="google-signin"]');
+  if (googleBtn) {
+    event.preventDefault();
+    hideGuestLimitBanner();
+    if (typeof window.signInWithGoogle === 'function') {
+      window.signInWithGoogle();
+    } else if (typeof window.showLoginPanel === 'function') {
+      window.showLoginPanel('chat');
+    }
+    return;
+  }
   const signin = event.target.closest('[data-action="guest-signin"]');
   if (!signin) return;
   event.preventDefault();
   hideGuestLimitBanner();
-  if (window.showLoginPanel) window.showLoginPanel();
+  if (window.showLoginPanel) window.showLoginPanel('chat');
 });
 
 // ═════════════════════════════════════════════════════════════════════════
@@ -532,7 +576,7 @@ document.addEventListener('click', (e) => {
   e.preventDefault();
   e.stopPropagation();
   if (window.showLoginPanel) {
-    window.showLoginPanel();
+    window.showLoginPanel('crisis');
   }
 });
 

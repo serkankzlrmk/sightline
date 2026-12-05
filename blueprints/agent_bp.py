@@ -341,6 +341,26 @@ def api_agent_guest_status():
     return resp
 
 
+@agent_bp.route("/guest/claim", methods=["POST"])
+@require_auth
+def api_agent_guest_claim():
+    """Adopt non-empty guest preview chats into the authenticated user's account."""
+    from blueprints import guest as guest_preview
+
+    uid = current_uid()
+    guest_id, is_new = guest_preview.get_guest_id()
+    if is_new:
+        return jsonify({"claimed": 0, "active": None})
+    result = guest_preview.claim_chats(guest_id, uid)
+    if result["active"]:
+        with _user_active_chat_lock:
+            _user_active_chat[uid] = result["active"]
+        _log_event(uid, "guest_chat_claimed", {"count": result["claimed"]})
+    resp = jsonify(result)
+    guest_preview.clear_guest_cookie(resp)
+    return resp
+
+
 def _byok_stream_error(exc: Exception, credential) -> tuple[str, str]:
     """Map a mid-stream provider exception to (user message, error code).
 
@@ -883,6 +903,7 @@ def api_agent_chat():
             total_ms = int((_time.time() - turn_wall_start) * 1000)
             guest_done = dict(guest_meta) if guest_meta else None
             if is_guest and guest_done is not None:
+                guest_done["guest"] = True
                 reason = last_finish_reason.lower()
                 guest_done["truncated"] = reason in ("max_tokens", "length") or (
                     last_out_tokens > 0 and last_out_tokens >= max(1, GUEST_MAX_TOKENS - 5)
