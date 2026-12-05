@@ -14,6 +14,22 @@
 #      proposal-studio is a separate image/checkout and is left alone
 #   4. Restore the image's Caddyfile and health-check the web app
 #
+# RECOVERY CONTRACT (A03/B7):
+#   * This script only swaps the APP image (recovery from a bad release).
+#     It does NOT restore database/chroma/output data, and it deliberately
+#     does not touch /opt/reliefagent/current/deploy/* — backup.sh,
+#     backup_run.py, backup_offsite.py, restore_backup.py, backup_status.py,
+#     rollback.sh and setup-crons-docker.sh are host-side, release-agnostic
+#     tooling shipped by deploy.yml. Rolling the app back must never roll
+#     the backup/restore tooling back with it.
+#   * Data restore is a SEPARATE, explicit procedure from a verified backup
+#     manifest (scripts/restore_backup.py, shipped by deploy.yml to
+#     /opt/reliefagent/current/deploy/restore_backup.py):
+#         python3 scripts/restore_backup.py --manifest <latest.json> \
+#             --output-dir <scratch-dir>       # safe isolated restore first
+#     `--into-live` requires the explicit confirmation flags. See
+#     docs/SRE_RUNBOOK.md. Never restore data as part of a rollback.
+#
 # Usage (on the production host):
 #   sudo bash deploy/rollback.sh                 # previous image
 #   sudo bash deploy/rollback.sh <image-id>      # specific image (also

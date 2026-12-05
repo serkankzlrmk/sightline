@@ -27,6 +27,15 @@ jobs:
           key: ${{ secrets.SERVER_SSH_KEY }}
           script_timeout: 60s
           script: |
+            # Contract with deploy.yml: every deploy ships
+            # /opt/reliefagent/current/deploy/rollback.sh (B13) together with
+            # the backup/restore host scripts. A missing script means no deploy
+            # has run since the fix — fail clearly instead of a raw bash error.
+            if [ ! -f /opt/reliefagent/current/deploy/rollback.sh ]; then
+              echo "ERROR: host rollback script is missing: /opt/reliefagent/current/deploy/rollback.sh"
+              echo "       deploy.yml ships it on every deploy — run a deploy first."
+              exit 1
+            fi
             RELEASE="${{ inputs.release }}"
             if [ -n "$RELEASE" ]; then
               echo "=== Rolling back to release: $RELEASE ==="

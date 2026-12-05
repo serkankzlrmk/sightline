@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Restore a backup into an isolated directory; never overwrites live data."""
+"""Restore a backup into an isolated directory; never overwrites live data.
+
+DEPRECATED: this understands only the ``scripts/backup_data.py`` manifest layout,
+which the production backup job never produced. Use ``scripts/restore_backup.py``
+for the nightly artifacts (see docs/SRE_RUNBOOK.md). Kept for the legacy/local
+backup format only.
+"""
 
 from __future__ import annotations
 

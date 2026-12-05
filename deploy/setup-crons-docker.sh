@@ -12,7 +12,15 @@
 # What this script owns:
 #   1. Daily ingest (06:00 UTC) — NO host cron: owned by the
 #      sightline-daily-ingest scheduler container (see note below)
-#   2. Daily backup (03:00 UTC) — backup.sh against the live volumes
+#   2. Daily backup (03:00 UTC) — backup.sh against the live volumes.
+#      backup.sh execs backup_run.py, which writes the run manifest to
+#      /opt/reliefagent/backups/latest.json (offsite R2 upload happens
+#      INSIDE that same job — there is deliberately no second cron).
+#      stdout/stderr go to /var/log/reliefagent/backup.log, which is
+#      logrotate-friendly (one file path, no per-run files).
+#
+# Idempotency: the cron file is rewritten every run, so re-running this
+# script (deploy.yml does, on every deploy) never duplicates entries.
 #
 # Usage:
 #   sudo bash deploy/setup-crons-docker.sh
@@ -32,9 +40,15 @@ mkdir -p "$LOG_DIR"
 echo "[1/2] Daily ingest: owned by sightline-daily-ingest container — no host cron installed."
 
 # ── 2. Daily Backup Cron ────────────────────────────────────────
+# The ONLY cron entry this script installs. backup_run.py writes
+# /opt/reliefagent/backups/latest.json on every run and performs the
+# offsite upload inside the same invocation — do not add an offsite
+# cron here.
 echo "[2/2] Installing daily backup cron (03:00 UTC)..."
 cat > /etc/cron.d/reliefagent-backup << 'EOF'
 # Sightline — Daily Backup (live Docker volumes)
+# backup_run.py writes /opt/reliefagent/backups/latest.json; offsite upload
+# runs inside this same job (no separate offsite cron).
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
 0 3 * * * root /opt/reliefagent/current/deploy/backup.sh >> /var/log/reliefagent/backup.log 2>&1
@@ -50,6 +64,9 @@ echo "============================================================"
 echo ""
 echo "  Daily ingest:        06:00 UTC → sightline-daily-ingest container"
 echo "  Daily backup:        03:00 UTC → backup.sh (live volumes)"
+echo "  Backup manifest:     /opt/reliefagent/backups/latest.json"
+echo "  Backup log:          /var/log/reliefagent/backup.log"
+echo "  Offsite upload:      inside the same backup job (no second cron)"
 echo ""
 echo "  Content-product crons (bulletin / country summaries / deep"
 echo "  dives / newsletter / Search Console) are archived — restore"

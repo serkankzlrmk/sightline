@@ -135,6 +135,11 @@ docs/PROPOSAL_WIZARD_SPEC.md
 docs/proposal_pcm_design_spec.md
 docs/QUICKSTART.md
 docs/ROADMAP.md
+docs/STORAGE_AUDIT_A03.md
+docs/RESTORE_DRILL_A03.md
+docs/SCHEMA_OWNERSHIP_A03.md
+docs/CAPACITY_A03.md
+docs/CAPACITY_A03.csv
 docs/SELF_HOSTING.md
 docs/STITCH_LOGIN_PROMPT.md
 docs/STITCH_PROMPT.md
@@ -203,6 +208,9 @@ data/calibration/
 # ========================================
 TASKS.md
 docs/LOCAL_TASKS/
+
+# Local audit evidence bundles (A03 etc.; downloaded artifacts, not source)
+audit/
 
 # ========================================
 # BYOK credential encryption master key

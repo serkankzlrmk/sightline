@@ -104,11 +104,95 @@ this volume without revoking connections** — clients would have to re-authoriz
 
 ## Retention and backup
 
-- Live Docker volumes are backed up nightly by `deploy/backup.sh`
-  (`reliefweb_db`, `chroma_data`, `output_data`, prod `.env`).
-- `mcp_state` (OAuth + usage) and `indicators.db` are included in
-  `deploy/backup.sh` as of the MCP rollout preparation.
-- `obs.db` / `errors.db` follow their own retention (`OBS_RETENTION_DAYS`).
-- Chunks are rebuilt from reports; reports are rebuilt from ReliefWeb. The
-  derived FTS index and views are disposable and recreated by
-  `scripts/prepare_corpus.py`.
+### Corpus retention (90 days)
+
+`reports` and `chunks` are **purged after 90 days**: `PURGE_DAYS = 90`
+(`scripts/daily_ingest.py`), applied on `reports.date`. The daily ingest runs with
+`--no-purge` and the scheduler then runs the purge as its own step —
+`python scripts/daily_ingest.py --purge-only` — followed by a
+`wal_checkpoint(TRUNCATE)` so freed pages reach the main file. The purge deletes
+the old report ids from SQLite first (authoritative) and then their vectors from
+ChromaDB. There is no `VACUUM`: purged pages stay in the freelist (~34 MB measured
+on the 2026-12-05 artifact). `--purge-days` can override the window manually, but
+the scheduled default is fixed in code; changing the retention horizon is an
+owner decision that has not been made.
+
+There is **no stored report body**. `chunks.content` is the only copy of the
+extracted text, and `reports.source_object_key` is NULL for every ingested row
+(ingest is in-memory; the source-PDF archive path is not in use). Chunks therefore
+cannot be regenerated locally: a rebuild means re-fetching each report from
+ReliefWeb by `report_id` and re-running extraction. Treat `chunks` as the
+authoritative retrieval corpus, not as a rebuildable cache.
+
+### Nightly backup (host job)
+
+`/etc/cron.d/reliefagent-backup` runs
+`/opt/reliefagent/current/deploy/backup.sh` (→ `scripts/backup_run.py`) at 03:00
+UTC as root, reading the live Docker volumes. Coverage:
+
+- **SQLite**, via online `.backup` (consistent under WAL) and `integrity_check` on
+  the copy: `reliefweb.db` (reports/chunks/FTS/views), `chats.db`
+  (users/roles/chats/BYOK ciphertext), `errors.db`, `growth.db`, `indicators.db`,
+  `obs.db` (turn telemetry, eval scores, human labels), `proposal.db`
+  (`proposals`, `proposal_v2_setups`), `mcp_oauth.db`, `mcp_events.db`.
+- **Directories**: `chroma_data` (directory snapshot), `output_data` (`tar.gz`),
+  `proposal_donors/`, `eval/`.
+- **Files**: the live `/opt/reliefagent/data/.env` (secrets, mode 600; missing
+  file is warn-only for the backup but must be available for a real restore),
+  `firebase-service-account.json`, `proposal_usage.jsonl`, `ingest_status.json`,
+  `.last_daily_run`, and `credential_master.key` when present (absent =
+  `not_applicable`; the key material then lives in `.env` as
+  `CREDENTIAL_MASTER_KEY`).
+
+The run writes `/opt/reliefagent/backups/latest.json` (the completion marker,
+mode 600) and `manifest_<run_id>.json` per run (90 kept). Manifest schema
+(`schema: 1`): run `status` (`ok`/`warn`/`failed`), `run_id`, `started_at`/
+`finished_at`, `backup_dir`, `disk`, `stores`/`directories`/`files` (each with
+`artifact`, `status`, `required`, `bytes`, `sha256`, plus `integrity` and row
+`counts` for SQLite), `retention`, `offsite` and a `failures` list. Manifests
+contain paths and counts, never secret values. Retention: 14 newest artifacts per
+family, 90 manifests, DB artifacts gzipped after one day.
+
+When `R2_BACKUP_ENABLED=true` and `BACKUP_ENCRYPTION_KEY` is set, the same run
+GPG-encrypts the artifacts (AES256) and uploads them to
+`<R2_BACKUP_PREFIX>/<run_id>/…`; `offsite.status` records
+`ok`/`failed`/`skipped`/`not_configured` and `R2_BACKUP_RETENTION_DAYS` (default
+30) governs pruning (`backup_offsite.py --prune`). Backups contain secrets and
+PII, so the backup directory is root-only and offsite objects are encrypted.
+
+### Derived and disposable data
+
+- `chunks_fts` and the `v_*` views: derived from `chunks`, rebuilt by
+  `scripts/prepare_corpus.py` (or `scripts/build_fts_index.py` for the index
+  alone). The read layer falls back to `LIKE` when the FTS table is absent.
+- ChromaDB: the `reliefweb_chunks` collection is derived from `chunks` and is
+  **stale and partial** — 11,806 text vectors (5.1 % of 232,123 chunks; 13,189
+  embeddings including 1,383 visual captions), corpus embeddings frozen since
+  2026-08-22, and the retrieval path uses SQLite/FTS, not Chroma. The same volume
+  also holds `agent_memory` (agent turns, PII-bearing, lossy, last written
+  2026-12-01), preserved only inside the Chroma directory snapshot.
+- `output/`: mixed — regenerable LLM output (SITREPs, bulletins, country
+  summaries), derived caches, and authored `prop_*.pdf` files that exist nowhere
+  else.
+
+### Known gaps and decisions
+
+- **Chroma is frozen at ~5.1 % of the corpus** (above). The owner decision on its
+  fate (keep for `agent_memory` vs drop) is pending — do not treat Chroma as a
+  recovery dependency.
+- **`visual_units` / `document_pages` are dead schema**: `visual_units` holds
+  1,415 orphaned rows from an August 2026 pipeline with no reader or writer in
+  this checkout; `document_pages` is empty. Both ride inside the `reliefweb.db`
+  backup and nothing else.
+- **`obs.db` retention is manual**: `OBS_RETENTION_DAYS=90` is configured but
+  pruning only happens through the admin `POST /api/admin/obs/prune` endpoint —
+  no scheduled purge. The nightly job does back the store up.
+- The legacy Chroma purge path is best-effort and effectively a no-op
+  (`where={"report_id": str(rid)}` against integer metadata), and Chroma ingest is
+  skipped by default (`INGEST_SKIP_VECTORSTORE=true`, ARM64 SIGSEGV guard), so the
+  corpus Chroma collection neither grows nor shrinks reliably.
+- `errors.db` uses `ERRORS_RETENTION_DAYS=90`; its `prune()` runs opportunistically
+  when the store is first used in a process, not on a schedule.
+- Raising/lowering the 90-day corpus window and the archival horizon are owner
+  decisions still pending; the current code only implements the 90-day hot
+  corpus.

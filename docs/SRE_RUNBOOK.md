@@ -82,19 +82,405 @@ twice. If the ingest log is silent, check that file first.
 
 ## Backups
 
-`deploy/backup.sh` runs nightly at 03:00 UTC from the host and must stay in sync
-with the release (it reads the live Docker volumes, so it cannot run inside the
-container). The deploy copies the release's `deploy/backup.sh` onto
-`/opt/reliefagent/current/deploy/backup.sh` and the next run picks it up.
+The recovery point is the **nightly host backup**. It runs on the host (not in a
+container) because it reads the live Docker volumes; nothing in the application
+creates backups.
 
-Backed up: `reliefweb`, `chats`, `growth`, `errors`, `indicators` (from the data
-volume), `mcp_oauth` + `mcp_events` (from `mcp_state`), the Chroma directory, the
-output directory and the production `.env`. Verify with:
+### Current job
+
+```
+/etc/cron.d/reliefagent-backup          03:00 UTC daily (root)
+  └─ /opt/reliefagent/current/deploy/backup.sh       thin, executable wrapper
+       └─ exec python3 .../backup_run.py             implementation
+            └─ /opt/reliefagent/backups/             artifacts + manifests
+```
+
+- `deploy/setup-crons-docker.sh` installs that cron entry (only that one — daily
+  ingest is owned by the `sightline-daily-ingest` container). The deploy ships the
+  backup scripts from the release image to
+  `/opt/reliefagent/current/deploy/`, marks them executable and re-runs the cron
+  installer on every release; a copy/chmod failure aborts the deploy.
+- A **pre-deploy backup gate** runs the same `backup.sh` after the release image
+  is pulled and the host scripts are refreshed from it, but **before any
+  container is stopped or replaced**; it aborts unless the backup exits 0
+  (skipped only on a fresh host where the `reliefweb_db` volume does not exist
+  yet). The gate must execute the *new* runner, not last release's script — see
+  [Release survival contract](#release-survival-contract).
+- The run is exclusive (`fcntl` lock on `.backup.lock`, 600 s wait) and refuses to
+  start when the backup directory has less than 4 GiB free
+  (`BACKUP_MIN_FREE_BYTES`). Exit codes: `0` for `ok`/`warn`, `1` for `failed`,
+  `2` for a config/preflight problem.
+- The pre-deploy gate inherits this exit-code contract: a failed offsite upload
+  (when `R2_BACKUP_ENABLED=true` and `BACKUP_ENCRYPTION_KEY` is set) turns the run
+  into `failed` and blocks the deploy. If offsite is broken during an incident,
+  fix it or temporarily export `BACKUP_OFFSITE=false` for the host cron (the
+  deploy gate runs with the host environment) — do not bypass the gate.
+- `scripts/alert_check.py` carries a backup rule (missing/failed/stale/offsite),
+  but the deploy installs only the backup cron. Schedule `alert_check.py` (and
+  health/monitoring) separately on the host or an external monitor; see
+  [Monitoring](#monitoring).
+- Logs: `/var/log/reliefagent/backup.log` (logrotate daily, 14 kept, compressed).
+  A healthy run ends with `Backup complete!`; a failed run ends with
+  `Backup FAILED!` and `status: failed` in the manifest.
+- Manual run (safe; the `df`/lock/offsite logic is the same as cron):
 
 ```bash
-sudo bash /opt/reliefagent/current/deploy/backup.sh
-ls -t /opt/reliefagent/backups | head -8    # expect indicators_*, mcp_*_*.db
+sudo /opt/reliefagent/current/deploy/backup.sh --dry-run     # resolved paths + free space, writes nothing
+sudo /opt/reliefagent/current/deploy/backup.sh               # full run
+sudo /opt/reliefagent/current/deploy/backup.sh --no-offsite  # local only
 ```
+
+### Artifact manifest and completion marker
+
+`/opt/reliefagent/backups/latest.json` (mode 600) is the **completion marker** and
+the only input for alerting, restore and the deploy gate: no manifest, no verified
+backup. `manifest_<run_id>.json` is kept per run (90 kept, `BACKUP_MANIFEST_KEEP`).
+
+Stable schema, `schema: 1` — summary:
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok` / `warn` / `failed` — `failed` means a required store or upload failed |
+| `run_id`, `started_at`, `finished_at`, `duration_seconds` | run identity and freshness |
+| `release`, `host`, `backup_dir`, `disk` | context and free-space result |
+| `stores` | DB families: `artifact`, `status`, `required`, `bytes`, `sha256`, `method: sqlite-backup`, `integrity`, `rows` |
+| `directories`, `files` | Chroma/output/proposal/eval snapshots and env/Firebase/usage/state files |
+| `retention` | `deleted`, `kept`, `errors` |
+| `offsite` | `status` (`ok` / `failed` / `skipped` / `not_configured`), `reason`, uploaded `objects`, `bytes_uploaded` |
+| `failures` | `{store, stage, error}` for every entry that did not complete |
+
+`warn` means optional artifacts were missing or offsite is not configured; only
+`failed` is a broken recovery point (exit 1). Retention is per family: the newest
+14 entries of each family (`BACKUP_KEEP`) plus 90 manifests; DB artifacts older
+than a day are gzipped (`BACKUP_GZIP_AFTER_DAYS`), old Chroma directory snapshots
+are tarred. `latest.json` and the lock file are never pruned.
+
+Machine check (also used by alerting and the deploy gate):
+
+```bash
+sudo python3 /opt/reliefagent/current/deploy/backup_status.py \
+  --manifest /opt/reliefagent/backups/latest.json --json
+# exit 0: fresh and status ok/warn
+# exit 1: manifest missing, failed, stale, or offsite upload reported failed
+# exit 2: usage error
+```
+
+### Coverage
+
+**SQLite stores** — online `sqlite3.Connection.backup()` (consistent under WAL)
+followed by `PRAGMA integrity_check` on the copy: `reliefweb.db` (reports, chunks,
+FTS, views), `chats.db` (users, roles, chats, messages, BYOK ciphertext),
+`errors.db`, `growth.db`, `indicators.db`, `obs.db` (turn telemetry, eval scores,
+human labels), `proposal.db` (`proposals`, `proposal_v2_setups`), `mcp_oauth.db`,
+`mcp_events.db`. A missing **required** source fails the run — it is never
+silently skipped.
+
+**Directories**: `chroma_data` (directory snapshot), `output_data` (`tar.gz`;
+SITREPs, bulletins, country summaries, authored proposal PDFs),
+`proposal_donors/`, `eval/`.
+
+**Files**: the live `/opt/reliefagent/data/.env` (mode 600; all production
+secrets including `SECRET_KEY` and `CREDENTIAL_MASTER_KEY`; a missing file is
+warn-only for the backup but must be supplied separately for a full restore),
+`firebase-service-account.json`, `proposal_usage.jsonl`, `ingest_status.json`,
+`.last_daily_run`, and `credential_master.key` when present (absent =
+`not_applicable`; the key material then lives in the backed-up `.env` as
+`CREDENTIAL_MASTER_KEY`).
+
+**Not covered**: Caddy TLS/config state (`caddy_data`, `caddy_config` —
+certificates are re-issuable and the Caddyfile ships in the release), the release
+directory (`/opt/reliefagent/current` — git), Docker images (registry), and
+journals/logs.
+
+**Sensitivity**: `chats.db` holds account/chat PII, the Chroma snapshot contains
+`agent_memory` (uid/chat-linked), and `env_*` holds every production secret. The
+backup directory is root-only (`umask 077`, mode 600 per artifact), manifests
+contain paths and counts only, and offsite objects are encrypted.
+
+### Offsite copy (R2, encrypted)
+
+The same nightly run hands its artifacts to `scripts/backup_offsite.py`, which:
+
+- encrypts every artifact with GPG symmetric AES256 (`BACKUP_ENCRYPTION_KEY` on
+  stdin, no plaintext temp file left behind) and verifies a decrypt round-trip on
+  one object before uploading;
+- uploads to `<R2_BACKUP_PREFIX>/<run_id>/<artifact>.gpg`, plus the manifest as
+  plaintext `<R2_BACKUP_PREFIX>/<run_id>/manifest.json` (the manifest has no
+  secrets);
+- records per-object `sha256`/bytes and the total under `offsite` in
+  `latest.json`;
+- prunes run-id prefixes older than `R2_BACKUP_RETENTION_DAYS` (default 30) in
+  the same nightly call when the upload phase succeeds (the CLI `--prune` exists
+  for manual runs as well), never the newest run. Confirm that the offsite
+  retention step is run/scheduled for your bucket — the nightly job always
+  uploads, but pruning is an explicit invocation.
+
+Configuration is read from the live `.env` (never from the repo):
+`R2_BACKUP_ENABLED=true`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
+`R2_BUCKET`, `R2_ENDPOINT_URL`, `R2_BACKUP_PREFIX`,
+`R2_BACKUP_RETENTION_DAYS`, `BACKUP_ENCRYPTION_KEY`. Without them the manifest
+records `offsite.status="not_configured"` (`warn`, not a failed run). If offsite
+is enabled by env and the upload fails, the run is `failed`; local artifacts are
+kept.
+
+**Key custody**: store `BACKUP_ENCRYPTION_KEY` outside the host (password manager
+or secret vault). Without it the offsite objects are unreadable; with it alone,
+whoever reaches the bucket can decrypt every object. Rotating `.env` keys does not
+re-encrypt existing offsite objects — plan key rotation as its own step.
+
+### Hard limits
+
+- **Nightly copies only** — no point-in-time recovery, no WAL archiving. The RPO
+  is the last completed 03:00 run; writes after it are lost in a restore.
+- **Corpus content lag is structural**: ingest runs 06:00 UTC and the backup 03:00
+  UTC, so the previous day's reports are never in that night's snapshot
+  (21–45 h content lag, measured).
+- `sha256` proves *integrity against corruption*, not *authenticity*: anyone who
+  can write the backup directory can rewrite the manifest and artifacts together.
+- Local artifacts share the host and disk with the live data. Only the encrypted
+  offsite copy survives host/disk loss, and a **restore from offsite has not been
+  drilled end-to-end** — run that drill before treating offsite as a host-loss
+  recovery medium.
+- The Chroma snapshot is a live directory copy, not crash-consistent, and has not
+  been read back with the current image's ChromaDB (ARM64 crash risk). Corpus
+  retrieval does not depend on Chroma (SQLite FTS), so restoring it is optional.
+- `latest.json` is written before the offsite upload and rewritten after it. If
+  the process is killed mid-upload the manifest can still show the local state
+  (`offsite: skipped/not attempted`); check the log for the missing
+  `Backup complete!` line.
+- Retention is bounded but not free-space-adaptive: the `df` gate only refuses to
+  start below 4 GiB, it does not grow the disk or prune on demand.
+- `obs.db` retention is configured (`OBS_RETENTION_DAYS=90`) but pruning is manual,
+  so its history grows until an operator prunes it.
+
+### Restore procedure (nightly format)
+
+"A successful restore is a fact, not a hope": every step ends in a check that can
+fail. The only supported source is a manifest produced by `backup_run.py`.
+
+**1. Choose and verify the manifest**
+
+```bash
+ls -t /opt/reliefagent/backups/manifest_*.json | head -3
+sudo python3 /opt/reliefagent/current/deploy/backup_status.py \
+  --manifest /opt/reliefagent/backups/latest.json --json
+# require: exit 0, "ok": true, a fresh age_hours, offsite=ok when configured
+```
+
+For an offsite restore, download `<R2_BACKUP_PREFIX>/<run_id>/` from the bucket,
+decrypt the artifacts with `BACKUP_ENCRYPTION_KEY`, and use that run's
+`manifest.json`; the sha256 checks below then apply unchanged.
+
+**2. Prove the restore into an isolated directory first**
+
+```bash
+sudo python3 /opt/reliefagent/current/deploy/restore_backup.py \
+  --manifest /opt/reliefagent/backups/latest.json \
+  --output-dir /tmp/restore-check-$(date -u +%Y%m%dT%H%M%S)
+# writes restore_report.json (mode 600); exit 0 = every sha256 matched, integrity
+# ok, counts validated; exit 1 = validation failure; exit 2 = checksum/usage/safety refusal
+```
+
+`--manifest PATH --verify-only` checks checksums and DB integrity without writing
+files. An existing, non-empty output directory needs `--confirm`; `--stores a,b,c`
+restricts the restore, and `--allow-partial` restores only the ok entries when the
+manifest status is `failed` (use it deliberately). The isolated tree keeps the
+manifest artifact names, so this is also where the non-SQLite artifacts (Chroma,
+output, proposal, env/Firebase) are proven.
+
+**3. Stop the writers**
+
+```bash
+sudo docker stop sightline sightline-mcp sightline-daily-ingest
+```
+
+Caddy can stay up; it will return 502 until the app is back.
+
+**4. Delete stale WAL files next to the target DBs** — restoring over a database
+that still has a `-wal` lets old frames replay over the restored file. (The restore
+tool also clears `-wal`/`-shm` per restored DB, but do this first so nothing can
+replay if the restore is interrupted or done by hand.)
+
+```bash
+sudo rm -f /var/lib/docker/volumes/reliefweb_db/_data/*-wal \
+           /var/lib/docker/volumes/reliefweb_db/_data/*-shm \
+           /var/lib/docker/volumes/mcp_state/_data/*-wal \
+           /var/lib/docker/volumes/mcp_state/_data/*-shm
+```
+
+**5. Restore the SQLite stores into the live volume data directories.** Live mode
+works on ONE data directory per invocation and restores SQLite stores only:
+
+```bash
+# data volume: reliefweb, chats, errors, growth, indicators, obs, proposal
+sudo python3 /opt/reliefagent/current/deploy/restore_backup.py \
+  --manifest /opt/reliefagent/backups/latest.json \
+  --stores reliefweb,chats,errors,growth,indicators,obs,proposal \
+  --into-live /var/lib/docker/volumes/reliefweb_db/_data \
+  --confirm-live --replace
+
+# MCP state volume: OAuth + quota/audit
+sudo python3 /opt/reliefagent/current/deploy/restore_backup.py \
+  --manifest /opt/reliefagent/backups/latest.json \
+  --stores mcp_oauth,mcp_events \
+  --into-live /var/lib/docker/volumes/mcp_state/_data \
+  --confirm-live --replace
+```
+
+`--into-live` refuses without `--confirm-live`, refuses if the target DB looks
+open (stop the containers first), removes stale `-wal`/`-shm` for each restored
+DB, and refuses to overwrite an existing live DB unless `--replace` is given. With
+`--replace` it always writes a timestamped `<db>.<timestamp>.pre-restore.bak`
+first and swaps the DB atomically.
+
+**Restore the non-SQLite artifacts from the isolated tree** (live mode skips them
+by design and warns loudly): inspect step 2's tree, then copy the directory
+snapshots into their volumes and leave Caddy alone:
+
+```bash
+ls /tmp/restore-check-<ts>/
+# e.g. reliefweb_chroma_<ts>/ (or .tar.gz), output_<ts>/, proposal_donors_<ts>/ ...
+sudo rsync -a /tmp/restore-check-<ts>/reliefweb_chroma_<ts>/ /var/lib/docker/volumes/chroma_data/_data/
+sudo rsync -a /tmp/restore-check-<ts>/output_<ts>/          /var/lib/docker/volumes/output_data/_data/
+```
+
+Restore `env_<ts>` / `firebase_sa_<ts>` only if the live copies are lost (e.g. a
+rebuilt host): copy over `/opt/reliefagent/data/.env` (mode 600) and
+`firebase-service-account.json`, and compare their sha256 with the manifest first.
+
+**6. Start the web container and rebuild derived data if the artifact predates
+the FTS build** — old snapshots (2026-12-01 and earlier) have no `chunks_fts`, so
+search would silently fall back to `LIKE`:
+
+```bash
+sudo docker start sightline
+sudo docker exec sightline python -c \
+  "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:5001/api/health').status)"
+sudo docker exec sightline python scripts/prepare_corpus.py --check   # exit 1 => incomplete
+sudo docker exec sightline python scripts/prepare_corpus.py           # idempotent: views, indexes, FTS from chunks
+```
+
+**7. Start MCP then ingest** (they share volumes and the OAuth DB)
+
+```bash
+sudo docker start sightline-mcp
+sudo docker start sightline-daily-ingest
+```
+
+**8. Verify — the checklist is the definition of success**
+
+| Check | Command | Pass |
+|---|---|---|
+| sha256 | `restore_backup.py --verify-only` (step 2) | every artifact matches the manifest |
+| integrity | `docker exec sightline python -c "import sqlite3; con=sqlite3.connect('file:/app/data/reliefweb.db?mode=ro', uri=True); print(con.execute('PRAGMA integrity_check').fetchone()[0])"` | `ok` |
+| corpus counts | same container: `SELECT COUNT(*) FROM reports` / `FROM chunks` | `4,830` / `232,123` on the 2026-12-05 corpus |
+| FTS | same container: `SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'displacement'` | `25,713` on the same corpus |
+| views/indexes | `docker exec sightline python scripts/prepare_corpus.py --check` | exit 0 |
+| app smoke | `/api/health` → 200 with `db`/`vector` true; `/api/map/countries` returns data; `/api/db/stats` (with a token) reports the same report/chunk counts | as stated |
+| MCP | authenticated `search_evidence` call over `http://127.0.0.1:8000/mcp` with an MCP API key | ranked results, not an error |
+| SITREP listing | `curl -s http://127.0.0.1:5001/api/sitrep/reports` | JSON list of generated reports |
+
+Counts drift with the daily ingest; the numbers above are the reference values of
+the 2026-12-05 snapshot. A restore with far lower counts, a missing FTS table, or
+an app smoke failure is **not** a successful restore — stop and re-check the
+manifest/artifact before serving traffic.
+
+Record the run: `restore_report.json`, the manifest `run_id`, timings and every
+check result in the incident log; remove the `/tmp/restore-*` directories. Then
+let the next nightly run complete (or run `backup.sh` manually) so alerting
+clears.
+
+### RPO/RTO
+
+Measured facts (production host, 2026-12-05 capture; evidence in
+`audit/A03/evidence/prod_host_restore_timing.txt`):
+
+| Metric | Value |
+|---|---|
+| Newest artifact age at capture | 12 h 40 m (03:00 run → 15:40 capture; 12.9 h at drill start) |
+| Normal-case RPO | ≤24 h for chats/errors/MCP/quota and the Chroma snapshot; **21–45 h** for the report corpus (ingest runs after the backup) |
+| Failure-case RPO before alerting | previously unbounded (8 silent nights, Nov 2026); now bounded by the backup alert (fires within one 5-minute cycle once the 26 h limit is crossed) |
+| RTO, data layer (production host, corpus) | copy 0.89–1.38 s + `integrity_check` 5.78–8.29 s + counts/FTS/views 0.13–0.14 s ≈ **6.8–9.8 s** for the 615 MB corpus |
+| RTO, all stores + validators + app boot (audit box) | **27.5 s** full drill |
+| RTO, full service | not drilled (container stop/start, volume cutover, Chroma compatibility, `prepare_corpus`, health) |
+
+**Target: TBD — owner decision.** No RPO/RTO objective has been committed by the
+owner. The audit proposes, *as a proposal only, not committed*: RPO 24 h (nightly
+cadence) and RTO 30 min for data + service.
+
+### Backup alerting and checks
+
+- `scripts/alert_check.py` carries the backup alert (cron every 5 minutes;
+  schedule it where the manifest is readable — a host cron entry next to the
+  backup cron). The backup rule reads
+  `BACKUP_MANIFEST_PATH` (default `/opt/reliefagent/backups/latest.json`) and
+  `ALERT_BACKUP_MAX_AGE_HOURS` (default 26), and alerts when the manifest is
+  missing/unreadable, `status="failed"`, the age exceeds 26 h, or
+  `offsite.status="failed"`. The message includes the run status, `finished_at`
+  and age, the failed store names and the offsite status. Delivery and cooldown
+  are unchanged (`ALERT_WEBHOOK_URL`, Telegram, `ALERT_COOLDOWN_MIN=30`).
+- Cron dependency: the rule is only as good as the backup cron. If 03:00 does not
+  run, the alert fires after the 26 h threshold. Verify on the host:
+  `cat /etc/cron.d/reliefagent-backup` and
+  `tail -5 /var/log/reliefagent/backup.log`.
+- `scripts/backup_status.py` is the operator/exit-code view (`0` fresh ok/warn,
+  `1` missing/stale/failed, `2` usage error).
+- Offline integrity check (no network): `restore_backup.py --verify-only` against
+  the manifest re-hashes every artifact — `ls -t` alone proves nothing.
+- Offsite check: list the prefix in R2, confirm the newest
+  `<run_id>/manifest.json` and the `.gpg` objects exist and that the manifest
+  records `offsite.status="ok"`; decrypt one object with `BACKUP_ENCRYPTION_KEY`
+  (GPG symmetric) and compare its sha256 with the `offsite.objects[]` entry.
+  A full restore from offsite is still a drill to plan, not a routine step.
+
+### Release survival contract
+
+A release or image rollback must never touch data. `deploy.yml` and
+`deploy/rollback.sh` recreate the app containers (`sightline`, `sightline-mcp`,
+`sightline-daily-ingest`) with the same named volumes and the same `--env-file`
+(Caddy is restarted, not recreated); neither creates, deletes or restores a volume.
+**Rollback is image-only** — it recovers from a bad release, never from data loss;
+data recovery is the restore procedure above, from a verified manifest.
+
+Must survive every release:
+
+- **Volumes**: `reliefweb_db` (corpus + all state DBs + `proposal_*` + marker
+  files + `credential_master.key` when present), `chroma_data`, `output_data`,
+  `mcp_state` (`mcp_oauth.db`, `mcp_events.db`). `mcp_cache`/`npm_cache` are
+  disposable caches.
+- **Host files**: `/opt/reliefagent/data/.env` (secrets; containers start with it
+  via `--env-file`), `firebase-service-account.json`, the `firebase-config.js`
+  bind mount and `/opt/reliefagent/current/proposal`.
+- **Host tooling**: `/opt/reliefagent/current/deploy/*` — shipped from each
+  release by `deploy.yml` and kept executable. The backup/restore scripts are
+  release-agnostic: rolling the app image back must never roll them back.
+
+Rules: never `docker volume rm`, never `docker system prune --volumes`, never
+delete `/opt/reliefagent/data`; take/confirm a backup before any migration or
+schema change; treat a rollback as code-only and use the restore procedure for
+data.
+
+### Stale `.env*` copies and secret hygiene
+
+`/opt/reliefagent/data` holds the live `.env` plus **7 stale copies** left by
+earlier operator work (`.env.backup-*`, `.env.bak*`, `.env.pre-*`); two were
+world-readable (mode 644). They duplicate `SECRET_KEY`, provider keys and
+`CREDENTIAL_MASTER_KEY`, sit outside the live configuration, and are a
+single-point loss/exposure risk. Clean them up with the dry-run-first helper:
+
+```bash
+sudo bash deploy/cleanup-env-copies.sh           # dry run: lists copies, deletes nothing
+sudo bash deploy/cleanup-env-copies.sh --delete --force
+```
+
+Run it from the release checkout (or with the script copied to the host); the
+deploy never runs it. The helper lists `.env*` files in `/opt/reliefagent/data`
+excluding the live `.env`; `--delete` requires `--force`, and a successful
+(`ok`/`warn`) backup manifest must exist — `--force` overrides only the 24 h
+freshness window, never a missing/failed manifest. After deleting the copies,
+**rotate** any key that could have been exposed (a new `SECRET_KEY` invalidates
+sessions; provider/BYOK keys must be re-issued at the source) and record the
+rotation. Re-run the dry run afterwards; only the live `.env` should remain.
 
 ## Data quality gates
 
@@ -147,3 +533,11 @@ it forces every client to re-authorize.
 3. `/api/map/countries` returns data (warm cache).
 4. Run the canary and one admin chat; verify Turns/Feedback in Observability.
 5. Inspect Admin > Errors for new fingerprints.
+6. `python scripts/post_deploy_verify.py` (also run by the deploy) repeats the
+   public surface checks. It additionally reports the backup manifest when the
+   manifest path is visible (host run): status must be `ok`/`warn`, age < 26 h and
+   the newest corpus artifact ≥ 100 MB. From CI the manifest is absent, so the
+   script prints `backup manifest unavailable` and does not fail; on the host add
+   `--require-backup` (or `BACKUP_VERIFY_STRICT=1`) to make it a hard gate. The
+   `--allow-stale-backup` escape exists only for the first deploy after a
+   backup-format change.

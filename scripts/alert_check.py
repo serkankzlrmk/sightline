@@ -8,6 +8,15 @@ Checks:
 - 5xx rate over a short window (error_stats_minute)
 - tool error rate over the last day (obs.db tool_calls)
 - optional /api/health status (pass --health-url)
+- nightly backup health from the artifact manifest written by
+  ``scripts/backup_run.py``: missing/unreadable manifest, run status ``failed``,
+  age above ``ALERT_BACKUP_MAX_AGE_HOURS`` (default 26) or a failed offsite copy
+
+The backup rule reads ``BACKUP_MANIFEST_PATH`` (default
+``/opt/reliefagent/backups/latest.json``). A missing manifest is an alert, not an
+exception: the previous nightly backup is the only recovery point, so "no manifest"
+means "no completed backup is known". A broken backup check must never take the
+other checks (or their delivery) down with it.
 
 Sends to ALERT_WEBHOOK_URL (Slack/Discord/generic JSON) and/or Telegram
 (ALERT_TELEGRAM_BOT_TOKEN + ALERT_TELEGRAM_CHAT_ID). Cooldowns live in errors.db
@@ -23,7 +32,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -32,6 +43,180 @@ import requests  # noqa: E402
 
 import config  # noqa: E402
 from observability import error_tracking, store  # noqa: E402
+
+DEFAULT_BACKUP_MANIFEST_PATH = "/opt/reliefagent/backups/latest.json"
+DEFAULT_BACKUP_MAX_AGE_HOURS = 26.0
+
+
+def _setting(name: str, default: str) -> str:
+    """Resolve a setting from config.py, then the environment, then the default.
+
+    The two backup keys live in config.py in new releases; reading them through
+    ``getattr`` keeps alerting working on a host whose release predates them.
+    """
+    configured = getattr(config, name, "")
+    if configured not in ("", None):
+        return str(configured)
+    return os.getenv(name, default)
+
+
+def backup_manifest_path() -> str:
+    return _setting("BACKUP_MANIFEST_PATH", DEFAULT_BACKUP_MANIFEST_PATH)
+
+
+def backup_max_age_hours() -> float:
+    try:
+        return float(_setting("ALERT_BACKUP_MAX_AGE_HOURS", str(DEFAULT_BACKUP_MAX_AGE_HOURS)))
+    except (TypeError, ValueError):
+        return DEFAULT_BACKUP_MAX_AGE_HOURS
+
+
+def _parse_timestamp(raw: object) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        moment = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment
+
+
+def _manifest_age_hours(manifest: dict) -> float | None:
+    moment = _parse_timestamp(manifest.get("finished_at")) or _parse_timestamp(manifest.get("started_at"))
+    if moment is None:
+        return None
+    return max(0.0, (datetime.now(UTC) - moment).total_seconds() / 3600.0)
+
+
+def _failed_store_names(manifest: dict) -> list[str]:
+    """Names of stores/artifacts that did not complete (failed or required non-ok).
+
+    Optional artifacts that were merely skipped are not "failed stores"; entries
+    that only appear in ``failures`` (e.g. ``offsite``) are included.
+    """
+    names: list[str] = []
+    known: set[str] = set()
+    for group in ("stores", "directories", "files"):
+        entries = manifest.get(group)
+        if not isinstance(entries, dict):
+            continue
+        for name, entry in entries.items():
+            if not isinstance(entry, dict):
+                continue
+            known.add(str(name))
+            status = entry.get("status")
+            if status == "failed" or (entry.get("required") and status != "ok"):
+                names.append(str(name))
+    failures = manifest.get("failures")
+    if isinstance(failures, list):
+        for item in failures:
+            if not isinstance(item, dict) or not item.get("store"):
+                continue
+            store_name = str(item["store"])
+            if store_name in known or store_name in names:
+                continue
+            names.append(store_name)
+    return names
+
+
+def _backup_alert(severity: str, title: str, detail: str) -> dict:
+    return {"key": "backup", "severity": severity, "title": title, "detail": detail}
+
+
+def check_backup(manifest_path: str, max_age_hours: float) -> dict | None:
+    """Return an alert for an unhealthy nightly backup manifest, or None.
+
+    Contract (audit/A03/REMEDIATION_DESIGN.md §5): alert when the manifest is
+    missing, unreadable, has ``status == "failed"``, is older than
+    ``max_age_hours``, or reports a failed offsite upload. The alert detail
+    carries the run status, the finished_at/age, the failed store names and the
+    offsite status. Never raises for missing/unreadable/invalid input.
+    """
+    path = Path(manifest_path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _backup_alert(
+            "critical",
+            "Nightly backup manifest missing",
+            f"no backup manifest at {path} — no completed nightly backup is known",
+        )
+    except OSError as exc:
+        return _backup_alert(
+            "critical",
+            "Nightly backup manifest unreadable",
+            f"cannot read {path}: {type(exc).__name__}",
+        )
+
+    try:
+        manifest = json.loads(raw)
+    except ValueError:
+        return _backup_alert(
+            "critical",
+            "Nightly backup manifest unreadable",
+            f"{path} is not valid JSON — the latest backup status cannot be verified",
+        )
+    if not isinstance(manifest, dict):
+        return _backup_alert(
+            "critical",
+            "Nightly backup manifest unreadable",
+            f"{path} does not contain a JSON object — the latest backup status cannot be verified",
+        )
+
+    status = str(manifest.get("status") or "unknown")
+    age = _manifest_age_hours(manifest)
+    failed = _failed_store_names(manifest)
+    offsite = manifest.get("offsite")
+    offsite_status = str(offsite.get("status") or "unknown") if isinstance(offsite, dict) else "unknown"
+
+    issues: list[str] = []
+    critical = False
+    if status == "failed":
+        issues.append("run status is failed")
+        critical = True
+    elif status not in {"ok", "warn"}:
+        issues.append(f"unexpected run status={status}")
+        critical = True
+    if age is None:
+        issues.append("age unknown (no parseable finished_at/started_at)")
+        critical = True
+    elif age > max_age_hours:
+        issues.append(f"age {age:.1f} h exceeds the {max_age_hours:g} h limit")
+        critical = True
+    if offsite_status == "failed":
+        issues.append("offsite upload failed")
+    if not issues:
+        return None
+
+    finished_at = manifest.get("finished_at") or manifest.get("started_at") or "missing"
+    shown = ", ".join(failed[:8])
+    if len(failed) > 8:
+        shown += f" (+{len(failed) - 8} more)"
+    age_text = f"age {age:.1f} h" if age is not None else "age unknown"
+    detail = "; ".join(
+        [
+            f"manifest={path}",
+            f"status={status}",
+            f"finished_at={finished_at} ({age_text})",
+            f"failed stores: {shown or 'none'}",
+            f"offsite={offsite_status}",
+            f"issues: {'; '.join(issues)}",
+        ]
+    )
+
+    if status == "failed":
+        title = "Nightly backup failed"
+    elif age is not None and age > max_age_hours:
+        title = "Nightly backup stale"
+    elif age is None:
+        title = "Nightly backup age unknown"
+    elif status not in {"ok", "warn"}:
+        title = "Nightly backup status unexpected"
+    else:
+        title = "Offsite backup upload failed"
+    return _backup_alert("critical" if critical else "warning", title, detail)
 
 
 def collect_metrics(minutes: int = 15) -> dict:
@@ -179,6 +364,16 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
         daily_cost_limit=config.ALERT_DAILY_COST_USD,
         user_cost_limit=config.ALERT_USER_DAILY_COST_USD,
     )
+    try:
+        backup_alert = check_backup(backup_manifest_path(), backup_max_age_hours())
+    except Exception:  # the backup rule must never take the other alerts down
+        backup_alert = _backup_alert(
+            "warning",
+            "Backup check error",
+            "the backup manifest could not be evaluated — inspect the alert_check output",
+        )
+    if backup_alert:
+        alerts.append(backup_alert)
     fired = []
     for alert in alerts:
         allowed = dry_run or error_tracking.alert_allowed(alert["key"], cooldown_seconds=config.ALERT_COOLDOWN_MIN * 60)
@@ -190,6 +385,7 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
     return {
         "metrics": metrics,
         "health": health,
+        "backup": backup_alert,
         "alerts": fired,
         "suppressed": len(alerts) - len(fired),
         "delivery": delivery,

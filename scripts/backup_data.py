@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Create consistent SQLite/Chroma backups locally and optionally upload to R2."""
+"""Create consistent SQLite/Chroma backups locally and optionally upload to R2.
+
+DEPRECATED for production: the nightly host job now runs ``scripts/backup_run.py``
+(SQLite online backups + checksummed manifest + encrypted offsite upload; see
+docs/SRE_RUNBOOK.md). This script keeps the older manifest format for local/dev
+use and is not scheduled anywhere. Do not wire it into cron alongside backup_run.py.
+"""
 
 from __future__ import annotations
 
