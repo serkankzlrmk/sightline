@@ -109,8 +109,8 @@ HEALTHCHECK --interval=2s --timeout=2s --start-period=1s --retries=5 \
 CMD ["python", "/app/web_stub.py"]
 DOCKER
 
-docker build -q --build-arg DRILL_VERSION=a -t sightline-drill:sha-a /tmp/a00-drill-ctx >/dev/null
-docker build -q --build-arg DRILL_VERSION=b -t sightline-drill:sha-b /tmp/a00-drill-ctx >/dev/null
+docker build -q --build-arg DRILL_VERSION=a --label "org.opencontainers.image.revision=$SHA_A" -t sightline-drill:sha-a /tmp/a00-drill-ctx >/dev/null
+docker build -q --build-arg DRILL_VERSION=b --label "org.opencontainers.image.revision=$SHA_B" -t sightline-drill:sha-b /tmp/a00-drill-ctx >/dev/null
 
 echo "=== 3. Start baseline web (SHA_A) and live multi-page ingest container ==="
 docker run -d --name sightline \
