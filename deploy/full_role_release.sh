@@ -49,6 +49,49 @@ capture() {
     echo "Saved rollback roles: web=$web/$web_sha ingest=$ingest/$ingest_sha mcp=$mcp/$mcp_sha"
 }
 read_value() { sed -n "s/^$1=//p" "$2" | head -n1; }
+# Build the complete protected set before removing even one repository tag.
+clean_images() {
+    local candidate="$1" repository=ghcr.io/serkankzlrmk/sightline
+    local file key role ref id tags tag listed_id protected_ids
+    local -a refs=("$candidate")
+    for role in sightline sightline-daily-ingest sightline-mcp; do
+        id=$(role_image "$role") || return 1
+        refs+=("$id")
+    done
+    for file in "$PREVIOUS" "$CURRENT"; do
+        [ -e "$file" ] || continue
+        for key in web_image ingest_image mcp_image; do
+            refs+=("$(read_value "$key" "$file")")
+        done
+    done
+    for file in "$STATE/web-previous.env" "$STATE/web-current.env"; do
+        [ -e "$file" ] || continue
+        refs+=("$(read_value image_id "$file")")
+    done
+    for file in "$ROOT"/previous{,_web,_ingest,_mcp}_image; do
+        [ -e "$file" ] || continue
+        refs+=("$(cat "$file")")
+    done
+    protected_ids=''
+    for ref in "${refs[@]}"; do
+        if [[ "$ref" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            id=$ref
+        else
+            id=$(docker image inspect --format '{{.Id}}' "$ref") || return 1
+        fi
+        [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+        protected_ids+=" $id "
+    done
+
+    tags=$(docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' "$repository") || return 1
+    while read -r tag listed_id; do
+        [[ "$tag" == "$repository:"* && "$tag" != *":<none>" ]] || continue
+        [[ "$listed_id" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+        [[ "$protected_ids" == *" $listed_id "* ]] && continue
+        docker image rm "$tag" || return 1
+    done <<< "$tags"
+    return 0
+}
 write_current() {
     local web ingest mcp config tmp
     web=$(role_image sightline); ingest=$(role_image sightline-daily-ingest); mcp=$(role_image sightline-mcp)
@@ -194,6 +237,7 @@ already_current() {
 }
 
 case "${1:-}" in
+  clean-images) [ "$#" = 2 ] || die "usage: $0 clean-images IMAGE_REF"; clean_images "$2" ;;
   capture) capture ;;
   already-current) [ "$#" = 3 ] || die "usage: $0 already-current IMAGE_REF RELEASE_SHA"; already_current "$2" "$3" ;;
   promote) [ "$#" = 3 ] || die "usage: $0 promote RELEASE_SHA RUN_ID"; [ -s "$PREVIOUS" ] || die "per-role rollback baseline missing before promotion"; promote "$2" "$3" ;;

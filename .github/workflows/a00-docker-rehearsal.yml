@@ -3,6 +3,13 @@ name: A00 Docker Continuity Rehearsal
 on:
   push:
     branches: [a00-role-releases]
+  pull_request:
+    branches: [main]
+    paths:
+      - deploy/full_role_release.sh
+      - .github/workflows/deploy.yml
+      - .github/workflows/a00-docker-rehearsal.yml
+      - scripts/rehearse_docker_continuity.sh
   workflow_dispatch:
 
 jobs:
@@ -13,5 +20,7 @@ jobs:
       - name: Checkout branch
         uses: actions/checkout@v4
 
-      - name: Run real Docker web promote + rollback continuity drill
-        run: bash scripts/rehearse_docker_continuity.sh
+      - name: Verify Docker download continuity and rollback after image cleanup
+        env:
+          DRILL_RUNNER_ENV: ${{ runner.environment }}
+        run: bash scripts/rehearse_docker_continuity.sh --verify-cleanup

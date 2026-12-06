@@ -23,6 +23,7 @@ import logging
 
 from langchain.tools import tool
 
+from reliefweb_api import wfp_prices
 from reliefweb_api.hdx_client import HDXClient
 from reliefweb_api.reliefweb_utils import format_error, format_response
 
@@ -281,24 +282,11 @@ def hdx_get_wfp_food_prices(country_code: str, commodity: str = "", limit: int =
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
     try:
         iso3 = country_code.upper()
-        # HDX HAPI returns rows in ascending date order; a single capped country
-        # request (limit=10000) is required to reach the latest reference period.
-        result = hdx.get_food_prices_sync(location_code=iso3, limit=10000)
-        if not result.success:
-            return _hdx_result_to_json(result)
-        rows = [r for r in (result.data if isinstance(result.data, list) else []) if isinstance(r, dict)]
-        if commodity:
-            needle = commodity.strip().lower()
-            rows = [
-                r
-                for r in rows
-                if needle in str(r.get("commodity_name") or "").lower()
-                or needle in str(r.get("commodity_category") or "").lower()
-            ]
-        latest_end = max((str(r.get("reference_period_end") or "")[:10] for r in rows), default="")
-        latest_rows = (
-            [r for r in rows if str(r.get("reference_period_end") or "")[:10] == latest_end] if latest_end else rows
-        )
+        period = wfp_prices.latest_period(lambda offset: wfp_prices.fetch_page(hdx, iso3, offset), commodity)
+        if not period["ok"]:
+            return format_error("HDXError", period["error"], {"partial": period["rows_seen"] > 0})
+        latest_rows = period["data"]
+        latest_end = str(latest_rows[0]["reference_period_end"])[:10] if latest_rows else ""
 
         # Build per-(commodity, currency, unit) summary without mixing currencies/units.
         grouped: dict[tuple[str, str, str], list[dict]] = {}
