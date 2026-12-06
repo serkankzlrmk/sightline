@@ -1253,7 +1253,7 @@ def tool_node(state: MessagesState):
     results = []
     for tool_call in state["messages"][-1].tool_calls:
         tool_name = tool_call["name"]
-        print(f"  [tool] {tool_name}({', '.join(f'{k}={v!r}' for k, v in tool_call['args'].items())})")
+        logger.debug("  [tool] %s(%s)", tool_name, ", ".join(f"{k}={v!r}" for k, v in tool_call["args"].items()))
         if tool_name not in tools_by_name:
             # Try to fix duplicated/corrupted tool names from LLM streaming artifacts
             # e.g. "get_report_full_contentget_report_full_contentget_report_full_content"

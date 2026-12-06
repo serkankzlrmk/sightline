@@ -271,3 +271,35 @@ class TestSQLNoDatabaseParam:
 
         result = sql_query.invoke({"query": "SELECT * FROM chats"})
         assert "Error" in result or "no such table" in result.lower()
+
+
+class TestSQLAuthorizerAndTimeout:
+    """Verify engine-level SQLite authorizer (alias bypass) and real progress_handler timeout."""
+
+    def test_pii_alias_bypass_blocked_by_authorizer(self, tmp_path, monkeypatch):
+        import reliefweb_api.sql_tools as mod
+
+        db_path = tmp_path / "pii_alias.db"
+        _create_test_db_with_pii(db_path)
+        monkeypatch.setattr(mod, "_DB_PATH", str(db_path))
+
+        result = mod.sql_query.invoke({"query": "SELECT email AS contact_info, token AS x, name FROM users"})
+        assert "user@test.com" not in result
+        assert "secret-token-abc" not in result
+        assert "[REDACTED]" in result
+        assert "John Doe" in result
+
+    def test_progress_handler_enforces_real_query_timeout(self, tmp_path, monkeypatch):
+        import reliefweb_api.sql_tools as mod
+
+        db_path = tmp_path / "timeout_test.db"
+        _create_test_db(db_path)
+        monkeypatch.setattr(mod, "_DB_PATH", str(db_path))
+        monkeypatch.setattr(mod, "_QUERY_TIMEOUT_SECONDS", 0.05)
+
+        bomb = (
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 50000000) "
+            "SELECT SUM(x) FROM cnt"
+        )
+        result = mod.sql_query.invoke({"query": bomb})
+        assert "timed out" in result.lower()

@@ -9,7 +9,7 @@
 #   ./deploy-proposal.sh --check      # Health check only
 #
 # Prerequisites:
-#   - SSH alias: sightline-production (root@178.105.242.180)
+#   - SSH alias: sightline-production (configured in local ~/.ssh/config)
 #   - Docker Compose v2+ on production server
 #   - /opt/sightline/ as compose project directory
 # =============================================================================

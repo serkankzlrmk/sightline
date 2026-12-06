@@ -252,7 +252,6 @@ def api_sitrep_stream(job_id):
             )
             return jsonify({"error": "Access denied"}), 403
         q = job["queue"]
-        job.get("status", "running")
 
     def generate():
         while True:

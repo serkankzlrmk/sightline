@@ -10,7 +10,7 @@
 # immediately, so do not run while a review is still open.
 set -eu
 
-HOST="${HOST:-root@178.105.242.180}"
+HOST="${HOST:?Set HOST=deploy@your-server before running this script}"
 KEY="${SSH_KEY:-$HOME/.ssh/sightline_prod}"
 CONFIRM=0
 [ "${1:-}" = "--yes" ] && CONFIRM=1
