@@ -359,8 +359,75 @@ def store_hazards(rows: list[dict[str, Any]], purge_expired: bool = True) -> dic
         conn.close()
 
 
-def refresh_all_hazards(sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs")) -> dict[str, Any]:
-    """Fetch all enabled keyless hazard feeds and upsert them into SQLite."""
+def fetch_firms_hazards(
+    countries: tuple[str, ...] = ("SDN", "SSD", "COD", "ETH", "SOM", "UKR", "SYR", "YEM", "MMR", "AFG"),
+    days: int = 2,
+    radius_km: int = 200,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch active thermal anomalies from NASA FIRMS (optional; requires FIRMS_MAP_KEY)."""
+    import config
+    from reliefweb_api.firms_client import FIRMSClient
+
+    map_key = getattr(config, "FIRMS_MAP_KEY", "") or ""
+    if not map_key:
+        return []
+
+    try:
+        from sitrep.countries import _COUNTRY_TO_ISO3, COUNTRY_COORDS
+    except Exception:  # noqa: BLE001
+        return []
+
+    iso_to_name = {code: name for name, code in _COUNTRY_TO_ISO3.items()}
+    ts = now or datetime.now(UTC)
+    fetched_at = ts.isoformat()
+    expires = (ts + timedelta(days=3)).isoformat()
+    ev_date = ts.date().isoformat()
+
+    client = FIRMSClient(map_key=map_key)
+    rows: list[dict[str, Any]] = []
+    for iso in countries:
+        iso_u = iso.strip().upper()
+        cname = iso_to_name.get(iso_u, "")
+        coords = COUNTRY_COORDS.get(cname, {})
+        lat, lng = coords.get("lat"), coords.get("lng")
+        if lat is None or lng is None:
+            continue
+        try:
+            res = client.get_fires(float(lat), float(lng), radius_km=radius_km, days=days)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("NASA FIRMS fetch failed for %s: %s", iso_u, exc)
+            continue
+        if not res.get("ok"):
+            continue
+        cnt = int(res.get("count") or 0)
+        if cnt <= 0:
+            continue
+        sev = "Orange" if cnt >= 25 else "Green"
+        sensor = str(res.get("source") or "VIIRS")
+        rows.append(
+            {
+                "event_key": f"nasa_firms:{iso_u}:{ev_date}",
+                "source": "nasa_firms",
+                "source_tier": "tier_3_telemetry",
+                "hazard_type": "wildfire",
+                "severity": sev,
+                "country_iso3": iso_u,
+                "country_name": cname,
+                "lat": float(lat),
+                "lng": float(lng),
+                "title": f"{cnt} active thermal anomalies in {cname} ({sensor}, {days}d)",
+                "url": "https://firms.modaps.eosdis.nasa.gov/map/",
+                "event_date": ev_date,
+                "expires_at": expires,
+                "fetched_at": fetched_at,
+            }
+        )
+    return rows
+
+
+def refresh_all_hazards(sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs", "nasa_firms")) -> dict[str, Any]:
+    """Fetch all enabled hazard feeds and upsert them into SQLite."""
     now = datetime.now(UTC)
     all_rows: list[dict[str, Any]] = []
     by_source: dict[str, int] = {}
@@ -369,6 +436,7 @@ def refresh_all_hazards(sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs
         "gdacs": fetch_gdacs_hazards,
         "nasa_eonet": fetch_eonet_hazards,
         "usgs": fetch_usgs_earthquakes,
+        "nasa_firms": fetch_firms_hazards,
     }
     for src in sources:
         fn = fetchers.get(src)
