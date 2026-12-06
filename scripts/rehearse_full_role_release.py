@@ -14,7 +14,7 @@ import tempfile
 REPO = pathlib.Path(__file__).resolve().parents[1]
 HELPER = REPO / "deploy" / "full_role_release.sh"
 ROLES = {"sightline": "web", "sightline-daily-ingest": "ingest", "sightline-mcp": "mcp"}
-IMAGES = {letter: f"sha256:{letter * 64}" for letter in "ABC"}
+IMAGES = {letter: f"sha256:{letter.lower() * 64}" for letter in "ABC"}
 REBUILT_C_ID = "sha256:" + "d" * 64
 SHAS = {letter: letter.lower() * 40 for letter in "ABC"}
 
@@ -51,6 +51,16 @@ if cmd=="image" and a[1]=="inspect":
  if ident not in s["image_labels"]: sys.exit(1)
  fmt=a[3] if len(a)>3 and a[2]=="--format" else ""
  print(ident if ".Id" in fmt else s["image_labels"][ident]); sys.exit(0)
+if a[:2]==["image","ls"]:
+ repo=a[-1]
+ for tag,ident in s["images"].items():
+  if tag.startswith(repo+":"): print(tag,ident)
+ sys.exit(0)
+if a[:2]==["image","rm"]:
+ rec(); tag=a[-1]; ident=s["images"].pop(tag)
+ if not any(v==ident and k!=ident for k,v in s["images"].items()):
+  s["image_labels"].pop(ident,None)
+ save(); sys.exit(0)
 if cmd=="run":
  rec(); name=a[a.index("--name")+1]; ident=image_arg()
  sha=next((x.split("=",1)[1] for x in a if x.startswith("RELEASE_SHA=")),s["image_labels"][ident])

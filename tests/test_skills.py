@@ -574,7 +574,7 @@ def test_wfp_prices_a04_ledger_replay_outage_and_last_good_observation(tmp_path,
         assert r3["points"] == 0
 
         # 4. Missing credentials records config failure cleanly without losing last good data
-        monkeypatch.delenv("HDX_APP_IDENTIFIER", raising=False)
+        monkeypatch.setenv("HDX_APP_IDENTIFIER", "")  # Keep local .env from supplying a real key.
         r4 = run_wfp_prices_source(
             countries=("SDN",),
             scheduled_for="2026-12-20",
@@ -593,3 +593,63 @@ def test_wfp_prices_a04_ledger_replay_outage_and_last_good_observation(tmp_path,
         assert latest_rows["wfp_price_sorghum_usd_kg"]["value"] == 1.85
     finally:
         ind_mod.configure("")
+
+
+def test_wfp_latest_period_spans_pages_and_partial_fetch_preserves_snapshot(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from datasources import indicators
+    from datasources.ingest import run_wfp_prices_source
+    from reliefweb_api import hdx_tools, wfp_prices
+
+    base = {"commodity_name": "Sorghum", "currency_code": "SDG", "unit": "KG"}
+    old = dict(base, reference_period_end="2026-10-01", market_name="M1", price=1)
+    latest = dict(old, reference_period_end="2026-11-01", price=10)
+    source = [old, latest, dict(latest, market_name="M2", price=30), old]
+    offsets = []
+    fail_continuation = False
+
+    class Paged:
+        def get_food_prices_sync(self, location_code, limit, offset=0):
+            assert location_code == "SDN"
+            offsets.append(offset)
+            if offset and fail_continuation:
+                return SimpleNamespace(success=False, status_code=503, error="unavailable")
+            return SimpleNamespace(success=True, data=source[offset : offset + limit])
+
+    client = Paged()
+    monkeypatch.setattr(wfp_prices, "PAGE_SIZE", 2)
+    monkeypatch.setattr(hdx_tools, "get_hdx_client", lambda: client)
+
+    def read_chat():
+        return json.loads(hdx_tools.hdx_get_wfp_food_prices.invoke({"country_code": "SDN", "commodity": "sorghum"}))
+
+    def ingest(day):
+        return run_wfp_prices_source(countries=("SDN",), scheduled_for=day, client=client, max_attempts=1)
+
+    indicators.configure(str(tmp_path / "prices.db"))
+    try:
+        summary = read_chat()["series_summary"][0]
+        assert offsets == [0, 2, 4]
+        assert (summary["period_end"], summary["median_price"], summary["markets"]) == ("2026-11-01", 20, ["M1", "M2"])
+        offsets.clear()
+        run = ingest("2026-12-01")
+        assert offsets == [0, 2, 4]
+        assert (run["status"], run["rows_seen"], run["accepted"]) == ("ok", 4, 1)
+        saved = indicators.latest(country_iso3="SDN", source="wfp_vam")
+        assert len(saved) == 1 and saved[0]["value"] == 20
+        assert saved[0]["as_of_date"] == "2026-11-01"
+
+        fail_continuation = True
+        error = read_chat()
+        assert error["error"] and error["details"]["partial"] and "series_summary" not in error
+        partial_run = ingest("2026-12-02")
+        assert (partial_run["status"], partial_run["points"]) == ("partial", 0)
+        assert indicators.latest(country_iso3="SDN", source="wfp_vam") == saved
+
+        fail_continuation = False
+        source[2] = dict(latest, market_name="M2", price=40, reference_period_end="2026-12-01")
+        assert read_chat()["latest_period_end"] == "2026-12-01"
+        assert ingest("2026-12-02")["accepted"] == 1
+    finally:
+        indicators.configure("")

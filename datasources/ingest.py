@@ -25,6 +25,7 @@ import logging
 import os
 import time
 from datetime import UTC, datetime
+from functools import partial
 
 from datasources.indicators import IndicatorPoint
 
@@ -787,13 +788,9 @@ def wfp_food_price_points(
 ) -> list[IndicatorPoint]:
     """WFP VAM staple food prices from HDX HAPI as tier_1 `index` points.
 
-    Uses a single capped country request (`limit=10000`, matching HDX HAPI's
-    ascending-order behavior), takes the newest `reference_period_end` per
-    country, groups market rows by `(commodity_name, currency_code, unit)` with
-    currency+unit encoded in the indicator key so series never collide, and
-    records the median price across reporting markets.
+    Select the newest complete country period and aggregate by commodity, currency and unit.
     """
-    from statistics import median
+    from reliefweb_api import wfp_prices
 
     if client is None:
         from reliefweb_api.hdx_client import HDXClient
@@ -810,109 +807,88 @@ def wfp_food_price_points(
 
     points: list[IndicatorPoint] = []
     for code in countries:
-        result = client.get_food_prices_sync(location_code=code, limit=10000)
-        if not getattr(result, "success", False):
-            continue
-        raw_data = result.data or []
-        rows = raw_data if isinstance(raw_data, list) else raw_data.get("data") or []
-        rows = [r for r in rows if isinstance(r, dict)]
-        if not rows:
-            continue
-
-        latest = max((str(r.get("reference_period_end") or "")[:10] for r in rows), default="")
-        if not latest:
-            continue
-
-        grouped: dict[tuple[str, str, str], list[float]] = {}
-        markets_by_group: dict[tuple[str, str, str], set[str]] = {}
-        starts_by_group: dict[tuple[str, str, str], set[str]] = {}
-        price_types_by_group: dict[tuple[str, str, str], set[str]] = {}
-        resources_by_group: dict[tuple[str, str, str], set[str]] = {}
-
-        for r in rows:
-            if str(r.get("reference_period_end") or "")[:10] != latest:
-                continue
-            price = _as_float(r.get("price"))
-            commodity = str(r.get("commodity_name") or "").strip()
-            currency = str(r.get("currency_code") or "LOCAL").strip().upper()
-            unit = str(r.get("unit") or "unit").strip()
-            if price is None or price <= 0 or not commodity:
-                continue
-            key = (commodity, currency, unit)
-            grouped.setdefault(key, []).append(price)
-            market = str(r.get("market_name") or "").strip()
-            if market:
-                markets_by_group.setdefault(key, set()).add(market)
-            p_start = str(r.get("reference_period_start") or "")[:10]
-            if p_start:
-                starts_by_group.setdefault(key, set()).add(p_start)
-            p_type = str(r.get("price_type") or "").strip()
-            if p_type:
-                price_types_by_group.setdefault(key, set()).add(p_type)
-            res_id = str(r.get("resource_hdx_id") or "").strip()
-            if res_id:
-                resources_by_group.setdefault(key, set()).add(res_id)
-
-        # Deterministic ranking: observation count desc, then (commodity, currency, unit) asc.
-        ranked = sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0][0], kv[0][1], kv[0][2]))[:max_commodities]
-        for key, values in ranked:
-            commodity, currency, unit = key
-            markets = sorted(markets_by_group.get(key, ()))
-            starts = sorted(starts_by_group.get(key, ()))
-            res_ids = sorted(resources_by_group.get(key, ()))
-            source_url = (
-                f"https://hapi.humdata.org/api/v2/food-security-nutrition-poverty/food-prices-market-monitor"
-                f"?location_code={code}"
-            )
-            points.append(
-                IndicatorPoint(
-                    source="wfp_vam",
-                    indicator=wfp_price_indicator_key(commodity, currency, unit),
-                    country_iso3=code,
-                    measure_type="index",
-                    value=round(float(median(values)), 4),
-                    unit=f"{currency}/{unit}",
-                    source_tier="tier_1_core",
-                    as_of_date=latest,
-                    meta={
-                        "commodity": commodity,
-                        "currency": currency,
-                        "unit": unit,
-                        "aggregation": "median_across_markets",
-                        "period_start": starts[0] if starts else latest,
-                        "period_end": latest,
-                        "price_types": sorted(price_types_by_group.get(key, ())),
-                        "markets_reporting": len(markets),
-                        "markets": markets[:15],
-                        "observations": len(values),
-                        "resource_hdx_id": res_ids[0] if res_ids else "",
-                        "source_url": source_url,
-                        "note": "WFP VAM Market Monitor median price via HDX HAPI",
-                    },
-                )
-            )
-    logger.info("WFP VAM food prices: %d points for %d countries", len(points), len(countries))
+        period = wfp_prices.latest_period(partial(wfp_prices.fetch_page, client, code))
+        if period["ok"]:
+            points.extend(_wfp_period_points(code, period["data"], max_commodities))
+        else:
+            logger.warning("Incomplete WFP prices for %s: %s", code, period["error"])
     return points
 
 
-def _fetch_wfp_country_rows(code: str, client) -> dict:
-    """Fetch one country's WFP food prices page from HDX HAPI for A04 call_with_retries."""
-    result = client.get_food_prices_sync(location_code=code, limit=10000)
-    status_code = getattr(result, "status_code", None)
-    if not getattr(result, "success", False):
-        err_msg = str(getattr(result, "error", "") or "HDX HAPI WFP food prices request failed")
-        return {
-            "ok": False,
-            "error": f"{code}: {err_msg}",
-            "status_code": int(status_code) if status_code is not None else 503,
-        }
-    raw_data = result.data or []
-    rows = raw_data if isinstance(raw_data, list) else raw_data.get("data") or []
-    return {
-        "ok": True,
-        "data": [r for r in rows if isinstance(r, dict)],
-        "status_code": str(status_code or "200"),
-    }
+def _wfp_period_points(code: str, rows: list[dict], max_commodities: int) -> list[IndicatorPoint]:
+    from statistics import median
+
+    if not rows:
+        return []
+    latest = str(rows[0]["reference_period_end"])[:10]
+    points = []
+    grouped: dict[tuple[str, str, str], list[float]] = {}
+    markets_by_group: dict[tuple[str, str, str], set[str]] = {}
+    starts_by_group: dict[tuple[str, str, str], set[str]] = {}
+    price_types_by_group: dict[tuple[str, str, str], set[str]] = {}
+    resources_by_group: dict[tuple[str, str, str], set[str]] = {}
+
+    for r in rows:
+        price = _as_float(r.get("price"))
+        commodity = str(r.get("commodity_name") or "").strip()
+        currency = str(r.get("currency_code") or "LOCAL").strip().upper()
+        unit = str(r.get("unit") or "unit").strip()
+        if price is None or price <= 0 or not commodity:
+            continue
+        key = (commodity, currency, unit)
+        grouped.setdefault(key, []).append(price)
+        market = str(r.get("market_name") or "").strip()
+        if market:
+            markets_by_group.setdefault(key, set()).add(market)
+        p_start = str(r.get("reference_period_start") or "")[:10]
+        if p_start:
+            starts_by_group.setdefault(key, set()).add(p_start)
+        p_type = str(r.get("price_type") or "").strip()
+        if p_type:
+            price_types_by_group.setdefault(key, set()).add(p_type)
+        res_id = str(r.get("resource_hdx_id") or "").strip()
+        if res_id:
+            resources_by_group.setdefault(key, set()).add(res_id)
+
+    # Deterministic ranking: observation count desc, then (commodity, currency, unit) asc.
+    ranked = sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0][0], kv[0][1], kv[0][2]))[:max_commodities]
+    for key, values in ranked:
+        commodity, currency, unit = key
+        markets = sorted(markets_by_group.get(key, ()))
+        starts = sorted(starts_by_group.get(key, ()))
+        res_ids = sorted(resources_by_group.get(key, ()))
+        source_url = (
+            f"https://hapi.humdata.org/api/v2/food-security-nutrition-poverty/food-prices-market-monitor"
+            f"?location_code={code}"
+        )
+        points.append(
+            IndicatorPoint(
+                source="wfp_vam",
+                indicator=wfp_price_indicator_key(commodity, currency, unit),
+                country_iso3=code,
+                measure_type="index",
+                value=round(float(median(values)), 4),
+                unit=f"{currency}/{unit}",
+                source_tier="tier_1_core",
+                as_of_date=latest,
+                meta={
+                    "commodity": commodity,
+                    "currency": currency,
+                    "unit": unit,
+                    "aggregation": "median_across_markets",
+                    "period_start": starts[0] if starts else latest,
+                    "period_end": latest,
+                    "price_types": sorted(price_types_by_group.get(key, ())),
+                    "markets_reporting": len(markets),
+                    "markets": markets[:15],
+                    "observations": len(values),
+                    "resource_hdx_id": res_ids[0] if res_ids else "",
+                    "source_url": source_url,
+                    "note": "WFP VAM Market Monitor median price via HDX HAPI",
+                },
+            )
+        )
+    return points
 
 
 def run_wfp_prices_source(
@@ -933,6 +909,7 @@ def run_wfp_prices_source(
     provider outage or missing credentials.
     """
     from datasources import source_runs
+    from reliefweb_api import wfp_prices
 
     if countries is None:
         raw = os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES)
@@ -958,6 +935,7 @@ def run_wfp_prices_source(
         }
     run_key = begin["run_key"]
     attempt = begin["attempt"]
+    incomplete = False
     try:
         prior = source_runs.durable_page(run_key, before_attempt=attempt)
         if prior is not None and not force:
@@ -1009,41 +987,28 @@ def run_wfp_prices_source(
         rows_seen = 0
         used_attempts = 0
         last_status_code = "200"
-        per_country_payload: dict[str, list[dict]] = {}
+        period_hashes = {}
+
+        def read_page(code: str, offset: int) -> dict:
+            nonlocal used_attempts, incomplete
+            try:
+                page, attempts = source_runs.call_with_retries(
+                    lambda: wfp_prices.fetch_page(client, code, offset), attempts=max_attempts, sleep=sleep
+                )
+            except source_runs.SourceFetchError:
+                incomplete = offset > 0 or rows_seen > 0
+                raise
+            used_attempts += attempts
+            return page
 
         for code in countries:
-            fetched, country_attempts = source_runs.call_with_retries(
-                lambda c=code: _fetch_wfp_country_rows(c, client),
-                attempts=max_attempts,
-                sleep=sleep,
-            )
-            rows = fetched["data"]
-            status_code = fetched["status_code"]
-            used_attempts += country_attempts
-            last_status_code = status_code
-            rows_seen += len(rows)
-            per_country_payload[code] = rows
+            period = wfp_prices.latest_period(partial(read_page, code))
+            rows_seen += period["rows_seen"]
+            last_status_code = period["status_code"]
+            period_hashes[code] = source_runs.payload_sha256(period["data"])
+            all_points.extend(_wfp_period_points(code, period["data"], max_commodities))
 
-            class _StaticPageClient:
-                def __init__(self, page_rows):
-                    self._page_rows = page_rows
-
-                def get_food_prices_sync(self, location_code=None, limit=10000):
-                    from types import SimpleNamespace
-
-                    return SimpleNamespace(success=True, data=self._page_rows)
-
-            all_points.extend(
-                wfp_food_price_points(
-                    countries=(code,),
-                    client=_StaticPageClient(rows),
-                    max_commodities=max_commodities,
-                )
-            )
-
-        page_sha = source_runs.payload_sha256(
-            [{"country": c, "rows": len(r)} for c, r in sorted(per_country_payload.items())]
-        )
+        page_sha = source_runs.payload_sha256(period_hashes)
         cursor_after = json.dumps(
             {
                 "countries": list(countries),
@@ -1096,17 +1061,18 @@ def run_wfp_prices_source(
             **{key: counts[key] for key in ("accepted", "rejected", "duplicates", "corrected", "collisions")},
         }
     except source_runs.SourceFetchError as exc:
+        status = source_runs.STATUS_PARTIAL if incomplete else source_runs.STATUS_FAILED
         source_runs.finish_run(
             run_key,
             attempt,
-            source_runs.STATUS_FAILED,
+            status,
             error_class=exc.error_class,
             error_detail=exc.detail,
             upstream_status=exc.upstream_status,
         )
         return {
             "source": "wfp_vam",
-            "status": source_runs.STATUS_FAILED,
+            "status": status,
             "run_key": run_key,
             "attempt": attempt,
             "error_class": exc.error_class,

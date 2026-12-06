@@ -17,6 +17,10 @@ cleanup() {
     docker volume rm reliefweb_db chroma_data output_data mcp_state mcp_cache npm_cache >/dev/null 2>&1 || true
     rm -rf "$RELEASE_ROOT" /tmp/a00-drill-ctx
 }
+if [[ "${1:-}" == --verify-cleanup && "${DRILL_RUNNER_ENV:-}" != github-hosted ]]; then
+    echo "Cleanup drill requires a disposable GitHub-hosted runner." >&2
+    exit 1
+fi
 trap cleanup EXIT
 cleanup
 
@@ -193,3 +197,46 @@ print(f"DB verification: total={total} unique={uniq} min={mn} max={mx}")
 assert total == 20 and uniq == 20 and mn == 1 and mx == 20, (total, uniq, mn, mx)
 '
 echo "PASS: Real Docker active-download continuity rehearsal succeeded (ingest_id unchanged, restarts=0, 20/20 unique pages)."
+
+if [[ "${1:-}" == --verify-cleanup ]]; then
+    echo "=== 7. Retain a mixed rollback set if the next pre-deploy backup aborts ==="
+    repo=ghcr.io/serkankzlrmk/sightline
+    role_image="$repo:drill-saved-data-roles"
+    docker build --quiet -t "$role_image" - <<'DOCKER'
+FROM sightline-drill:sha-a
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+RUN printf 'while true; do sleep 5; done\n' > /app/scripts/daily_scheduler.sh
+RUN printf 'import http.server\nhttp.server.HTTPServer(("0.0.0.0", 8000), http.server.SimpleHTTPRequestHandler).serve_forever()\n' > /app/mcp_server.py && touch /app/healthz
+DOCKER
+    for tag in drill-candidate drill-obsolete; do
+        printf 'FROM scratch\nLABEL drill=%s\n' "$tag" | docker build --quiet -t "$repo:$tag" -
+    done
+    docker tag sightline-drill:sha-a "$repo:drill-current"
+    docker tag sightline-drill:sha-b "$repo:drill-web-previous"
+    docker run -d --name sightline-mcp -e RELEASE_SHA="$SHA_A" sightline-drill:sha-a sleep infinity >/dev/null
+    helper=deploy/full_role_release.sh
+    bash "$helper" promote "$SHA_A" drill-current
+    role_id=$(docker image inspect --format '{{.Id}}' "$role_image")
+    web_id=$(docker image inspect --format '{{.Id}}' sightline-drill:sha-b)
+    state="$RELEASE_ROOT/release-state"
+    printf 'web_image=%s\nweb_sha=%s\ningest_image=%s\ningest_sha=%s\nmcp_image=%s\nmcp_sha=%s\nconfig_version=%s\n' \
+        "$web_id" "$SHA_B" "$role_id" "$SHA_A" "$role_id" "$SHA_A" "$(cat "$state/runtime-config.sha256")" > "$state/full-previous.env"
+    before=$(sha256sum "$state/full-previous.env")
+    bash "$helper" clean-images "$repo:drill-candidate"
+    if docker image inspect "$repo:drill-obsolete" >/dev/null 2>&1; then
+        echo "Obsolete tag survived cleanup" >&2
+        exit 1
+    fi
+    for tag in drill-candidate drill-current drill-web-previous drill-saved-data-roles; do
+        docker image inspect "$repo:$tag" >/dev/null
+    done
+    # A rejected backup exits the workflow at this point, before capture or swap.
+    [ "$(sha256sum "$state/full-previous.env")" = "$before" ]
+    install -m 755 "$helper" "$RELEASE_ROOT/full_role_release.sh"
+    bash deploy/rollback.sh
+    [ "$(docker inspect --format '{{.Image}}' sightline)" = "$web_id" ]
+    for role in sightline-daily-ingest sightline-mcp; do
+        [ "$(docker inspect --format '{{.Image}}' "$role")" = "$role_id" ]
+    done
+    echo "PASS: cleanup preserved the candidate and all rollback images; the operator rollback passed health checks."
+fi

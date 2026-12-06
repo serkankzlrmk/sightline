@@ -262,26 +262,10 @@ jobs:
               echo "WARNING: sightline container not running — preflight skipped (first deploy?)"
             fi
 
-            # Reclaim disk space from old Sightline images before running the
-            # pre-deploy backup gate while strictly preserving the candidate,
-            # all currently running role images, and every saved rollback image.
-            docker image prune -f >/dev/null 2>&1 || true
-            KEEP_IMAGES=$(
-              {
-                docker image inspect --format '{{.Id}}' "$RELEASE_IMAGE" 2>/dev/null || true
-                for c in sightline sightline-daily-ingest sightline-mcp; do
-                  docker inspect --format '{{.Image}}' "$c" 2>/dev/null || true
-                done
-                for f in /opt/reliefagent/previous_image /opt/reliefagent/previous_web_image /opt/reliefagent/previous_ingest_image /opt/reliefagent/previous_mcp_image; do
-                  [ -f "$f" ] && cat "$f" 2>/dev/null || true
-                done
-              } | sed '/^$/d' | sort -u
-            )
-            for old_id in $(docker images --no-trunc -q 'ghcr.io/serkankzlrmk/sightline' | sort -u); do
-              if ! printf '%s\n' "$KEEP_IMAGES" | grep -Fqx "$old_id"; then
-                docker rmi -f "$old_id" >/dev/null 2>&1 || true
-              fi
-            done
+            # Cleanup is optional. The backup gate makes the disk-capacity decision.
+            if ! sudo bash /opt/reliefagent/full_role_release.sh clean-images "$RELEASE_IMAGE"; then
+              echo "WARNING: image cleanup skipped or incomplete; checking backup capacity"
+            fi
 
             # Snapshot live volumes before any role is replaced. Refreshing the
             # host backup tooling above is strict, so this gate runs the runner
