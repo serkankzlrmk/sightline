@@ -122,8 +122,13 @@ def fetch_country_ipc_phase3_plus(iso3: str, client: httpx.Client | None = None)
         measure_type="stock",
         as_of_date=as_of,
         round=f"{period_start}..{as_of}",
-        notes=note,
-        source_url="https://hapi.humdata.org/docs#/Food%20Security%2C%20Nutrition%20%26%20Poverty",
+        meta={
+            "note": note,
+            "period_start": period_start,
+            "period_end": as_of,
+            "population_fraction_in_phase": frac,
+            "source_url": "https://hapi.humdata.org/docs#/Food%20Security%2C%20Nutrition%20%26%20Poverty",
+        },
     )
 
 
