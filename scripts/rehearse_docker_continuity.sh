@@ -213,7 +213,17 @@ DOCKER
     done
     docker tag sightline-drill:sha-a "$repo:drill-current"
     docker tag sightline-drill:sha-b "$repo:drill-web-previous"
-    docker run -d --name sightline-mcp -e RELEASE_SHA="$SHA_A" sightline-drill:sha-a sleep infinity >/dev/null
+    docker run -d --name sightline-mcp \
+      --network current_default \
+      -e RELEASE_SHA="$SHA_A" \
+      --health-cmd 'true' --health-interval 1s --health-timeout 2s --health-start-period 0s --health-retries 2 \
+      sightline-drill:sha-a sleep infinity >/dev/null
+    for i in $(seq 1 15); do
+        m_h=$(docker inspect --format '{{.State.Health.Status}}' sightline-mcp 2>/dev/null || echo starting)
+        [ "$m_h" = "healthy" ] && break
+        sleep 1
+    done
+    [ "$m_h" = "healthy" ] || { echo "sightline-mcp stub failed to become healthy ($m_h)" >&2; exit 1; }
     helper=deploy/full_role_release.sh
     bash "$helper" capture
     bash "$helper" promote "$SHA_A" drill-current
