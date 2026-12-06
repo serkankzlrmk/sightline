@@ -494,3 +494,102 @@ def test_wfp_price_series_identity_reverse_order_correction_and_reconcile(tmp_pa
         assert "hapi.humdata.org" in sorghum_3kg["provenance"]["source_url"]
     finally:
         ind_mod.configure("")
+
+
+def test_wfp_prices_a04_ledger_replay_outage_and_last_good_observation(tmp_path, monkeypatch):
+    """A06 acceptance: WFP prices run through A04 source_runs supports durable replay,
+    records provider outage and missing credentials cleanly, and preserves last good data."""
+    from types import SimpleNamespace
+
+    from datasources import indicators as ind_mod
+    from datasources.ingest import run_wfp_prices_source
+
+    db_file = tmp_path / "indicators_a06_ledger.db"
+    ind_mod.configure(str(db_file))
+    try:
+        rows = [
+            {
+                "commodity_name": "Sorghum",
+                "currency_code": "SDG",
+                "unit": "3 KG",
+                "price": 14625.0,
+                "price_type": "Retail",
+                "market_name": "Kosti",
+                "reference_period_start": "2026-10-15T00:00:00",
+                "reference_period_end": "2026-11-14T23:59:59",
+                "resource_hdx_id": "502190c6-0d3d-4b84-977e-ef062f053662",
+            },
+            {
+                "commodity_name": "Sorghum",
+                "currency_code": "USD",
+                "unit": "KG",
+                "price": 1.85,
+                "price_type": "Retail",
+                "market_name": "Port Sudan",
+                "reference_period_start": "2026-10-15T00:00:00",
+                "reference_period_end": "2026-11-14T23:59:59",
+                "resource_hdx_id": "502190c6-0d3d-4b84-977e-ef062f053662",
+            },
+        ]
+
+        calls = {"n": 0}
+
+        class _OkClient:
+            def get_food_prices_sync(self, location_code=None, limit=10000):
+                calls["n"] += 1
+                return SimpleNamespace(success=True, status_code=200, data=rows)
+
+        # 1. First run stores both series cleanly
+        r1 = run_wfp_prices_source(
+            countries=("SDN",), scheduled_for="2026-12-06", client=_OkClient(), sleep=lambda _: None
+        )
+        assert r1["status"] == "ok"
+        assert r1["replayed"] is False
+        assert r1["accepted"] == 2 and r1["collisions"] == 0
+        assert calls["n"] == 1
+
+        # 2. Replay on same scheduled window uses durable page without refetching provider
+        r2 = run_wfp_prices_source(
+            countries=("SDN",), scheduled_for="2026-12-06", client=_OkClient(), sleep=lambda _: None
+        )
+        assert r2["status"] == "ok"
+        assert r2["replayed"] is True
+        assert r2["retry_attempts"] == 0
+        assert calls["n"] == 1
+
+        # 3. Provider outage on next window fails loudly while preserving last good observations
+        class _OutageClient:
+            def get_food_prices_sync(self, location_code=None, limit=10000):
+                return SimpleNamespace(success=False, status_code=503, error="HTTP 503 Service Unavailable", data=None)
+
+        r3 = run_wfp_prices_source(
+            countries=("SDN",),
+            scheduled_for="2026-12-13",
+            client=_OutageClient(),
+            max_attempts=2,
+            sleep=lambda _: None,
+        )
+        assert r3["status"] == "failed"
+        assert r3["error_class"] == "server"
+        assert r3["points"] == 0
+
+        # 4. Missing credentials records config failure cleanly without losing last good data
+        monkeypatch.delenv("HDX_APP_IDENTIFIER", raising=False)
+        r4 = run_wfp_prices_source(
+            countries=("SDN",),
+            scheduled_for="2026-12-20",
+            client=None,
+            max_attempts=1,
+            sleep=lambda _: None,
+        )
+        assert r4["status"] == "failed"
+        assert r4["error_class"] == "config"
+
+        # Last good observations still intact with original freshness date
+        latest_rows = {r["indicator"]: r for r in ind_mod.latest(country_iso3="SDN", source="wfp_vam")}
+        assert set(latest_rows.keys()) == {"wfp_price_sorghum_sdg_3_kg", "wfp_price_sorghum_usd_kg"}
+        assert latest_rows["wfp_price_sorghum_sdg_3_kg"]["value"] == 14625.0
+        assert latest_rows["wfp_price_sorghum_sdg_3_kg"]["as_of_date"] == "2026-11-14"
+        assert latest_rows["wfp_price_sorghum_usd_kg"]["value"] == 1.85
+    finally:
+        ind_mod.configure("")

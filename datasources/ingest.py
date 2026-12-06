@@ -895,6 +895,246 @@ def wfp_food_price_points(
     return points
 
 
+def _fetch_wfp_country_rows(code: str, client) -> dict:
+    """Fetch one country's WFP food prices page from HDX HAPI for A04 call_with_retries."""
+    result = client.get_food_prices_sync(location_code=code, limit=10000)
+    status_code = getattr(result, "status_code", None)
+    if not getattr(result, "success", False):
+        err_msg = str(getattr(result, "error", "") or "HDX HAPI WFP food prices request failed")
+        return {
+            "ok": False,
+            "error": f"{code}: {err_msg}",
+            "status_code": int(status_code) if status_code is not None else 503,
+        }
+    raw_data = result.data or []
+    rows = raw_data if isinstance(raw_data, list) else raw_data.get("data") or []
+    return {
+        "ok": True,
+        "data": [r for r in rows if isinstance(r, dict)],
+        "status_code": str(status_code or "200"),
+    }
+
+
+def run_wfp_prices_source(
+    *,
+    countries: tuple[str, ...] | None = None,
+    scheduled_for: str = "",
+    client=None,
+    force: bool = False,
+    max_attempts: int | None = None,
+    max_commodities: int = 10,
+    sleep=time.sleep,
+) -> dict:
+    """Run WFP VAM food prices (via HDX HAPI) through the A04 run ledger.
+
+    Provides deterministic run key, lease protection, durable-page replay
+    without refetching, bounded retries on retryable upstream errors, legacy
+    series reconciliation, and preservation of the last good observation on
+    provider outage or missing credentials.
+    """
+    from datasources import source_runs
+
+    if countries is None:
+        raw = os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES)
+        countries = tuple(c.strip().upper() for c in raw.split(",") if c.strip())
+    else:
+        countries = tuple(c.strip().upper() for c in countries if c and c.strip())
+
+    window = scheduled_for or datetime.now(UTC).date().isoformat()
+    scope = f"countries={','.join(sorted(countries))[:120]}" if countries else "countries=default"
+    state = source_runs.source_state("wfp_vam", scope) or {}
+    cursor_before = state.get("cursor", "")
+    begin = source_runs.begin_run("wfp_vam", scope, window, cursor_before=cursor_before)
+    if begin.get("status") == source_runs.STATUS_BLOCKED:
+        return {
+            "source": "wfp_vam",
+            "status": source_runs.STATUS_BLOCKED,
+            "run_key": begin.get("run_key"),
+            "attempt": begin.get("attempt"),
+            "holder": begin.get("holder"),
+            "lease_expires_at": begin.get("lease_expires_at"),
+            "error_class": "lease_held",
+            "points": 0,
+        }
+    run_key = begin["run_key"]
+    attempt = begin["attempt"]
+    try:
+        prior = source_runs.durable_page(run_key, before_attempt=attempt)
+        if prior is not None and not force:
+            prior_rejected = int(prior.get("rejected", 0))
+            prior_collisions = int(prior.get("collisions", 0))
+            replay_status = (
+                source_runs.STATUS_PARTIAL if (prior_rejected or prior_collisions) else source_runs.STATUS_OK
+            )
+            replay_error = "validation" if prior_rejected else ("identity_collision" if prior_collisions else "")
+            finished = source_runs.finish_run(
+                run_key,
+                attempt,
+                replay_status,
+                error_class=replay_error,
+                pages=int(prior.get("page_index", 0)) + 1,
+            )
+            return {
+                "source": "wfp_vam",
+                "status": replay_status,
+                "replayed": True,
+                "run_key": run_key,
+                "attempt": attempt,
+                "pages": finished["pages"],
+                "points": 0,
+                "accepted": int(prior.get("accepted", 0)),
+                "rejected": int(prior.get("rejected", 0)),
+                "duplicates": int(prior.get("duplicates", 0)),
+                "corrected": int(prior.get("corrected", 0)),
+                "cursor_after": prior.get("cursor_after", ""),
+                "retry_attempts": 0,
+                "error_class": replay_error,
+            }
+
+        if client is None:
+            from reliefweb_api.hdx_client import HDXClient
+
+            try:
+                client = HDXClient.from_env()
+            except Exception as exc:  # noqa: BLE001
+                raise source_runs.SourceFetchError(
+                    "config",
+                    f"HDX client unavailable (set HDX_APP_IDENTIFIER): {exc}",
+                    retryable=False,
+                ) from exc
+
+        reconcile_wfp_price_series()
+
+        all_points: list[IndicatorPoint] = []
+        rows_seen = 0
+        used_attempts = 0
+        last_status_code = "200"
+        per_country_payload: dict[str, list[dict]] = {}
+
+        for code in countries:
+            fetched, country_attempts = source_runs.call_with_retries(
+                lambda c=code: _fetch_wfp_country_rows(c, client),
+                attempts=max_attempts,
+                sleep=sleep,
+            )
+            rows = fetched["data"]
+            status_code = fetched["status_code"]
+            used_attempts += country_attempts
+            last_status_code = status_code
+            rows_seen += len(rows)
+            per_country_payload[code] = rows
+
+            class _StaticPageClient:
+                def __init__(self, page_rows):
+                    self._page_rows = page_rows
+
+                def get_food_prices_sync(self, location_code=None, limit=10000):
+                    from types import SimpleNamespace
+
+                    return SimpleNamespace(success=True, data=self._page_rows)
+
+            all_points.extend(
+                wfp_food_price_points(
+                    countries=(code,),
+                    client=_StaticPageClient(rows),
+                    max_commodities=max_commodities,
+                )
+            )
+
+        page_sha = source_runs.payload_sha256(
+            [{"country": c, "rows": len(r)} for c, r in sorted(per_country_payload.items())]
+        )
+        cursor_after = json.dumps(
+            {
+                "countries": list(countries),
+                "rows_seen": rows_seen,
+                "points": len(all_points),
+                "payload_sha256": page_sha,
+            },
+            sort_keys=True,
+        )
+        counts = source_runs.record_page(
+            all_points,
+            run_key=run_key,
+            attempt=attempt,
+            page_index=0,
+            cursor_before=cursor_before,
+            cursor_after=cursor_after,
+            upstream_status=last_status_code,
+            rows_seen=rows_seen,
+            payload_sha256=page_sha,
+        )
+        collision_count = int(counts.get("collisions", 0))
+        rejected_count = int(counts.get("rejected", 0))
+        if rows_seen == 0:
+            status = source_runs.STATUS_EMPTY
+        elif not all_points or collision_count or rejected_count:
+            status = source_runs.STATUS_PARTIAL
+        else:
+            status = source_runs.STATUS_OK
+        error_class = "identity_collision" if collision_count else ("validation" if rejected_count else "")
+        finished = source_runs.finish_run(
+            run_key,
+            attempt,
+            status,
+            error_class=error_class,
+            upstream_status=last_status_code,
+            pages=1,
+        )
+        return {
+            "source": "wfp_vam",
+            "status": status,
+            "replayed": False,
+            "run_key": run_key,
+            "attempt": attempt,
+            "pages": finished["pages"],
+            "points": len(all_points),
+            "rows_seen": rows_seen,
+            "status_code": last_status_code,
+            "retry_attempts": used_attempts,
+            "cursor_after": cursor_after,
+            **{key: counts[key] for key in ("accepted", "rejected", "duplicates", "corrected", "collisions")},
+        }
+    except source_runs.SourceFetchError as exc:
+        source_runs.finish_run(
+            run_key,
+            attempt,
+            source_runs.STATUS_FAILED,
+            error_class=exc.error_class,
+            error_detail=exc.detail,
+            upstream_status=exc.upstream_status,
+        )
+        return {
+            "source": "wfp_vam",
+            "status": source_runs.STATUS_FAILED,
+            "run_key": run_key,
+            "attempt": attempt,
+            "error_class": exc.error_class,
+            "error_detail": exc.detail,
+            "upstream_status": exc.upstream_status,
+            "retry_attempts": exc.attempts,
+            "points": 0,
+        }
+    except Exception as exc:  # noqa: BLE001
+        error = source_runs.classify_exception(exc)
+        source_runs.finish_run(
+            run_key,
+            attempt,
+            source_runs.STATUS_INTERRUPTED,
+            error_class=error.error_class,
+            error_detail=error.detail,
+        )
+        return {
+            "source": "wfp_vam",
+            "status": source_runs.STATUS_INTERRUPTED,
+            "run_key": run_key,
+            "attempt": attempt,
+            "error_class": error.error_class,
+            "error_detail": error.detail,
+            "points": 0,
+        }
+
+
 def dtm_caseload_points(call_tool, iso3s: list[str], as_of_date: str) -> list[IndicatorPoint]:
     """IDP caseload per country via the DTM MCP `get_current_caseload` tool.
 
@@ -1134,11 +1374,22 @@ def main(argv: list[str] | None = None) -> int:
             print(result)
         return 0 if result.get("status") in {"ok", "empty", "blocked"} else 1
 
+    if args.source == "wfp_prices":
+        countries = tuple(c.strip().upper() for c in args.countries.split(",") if c.strip()) or None
+        result = run_wfp_prices_source(
+            countries=countries,
+            scheduled_for=args.scheduled_for,
+            force=args.force,
+            max_attempts=args.max_attempts,
+        )
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True, default=str))
+        else:
+            print(result)
+        return 0 if result.get("status") in {"ok", "empty", "blocked"} else 1
+
     if args.source == "hdx":
         points = hdx_displacement_points()
-    elif args.source == "wfp_prices":
-        countries = tuple(c.strip().upper() for c in args.countries.split(",") if c.strip()) or None
-        points = wfp_food_price_points(countries=countries)
     elif args.source == "unhcr":
         points = unhcr_displacement_points()
     elif args.source == "idmc":

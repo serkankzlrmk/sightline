@@ -20,6 +20,8 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 |---|---|---|---|---|---|
 | `reliefweb` | ReliefWeb | corpus | `RELIEFWEB_APPNAME` | 1000 req/day | Report corpus (SQLite + chunks) — the ingestion channel; `reports.source` stores the publishing org |
 | `hdx` | HDX (HAPI) | statistics | `HDX_APP_IDENTIFIER` | 10 req/min | Refugees, IDPs, funding, conflict, food, risk. Indicator cache: `hdx_idps_total`, `hdx_refugees_hosted`, `hdx_refugees_origin`, `hdx_returnees_total` (tier_1 stock, weekly). Per-source freshness windows: FTS 45d, HDX/DTM 420d (`DQ_SOURCE_STALE_DAYS`). |
+| `wfp_vam` | WFP VAM (via HDX HAPI) | statistics | `HDX_APP_IDENTIFIER` | 10 req/min (HDX HAPI) | Staple commodity market prices (`wfp_price_<commodity>_<currency>_<unit>`, tier_1 index, median across reporting markets); direct WFP DataBridges OAuth2 optional |
+| `calp_network` | CALP Network | reference | keyless | — (curated pack + ReliefWeb) | CVA Minimum Standards (2024), Glossary, MEB decision guidance (`skills/cva-targeting-market-rigor/references/`) |
 | `acled` | ACLED | statistics | `ACLED_EMAIL`+`ACLED_PASSWORD` | plan quota | Conflict events/fatalities |
 | `fts` | OCHA FTS | statistics | keyless | generous | Funding plans vs funded |
 | `unhcr` | UNHCR | statistics | `UNHCR_API_KEY` | key quota | Refugee statistics |
@@ -132,3 +134,17 @@ ledger already carries page indexes/cursors.
 
 Priority rule of thumb: **keyless and machine-readable first**, licensed second,
 scraping last (fragile and often disallowed).
+
+## Provider record — WFP VAM Market Prices (A06 Pilot)
+
+| Field | Specification |
+|---|---|
+| **Provider & license** | World Food Programme (WFP) VAM Market Monitor redistributed via OCHA HDX HAPI v2 (`CC BY-IGO` / HDX terms of use; attribution: *WFP VAM Market Monitor via HDX HAPI*). |
+| **Geography & grain** | Country-level (`country_iso3`, e.g. `SDN`) median across reporting sub-national markets (`admin1`/`admin2`/`market_name` retained in `meta.markets`, `meta.markets_reporting`, `meta.observations`). |
+| **Series identity & tier** | `tier_1_core`, `measure_type="index"`, canonical key `wfp_price_<commodity>_<currency>_<unit>` (e.g. `wfp_price_sorghum_sdg_3_kg`). Currency and unit are part of the key so `SDG/KG`, `USD/KG`, `SDG/3 KG`, and `SDG/90 KG` never collide on `indicator_points.UNIQUE`. |
+| **Dates & pagination** | HDX HAPI returns rows in ascending date order; adapters fetch a single capped country page (`limit=10000`) and select the newest `reference_period_end` (`period_start` and `period_end` stored in `meta`). |
+| **Cadence & budget** | Upstream WFP Market Monitor updates monthly; recommended scheduled ingest is **weekly** (not daily) respecting HDX HAPI's 10 req/min budget and 30s request timeout. Not enabled in the daily scheduler until weekly cadence is approved. |
+| **Credentials & rollback** | Reuses `HDX_APP_IDENTIFIER` (no secrets logged). Missing credentials or upstream outage record `status="failed"` in A04 `source_runs` while preserving the **last good observation** with its original `as_of_date`. Rollback disables `wfp_prices` independently without affecting FTS/HDX/UNHCR. |
+| **Revision & missing data** | Corrected upstream prices update the matching `(source, indicator, country_iso3, as_of_date)` row idempotently; rows with `price is None` or `price <= 0` are skipped (never coerced to `0`). Legacy `wfp_price_<commodity>` rows are migrated by `reconcile_wfp_price_series()`. |
+| **Read paths & citation** | Internal Chat tool `hdx_get_wfp_food_prices` and indicator store reader `query_indicators` (both surface `period_start`, `period_end`, `currency`, `unit`, `aggregation`, `markets_reporting`, `markets`, `resource_hdx_id`, and resolvable `source_url`). |
+| **Reuse vs. source-specific** | **Reusable:** A04 `source_runs` ledger (`begin_run`, `durable_page`, `call_with_retries`, `record_page`, `finish_run`), `indicator_points` tier/provenance contract, `query_indicators` provenance projection. **Source-specific:** HDX ascending-date `limit=10000` fetch, `(commodity, currency, unit)` key encoding, cross-market median aggregation. |
