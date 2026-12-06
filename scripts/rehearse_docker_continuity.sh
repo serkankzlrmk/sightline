@@ -215,6 +215,7 @@ DOCKER
     docker tag sightline-drill:sha-b "$repo:drill-web-previous"
     docker run -d --name sightline-mcp -e RELEASE_SHA="$SHA_A" sightline-drill:sha-a sleep infinity >/dev/null
     helper=deploy/full_role_release.sh
+    bash "$helper" capture
     bash "$helper" promote "$SHA_A" drill-current
     role_id=$(docker image inspect --format '{{.Id}}' "$role_image")
     web_id=$(docker image inspect --format '{{.Id}}' sightline-drill:sha-b)
