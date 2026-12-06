@@ -83,8 +83,12 @@ while :; do
       python -m datasources.ingest --source dtm \
         --countries "${DTM_INGEST_COUNTRIES:-AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN}" || dtm_rc=$?
       echo "[daily] dtm rc=$dtm_rc"
+      wfp_rc=0
+      python -m datasources.ingest --source wfp_prices \
+        --countries "${WFP_PRICES_INGEST_COUNTRIES:-SDN,YEM,SOM,SSD,ETH,AFG,SYR,COD,NGA,HTI}" || wfp_rc=$?
+      echo "[daily] wfp_prices rc=$wfp_rc"
       # Weekly quality aggregation runs AFTER the intended source runs so the
-      # artefact reflects this week's hdx/unhcr/idmc/dtm outcomes; a failed
+      # artefact reflects this week's hdx/unhcr/idmc/dtm/wfp_prices outcomes; a failed
       # fetch gate is counted in its exit code but never aborts the day.
       weekly_rc=0
       python scripts/weekly_quality_report.py --write || weekly_rc=$?
