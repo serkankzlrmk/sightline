@@ -64,3 +64,11 @@ jobs:
           else
             echo "✅ No secrets found in git history"
           fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependency vulnerability scan (pip-audit)
+        continue-on-error: true
+        run: |
+          pip install --quiet pip-audit
+          pip-audit -r requirements.txt --progress-spinner off

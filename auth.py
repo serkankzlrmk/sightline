@@ -16,6 +16,7 @@ import functools
 import hmac
 import logging
 import os
+import threading
 
 from flask import g, jsonify, request
 
@@ -25,14 +26,26 @@ _log = logging.getLogger(__name__)
 # Higher index = higher privilege.  Used by require_role(minimum=).
 ROLE_HIERARCHY = ["free", "premium", "admin"]
 
+_DEV_USER = {
+    "uid": "dev-local",
+    "email": "dev@localhost",
+    "name": "Dev User",
+    "admin": True,
+    "role": "admin",
+}
+
+_API_KEY_USER = {
+    "uid": "api-key",
+    "role": "admin",
+    "admin": True,
+}
+
 
 def _get_app_config():
     from config import config
 
     return config
 
-
-import threading
 
 _firebase_lock = threading.Lock()
 
@@ -165,8 +178,12 @@ def _resolve_role(decoded_token: dict) -> str:
         db_role = get_user_role_or_none(uid)
         if db_role is not None:
             return db_role
-    except Exception:
-        pass  # fall through to claims if DB read fails
+    except Exception as exc:
+        _log.warning(
+            "DB role lookup failed for uid=%s (%s); falling back to Firebase custom claims.",
+            uid,
+            exc,
+        )
 
     # 3. Firebase Custom Claims (legacy fallback)
     custom_claims = decoded_token.get("role", "")
@@ -243,33 +260,35 @@ def get_user_role(uid: str) -> str:
         return "free"
 
 
-def verify_firebase_token(token: str) -> dict:
+def verify_firebase_token(token: str, check_revoked: bool = False) -> dict:
     """Verify a Firebase ID token and return decoded claims.
 
-    Uses check_revoked=False to avoid clock-skew issues ("Token used too early").
-    Revocation is checked lazily instead.
+    Passes ``clock_skew_seconds=5`` to tolerate minor client/server clock drift
+    without blocking the request thread. Set ``check_revoked=True`` on
+    privileged/admin paths to reject revoked tokens immediately.
     """
     _firebase_app()
-    import time
-
     from firebase_admin import auth as firebase_auth
 
     try:
-        decoded = firebase_auth.verify_id_token(token, check_revoked=False)
-        return decoded
+        try:
+            return firebase_auth.verify_id_token(
+                token,
+                check_revoked=check_revoked,
+                clock_skew_seconds=5,
+            )
+        except TypeError:
+            # Safe fallback if a unit-test stub doesn't accept clock_skew_seconds.
+            return firebase_auth.verify_id_token(token, check_revoked=check_revoked)
+    except firebase_auth.RevokedIdTokenError as exc:
+        _log.warning("Firebase token revoked: %s", exc)
+        raise ValueError("Firebase token has been revoked.") from exc
     except firebase_auth.InvalidIdTokenError as exc:
-        err_msg = str(exc)
-        if "too early" in err_msg.lower():
-            import logging
-
-            logging.getLogger(__name__).warning("Clock skew detected — retrying token verify after short delay")
-            time.sleep(2)
-            decoded = firebase_auth.verify_id_token(token, check_revoked=False)
-            return decoded
-        raise ValueError("Invalid or expired Firebase token.")
+        _log.warning("Firebase token invalid: %s", exc)
+        raise ValueError("Invalid or expired Firebase token.") from exc
     except Exception as exc:
         _log.warning("Firebase token verification failed: %s", exc)
-        raise ValueError("Invalid or expired Firebase token.")
+        raise ValueError("Invalid or expired Firebase token.") from exc
 
 
 def current_uid() -> str:
@@ -278,6 +297,67 @@ def current_uid() -> str:
     if user:
         return str(user.get("uid", ""))
     return ""
+
+
+def _authenticate(
+    *,
+    optional: bool = False,
+    check_revoked: bool = False,
+    context: str = "auth",
+):
+    """Authenticate the current Flask request and populate ``g.current_user``.
+
+    Consolidates dev-mode bypass, legacy X-API-Key verification, Bearer token
+    extraction, Firebase ID token verification, and role resolution.
+
+    Returns ``None`` on success (or anonymous pass-through when ``optional=True``),
+    or a ``(Response, status_code)`` tuple when authentication fails.
+    """
+    # 1. Dev mode bypass (loopback-only)
+    if _dev_mode():
+        g.current_user = dict(_DEV_USER)
+        return None
+
+    # 2. Legacy API-key mode
+    api_key = _api_key()
+    if api_key:
+        provided = request.headers.get("X-API-Key", "")
+        if provided and hmac.compare_digest(provided, api_key):
+            g.current_user = dict(_API_KEY_USER)
+            return None
+        if not optional:
+            return jsonify({"error": "Invalid API key"}), 403
+        # No/invalid key on optional_auth: degrade to Bearer check / anonymous.
+
+    # 3. Firebase Bearer token
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        if optional:
+            g.current_user = None
+            return None
+        _log.debug("%s: no Bearer header for %s", context, request.path)
+        return jsonify({"error": "Missing Authorization: Bearer token"}), 401
+
+    token = auth_header[len("Bearer ") :].strip()
+    if not token:
+        if optional:
+            g.current_user = None
+            return None
+        _log.debug("%s: empty token for %s", context, request.path)
+        return jsonify({"error": "Empty token"}), 401
+
+    try:
+        decoded = verify_firebase_token(token, check_revoked=check_revoked)
+        decoded["role"] = _resolve_role(decoded)
+        g.current_user = decoded
+    except ValueError as exc:
+        if optional:
+            g.current_user = None
+            return None
+        _log.warning("%s: token verify failed for %s: %s", context, request.path, exc)
+        return jsonify({"error": "Authentication failed."}), 401
+
+    return None
 
 
 def require_auth(f):
@@ -292,47 +372,9 @@ def require_auth(f):
 
     @functools.wraps(f)
     def decorated(*args, **kwargs):
-        import logging
-
-        _log = logging.getLogger(__name__)
-
-        # Dev mode bypass — no Firebase SA file, no API key, SERVER_DEBUG=true
-        if _dev_mode():
-            g.current_user = {
-                "uid": "dev-local",
-                "email": "dev@localhost",
-                "name": "Dev User",
-                "admin": True,
-                "role": "admin",
-            }
-            return f(*args, **kwargs)
-
-        api_key = _api_key()
-
-        if api_key:
-            provided = request.headers.get("X-API-Key", "")
-            if not provided or not hmac.compare_digest(provided, api_key):
-                return jsonify({"error": "Invalid API key"}), 403
-            g.current_user = {"uid": "api-key", "role": "admin", "admin": True}
-            return f(*args, **kwargs)
-
-        auth_header = request.headers.get("Authorization", "")
-        if not auth_header.startswith("Bearer "):
-            _log.debug("require_auth: no Bearer header for %s", request.path)
-            return jsonify({"error": "Missing Authorization: Bearer ***"}), 401
-        token = auth_header[len("Bearer ") :].strip()
-        if not token:
-            _log.debug("require_auth: empty token for %s", request.path)
-            return jsonify({"error": "Empty token"}), 401
-        try:
-            decoded = verify_firebase_token(token)
-            # Resolve and attach role from Custom Claims / ADMIN_UIDS fallback
-            decoded["role"] = _resolve_role(decoded)
-            g.current_user = decoded
-        except ValueError as exc:
-            _log.warning("require_auth: token verify failed for %s: %s", request.path, exc)
-            return jsonify({"error": "Authentication failed."}), 401
-
+        err = _authenticate(optional=False, check_revoked=False, context="require_auth")
+        if err is not None:
+            return err
         return f(*args, **kwargs)
 
     return decorated
@@ -350,44 +392,7 @@ def optional_auth(f):
 
     @functools.wraps(f)
     def decorated(*args, **kwargs):
-        # Dev mode bypass
-        if _dev_mode():
-            g.current_user = {
-                "uid": "dev-local",
-                "email": "dev@localhost",
-                "name": "Dev User",
-                "admin": True,
-                "role": "admin",
-            }
-            return f(*args, **kwargs)
-
-        # Legacy API-key mode: honor X-API-Key like require_auth does, so
-        # key-bearing clients are not silently treated as anonymous here.
-        api_key = _api_key()
-        if api_key:
-            provided = request.headers.get("X-API-Key", "")
-            if provided and hmac.compare_digest(provided, api_key):
-                g.current_user = {"uid": "api-key", "role": "admin", "admin": True}
-                return f(*args, **kwargs)
-            # No/invalid key: fall through as anonymous (this decorator's
-            # contract — require_auth rejects, optional_auth degrades).
-
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[len("Bearer ") :].strip()
-            if token:
-                try:
-                    decoded = verify_firebase_token(token)
-                    decoded["role"] = _resolve_role(decoded)
-                    g.current_user = decoded
-                except ValueError:
-                    # Invalid token — proceed as anonymous (don't reject)
-                    g.current_user = None
-            else:
-                g.current_user = None
-        else:
-            g.current_user = None
-
+        _authenticate(optional=True, check_revoked=False, context="optional_auth")
         return f(*args, **kwargs)
 
     return decorated
@@ -398,57 +403,25 @@ def require_admin(f):
     Require admin access.
 
     - If SERVER_API_KEY is set:  X-API-Key must match (any valid key = admin).
-    - Otherwise:                  Firebase Bearer token required, role must be 'admin'.
+    - Otherwise:                  Firebase Bearer token required (with revocation check), role must be 'admin'.
     - Dev mode:                   bypassed as admin.
     Sets g.current_user = decoded Firebase claims with 'role' field.
     """
 
     @functools.wraps(f)
     def decorated(*args, **kwargs):
-        import logging
+        err = _authenticate(optional=False, check_revoked=True, context="require_admin")
+        if err is not None:
+            return err
 
-        _log = logging.getLogger(__name__)
-
-        # Dev mode bypass
-        if _dev_mode():
-            g.current_user = {
-                "uid": "dev-local",
-                "email": "dev@localhost",
-                "name": "Dev User",
-                "admin": True,
-                "role": "admin",
-            }
-            return f(*args, **kwargs)
-
-        api_key = _api_key()
-
-        if api_key:
-            provided = request.headers.get("X-API-Key", "")
-            if not provided or not hmac.compare_digest(provided, api_key):
-                return jsonify({"error": "Invalid API key"}), 403
-            g.current_user = {"uid": "api-key", "role": "admin", "admin": True}
-            return f(*args, **kwargs)
-
-        auth_header = request.headers.get("Authorization", "")
-        if not auth_header.startswith("Bearer "):
-            _log.debug("require_admin: no Bearer header for %s", request.path)
-            return jsonify({"error": "Missing Authorization: Bearer token"}), 401
-        token = auth_header[len("Bearer ") :].strip()
-        if not token:
-            _log.debug("require_admin: empty token for %s", request.path)
-            return jsonify({"error": "Empty token"}), 401
-        try:
-            decoded = verify_firebase_token(token)
-            decoded["role"] = _resolve_role(decoded)
-            g.current_user = decoded
-        except ValueError as exc:
-            _log.warning("require_admin: token verify failed for %s: %s", request.path, exc)
-            return jsonify({"error": "Authentication failed."}), 401
-
-        user_role = decoded.get("role", "free")
+        user = g.current_user or {}
+        user_role = user.get("role", "free")
         if user_role != "admin":
             _log.warning(
-                "require_admin: uid=%s role=%s not admin for %s", decoded.get("uid", ""), user_role, request.path
+                "require_admin: uid=%s role=%s not admin for %s",
+                user.get("uid", ""),
+                user_role,
+                request.path,
             )
             return jsonify({"error": "Admin access required"}), 403
 
@@ -471,57 +444,26 @@ def require_role(minimum: str):
     if minimum not in ROLE_HIERARCHY:
         raise ValueError(f"require_role: unknown role {minimum!r} — valid roles: {ROLE_HIERARCHY}")
     min_rank = _role_rank(minimum)
+    enforce_revocation = minimum == "admin"
 
     def decorator(f):
         @functools.wraps(f)
         def decorated(*args, **kwargs):
-            import logging
+            err = _authenticate(
+                optional=False,
+                check_revoked=enforce_revocation,
+                context=f"require_role({minimum})",
+            )
+            if err is not None:
+                return err
 
-            _log = logging.getLogger(__name__)
-
-            # Dev mode bypass — always treated as admin
-            if _dev_mode():
-                g.current_user = {
-                    "uid": "dev-local",
-                    "email": "dev@localhost",
-                    "name": "Dev User",
-                    "admin": True,
-                    "role": "admin",
-                }
-                return f(*args, **kwargs)
-
-            api_key = _api_key()
-
-            if api_key:
-                provided = request.headers.get("X-API-Key", "")
-                if not provided or not hmac.compare_digest(provided, api_key):
-                    return jsonify({"error": "Invalid API key"}), 403
-                g.current_user = {"uid": "api-key", "role": "admin", "admin": True}
-                return f(*args, **kwargs)
-
-            auth_header = request.headers.get("Authorization", "")
-            if not auth_header.startswith("Bearer "):
-                _log.debug("require_role(%s): no Bearer header for %s", minimum, request.path)
-                return jsonify({"error": "Missing Authorization: Bearer token"}), 401
-            token = auth_header[len("Bearer ") :].strip()
-            if not token:
-                _log.debug("require_role(%s): empty token for %s", minimum, request.path)
-                return jsonify({"error": "Empty token"}), 401
-            try:
-                decoded = verify_firebase_token(token)
-                decoded["role"] = _resolve_role(decoded)
-                g.current_user = decoded
-            except ValueError as exc:
-                _log.warning("require_role(%s): token verify failed for %s: %s", minimum, request.path, exc)
-                return jsonify({"error": "Authentication failed."}), 401
-
-            user_role = decoded.get("role", "free")
-            user_rank = _role_rank(user_role)
-            if user_rank < min_rank:
+            user = g.current_user or {}
+            user_role = user.get("role", "free")
+            if _role_rank(user_role) < min_rank:
                 _log.warning(
                     "require_role(%s): uid=%s role=%s insufficient for %s",
                     minimum,
-                    decoded.get("uid", ""),
+                    user.get("uid", ""),
                     user_role,
                     request.path,
                 )

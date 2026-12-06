@@ -57,8 +57,9 @@ opens the corpus `mode=ro` and contains no write path.
   as untrusted data in every response.
 - **Secrets**: environment file on the host (mode 600) and GitHub Actions
   secrets; no secret in the repository. BYOK keys encrypted with a master key.
-- **Supply chain**: pinned requirements, CI runs lint + 719 tests + build on every
-  push, images built in GitHub Actions, deploys serialized by a concurrency group.
+- **Supply chain**: partially pinned requirements (LangChain packages pinned; full
+  lockfile planned in Faz 3), CI runs lint + ~970+ tests + build on every push,
+  images built in GitHub Actions, deploys serialized by a concurrency group.
 - **Backups**: nightly host backup of the corpus, indicators, MCP state and .env;
   restore procedure documented in `docs/SRE_RUNBOOK.md`.
 - **Monitoring**: `/api/health` and `/mcp` 401 assertion every 15 minutes via

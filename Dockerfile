@@ -52,10 +52,10 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 WORKDIR /app
 
 # Install npm deps BEFORE copying code — package.json/lock changes are rare,
-# so this layer stays cached across deploys (avoids re-running npm install
+# so this layer stays cached across deploys (avoids re-running npm ci
 # on every commit; the pip layer above is already keyed on requirements.txt).
 COPY package.json package-lock.json ./
-RUN npm install --no-audit --no-fund
+RUN npm ci --no-audit --no-fund
 
 # Copy application code
 COPY . .
@@ -83,6 +83,17 @@ EXPOSE 8000
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --retries=3 --start-period=30s \
     CMD curl -sf http://localhost:5001/api/health || exit 1
+
+# Non-root USER migration prerequisite:
+# Production containers (sightline, sightline-daily-ingest, sightline-mcp in
+# .github/workflows/deploy.yml and deploy/full_role_release.sh) mount existing
+# root-owned Docker volumes (/app/data, /app/mcpdata, /app/output,
+# /app/reliefweb_chroma, /tmp/uv-cache, /tmp/npm-cache) and host files
+# (/opt/reliefagent/data/firebase-service-account.json). Flipping directly to
+# `USER sightline` without a coordinated host-side ownership migration
+# (`chown -R <uid>:<gid>` on volume `_data` dirs, readable mode on the Firebase
+# service account JSON, and rollback parity) risks PermissionError / SQLite
+# readonly-database failures on the VPS. Keep root until that migration runs.
 
 # Run with gunicorn (python -m for reliable module resolution)
 CMD ["python", "-m", "gunicorn", "-c", "deploy/gunicorn.conf.py", "server:app"]

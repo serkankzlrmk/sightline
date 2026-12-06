@@ -148,3 +148,21 @@ scraping last (fragile and often disallowed).
 | **Revision & missing data** | Corrected upstream prices update the matching `(source, indicator, country_iso3, as_of_date)` row idempotently; rows with `price is None` or `price <= 0` are skipped (never coerced to `0`). Legacy `wfp_price_<commodity>` rows are migrated by `reconcile_wfp_price_series()`. |
 | **Read paths & citation** | Internal Chat tool `hdx_get_wfp_food_prices` and indicator store reader `query_indicators` (both surface `period_start`, `period_end`, `currency`, `unit`, `aggregation`, `markets_reporting`, `markets`, `resource_hdx_id`, and resolvable `source_url`). |
 | **Reuse vs. source-specific** | **Reusable:** A04 `source_runs` ledger (`begin_run`, `durable_page`, `call_with_retries`, `record_page`, `finish_run`), `indicator_points` tier/provenance contract, `query_indicators` provenance projection. **Source-specific:** HDX ascending-date `limit=10000` fetch, `(commodity, currency, unit)` key encoding, cross-market median aggregation. |
+
+## Data License & Redistribution Matrix
+
+> **Important:** Sightline's code license (AGPL-3.0 / commercial dual license) applies only to Sightline's software and **does not override** upstream data licenses or redistribution terms. Downstream users and deployments remain responsible for complying with each provider's attribution, non-commercial, and redistribution requirements.
+
+| Source | Upstream License / Terms | Attribution Required | Redistribution / Commercial Notes |
+|---|---|---|---|
+| **ReliefWeb** | CC BY 4.0 (OCHA API/metadata); individual reports keep publisher license | Yes (`reports.source` + ReliefWeb URL) | Metadata openly redistributable; verify original publisher terms for full-text reuse |
+| **HDX HAPI / WFP VAM** | CC BY-IGO (HDX Terms of Use; WFP VAM Market Monitor via HDX HAPI) | Yes (*WFP VAM Market Monitor via HDX HAPI*) | Open redistribution permitted under CC BY-IGO with attribution |
+| **OCHA FTS** | CC BY-IGO / UN OCHA Open Data Terms | Yes (*OCHA Financial Tracking Service*) | Open redistribution permitted with attribution |
+| **UNHCR** | CC BY 4.0 (UNHCR Refugee Data Finder / Population Statistics) | Yes (*UNHCR*) | Open redistribution permitted with attribution |
+| **IDMC** | CC BY 4.0 / IDMC GIDD Terms of Use | Yes (*Internal Displacement Monitoring Centre*) | Open redistribution permitted with attribution |
+| **IOM DTM** | CC BY-IGO / IOM DTM Terms of Use | Yes (*IOM Displacement Tracking Matrix*) | Open redistribution with attribution; honour dataset-level sensitivity caveats |
+| **ACLED** | ACLED Terms of Use (non-commercial / research by default) | Yes (*ACLED*) | **Restricted:** commercial use and bulk redistribution require a separate ACLED license |
+| **GDACS** | Public domain / EU JRC & UN OCHA open alert feeds | Recommended (*GDACS*) | Open redistribution permitted; early-warning telemetry requires verification |
+| **World Bank** | CC BY 4.0 (World Bank Open Data Terms of Use) | Yes (*World Bank*) | Open redistribution permitted with attribution |
+| **CALP Network** | CC BY-NC / CALP Network publication terms (per-document) | Yes (*CALP Network*) | Humanitarian/non-commercial reference use; verify terms before commercial redistribution |
+
