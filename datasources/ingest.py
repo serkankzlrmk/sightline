@@ -698,6 +698,88 @@ def _slugify_commodity(name: str) -> str:
     return slug[:40] or "commodity"
 
 
+def _slugify_unit_token(text: str, max_len: int = 20) -> str:
+    import re
+
+    slug = re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")
+    return slug[:max_len] or "unit"
+
+
+def wfp_price_indicator_key(commodity: str, currency: str, unit: str) -> str:
+    """Canonical series key including commodity, currency, and unit.
+
+    `indicator_points` enforces UNIQUE(source, indicator, country_iso3, admin_pcode,
+    round, as_of_date) without `unit`, so currency and unit must be part of the
+    indicator identity to prevent SDG/KG and USD/KG (or 3 KG and 90 KG) from
+    overwriting each other.
+    """
+    c_slug = _slugify_commodity(commodity)
+    cur_slug = _slugify_unit_token(currency or "local", max_len=10)
+    u_slug = _slugify_unit_token(unit or "unit", max_len=20)
+    return f"wfp_price_{c_slug}_{cur_slug}_{u_slug}"
+
+
+def reconcile_wfp_price_series(conn=None) -> dict:
+    """Migrate legacy `wfp_vam` rows whose indicator key omitted currency/unit.
+
+    Idempotent: rows already using `wfp_price_<commodity>_<currency>_<unit>` are
+    untouched. If a canonical row already exists for the same key/date, the stale
+    legacy row is removed without overwriting the newer canonical observation.
+    """
+    import json as _json
+
+    from datasources.indicators import _connect
+
+    owns_conn = conn is None
+    conn = conn or _connect()
+    migrated = 0
+    deduped = 0
+    try:
+        rows = conn.execute(
+            "SELECT id, indicator, country_iso3, admin_pcode, round, as_of_date, unit, meta "
+            "FROM indicator_points WHERE source = 'wfp_vam'"
+        ).fetchall()
+        with conn:
+            for r in rows:
+                try:
+                    meta = _json.loads(r["meta"] or "{}")
+                except ValueError:
+                    meta = {}
+                commodity = str(meta.get("commodity") or "").strip()
+                currency = str(meta.get("currency") or "").strip()
+                unit = str(meta.get("unit") or "").strip()
+                if (not currency or not unit) and "/" in str(r["unit"] or ""):
+                    cur_part, unit_part = str(r["unit"]).split("/", 1)
+                    currency = currency or cur_part.strip()
+                    unit = unit or unit_part.strip()
+                if not commodity and str(r["indicator"]).startswith("wfp_price_"):
+                    commodity = str(r["indicator"])[len("wfp_price_") :]
+                if not (commodity and currency and unit):
+                    continue
+                canonical = wfp_price_indicator_key(commodity, currency, unit)
+                if r["indicator"] == canonical:
+                    continue
+                existing = conn.execute(
+                    "SELECT id FROM indicator_points "
+                    "WHERE source = 'wfp_vam' AND indicator = ? AND country_iso3 = ? "
+                    "AND admin_pcode = ? AND round = ? AND as_of_date = ?",
+                    (canonical, r["country_iso3"], r["admin_pcode"], r["round"], r["as_of_date"]),
+                ).fetchone()
+                if existing is not None:
+                    conn.execute("DELETE FROM indicator_points WHERE id = ?", (r["id"],))
+                    deduped += 1
+                else:
+                    conn.execute(
+                        "UPDATE indicator_points SET indicator = ? WHERE id = ?",
+                        (canonical, r["id"]),
+                    )
+                    migrated += 1
+    finally:
+        if owns_conn:
+            conn.close()
+    return {"migrated": migrated, "deduped": deduped}
+
+
 def wfp_food_price_points(
     countries: tuple[str, ...] | None = None,
     client=None,
@@ -705,9 +787,11 @@ def wfp_food_price_points(
 ) -> list[IndicatorPoint]:
     """WFP VAM staple food prices from HDX HAPI as tier_1 `index` points.
 
-    Takes the newest `reference_period_end` per country, groups market rows by
-    `(commodity_name, currency_code, unit)` so currencies/units are never mixed,
-    and records the median price across reporting markets.
+    Uses a single capped country request (`limit=10000`, matching HDX HAPI's
+    ascending-order behavior), takes the newest `reference_period_end` per
+    country, groups market rows by `(commodity_name, currency_code, unit)` with
+    currency+unit encoded in the indicator key so series never collide, and
+    records the median price across reporting markets.
     """
     from statistics import median
 
@@ -726,7 +810,7 @@ def wfp_food_price_points(
 
     points: list[IndicatorPoint] = []
     for code in countries:
-        result = client.get_food_prices_sync(location_code=code, limit=1000)
+        result = client.get_food_prices_sync(location_code=code, limit=10000)
         if not getattr(result, "success", False):
             continue
         raw_data = result.data or []
@@ -741,6 +825,10 @@ def wfp_food_price_points(
 
         grouped: dict[tuple[str, str, str], list[float]] = {}
         markets_by_group: dict[tuple[str, str, str], set[str]] = {}
+        starts_by_group: dict[tuple[str, str, str], set[str]] = {}
+        price_types_by_group: dict[tuple[str, str, str], set[str]] = {}
+        resources_by_group: dict[tuple[str, str, str], set[str]] = {}
+
         for r in rows:
             if str(r.get("reference_period_end") or "")[:10] != latest:
                 continue
@@ -755,14 +843,31 @@ def wfp_food_price_points(
             market = str(r.get("market_name") or "").strip()
             if market:
                 markets_by_group.setdefault(key, set()).add(market)
+            p_start = str(r.get("reference_period_start") or "")[:10]
+            if p_start:
+                starts_by_group.setdefault(key, set()).add(p_start)
+            p_type = str(r.get("price_type") or "").strip()
+            if p_type:
+                price_types_by_group.setdefault(key, set()).add(p_type)
+            res_id = str(r.get("resource_hdx_id") or "").strip()
+            if res_id:
+                resources_by_group.setdefault(key, set()).add(res_id)
 
-        # Keep the most widely monitored commodities first (highest market count).
-        ranked = sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0][0]))[:max_commodities]
-        for (commodity, currency, unit), values in ranked:
+        # Deterministic ranking: observation count desc, then (commodity, currency, unit) asc.
+        ranked = sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0][0], kv[0][1], kv[0][2]))[:max_commodities]
+        for key, values in ranked:
+            commodity, currency, unit = key
+            markets = sorted(markets_by_group.get(key, ()))
+            starts = sorted(starts_by_group.get(key, ()))
+            res_ids = sorted(resources_by_group.get(key, ()))
+            source_url = (
+                f"https://hapi.humdata.org/api/v2/food-security-nutrition-poverty/food-prices-market-monitor"
+                f"?location_code={code}"
+            )
             points.append(
                 IndicatorPoint(
                     source="wfp_vam",
-                    indicator=f"wfp_price_{_slugify_commodity(commodity)}",
+                    indicator=wfp_price_indicator_key(commodity, currency, unit),
                     country_iso3=code,
                     measure_type="index",
                     value=round(float(median(values)), 4),
@@ -773,9 +878,15 @@ def wfp_food_price_points(
                         "commodity": commodity,
                         "currency": currency,
                         "unit": unit,
-                        "markets_reporting": len(markets_by_group.get((commodity, currency, unit), ())),
+                        "aggregation": "median_across_markets",
+                        "period_start": starts[0] if starts else latest,
+                        "period_end": latest,
+                        "price_types": sorted(price_types_by_group.get(key, ())),
+                        "markets_reporting": len(markets),
+                        "markets": markets[:15],
                         "observations": len(values),
-                        "source_url": "https://hapi.humdata.org/docs",
+                        "resource_hdx_id": res_ids[0] if res_ids else "",
+                        "source_url": source_url,
                         "note": "WFP VAM Market Monitor median price via HDX HAPI",
                     },
                 )

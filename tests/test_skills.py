@@ -307,12 +307,13 @@ def test_wfp_food_prices_adapter_and_tool(monkeypatch):
     pts = wfp_food_price_points(countries=("SDN",), client=_FakeHDX())
     assert len(pts) == 2
     by_ind = {p.indicator: p for p in pts}
-    assert by_ind["wfp_price_sorghum"].value == 1500.0
-    assert by_ind["wfp_price_sorghum"].as_of_date == "2026-10-31"
-    assert by_ind["wfp_price_sorghum"].source == "wfp_vam"
-    assert by_ind["wfp_price_sorghum"].source_tier == "tier_1_core"
-    assert by_ind["wfp_price_sorghum"].unit == "SDG/KG"
-    assert by_ind["wfp_price_sorghum"].meta["markets_reporting"] == 2
+    assert by_ind["wfp_price_sorghum_sdg_kg"].value == 1500.0
+    assert by_ind["wfp_price_sorghum_sdg_kg"].as_of_date == "2026-10-31"
+    assert by_ind["wfp_price_sorghum_sdg_kg"].source == "wfp_vam"
+    assert by_ind["wfp_price_sorghum_sdg_kg"].source_tier == "tier_1_core"
+    assert by_ind["wfp_price_sorghum_sdg_kg"].unit == "SDG/KG"
+    assert by_ind["wfp_price_sorghum_sdg_kg"].meta["markets_reporting"] == 2
+    assert by_ind["wfp_price_sorghum_sdg_kg"].meta["aggregation"] == "median_across_markets"
 
     assert any(t.name == "hdx_get_wfp_food_prices" for t in hdx_tools.HDX_TOOLS)
     monkeypatch.setattr(hdx_tools, "get_hdx_client", lambda: _FakeHDX())
@@ -320,5 +321,176 @@ def test_wfp_food_prices_adapter_and_tool(monkeypatch):
     parsed = json.loads(raw)
     assert parsed["tier"] == "tier_1_core"
     assert parsed["source"].startswith("WFP VAM")
+    assert parsed["latest_period_end"] == "2026-10-31"
     assert parsed["count"] == 1
     assert parsed["data"][0]["commodity_name"] == "Wheat flour"
+    assert parsed["series_summary"][0]["median_price"] == 2500.0
+
+
+def test_wfp_price_series_identity_reverse_order_correction_and_reconcile(tmp_path, monkeypatch):
+    """A06 defect regression: same country/commodity/date with different currency or unit
+    must never overwrite each other across forward, reverse, repeat, or corrected ingests."""
+    from types import SimpleNamespace
+
+    from datasources import indicators as ind_mod
+    from datasources.ingest import reconcile_wfp_price_series, wfp_food_price_points
+    from reliefweb_api.indicator_tools import query_indicators
+
+    db_file = tmp_path / "indicators_a06.db"
+    ind_mod.configure(str(db_file))
+    try:
+        fixture_rows = [
+            # Currency 1: SDG / KG
+            {
+                "commodity_name": "Sorghum",
+                "currency_code": "SDG",
+                "unit": "KG",
+                "price": 4800.0,
+                "price_type": "Retail",
+                "market_name": "Kassala",
+                "reference_period_start": "2026-10-15T00:00:00",
+                "reference_period_end": "2026-11-14T23:59:59",
+                "resource_hdx_id": "502190c6-0d3d-4b84-977e-ef062f053662",
+            },
+            # Currency 2: USD / KG (same country, commodity, date)
+            {
+                "commodity_name": "Sorghum",
+                "currency_code": "USD",
+                "unit": "KG",
+                "price": 1.85,
+                "price_type": "Retail",
+                "market_name": "Port Sudan",
+                "reference_period_start": "2026-10-15T00:00:00",
+                "reference_period_end": "2026-11-14T23:59:59",
+                "resource_hdx_id": "502190c6-0d3d-4b84-977e-ef062f053662",
+            },
+            # Unit size 2: SDG / 3 KG (two markets -> median)
+            {
+                "commodity_name": "Sorghum",
+                "currency_code": "SDG",
+                "unit": "3 KG",
+                "price": 14000.0,
+                "price_type": "Retail",
+                "market_name": "Al Fashir",
+                "reference_period_start": "2026-10-15T00:00:00",
+                "reference_period_end": "2026-11-14T23:59:59",
+                "resource_hdx_id": "502190c6-0d3d-4b84-977e-ef062f053662",
+            },
+            {
+                "commodity_name": "Sorghum",
+                "currency_code": "SDG",
+                "unit": "3 KG",
+                "price": 15250.0,
+                "price_type": "Retail",
+                "market_name": "Kosti",
+                "reference_period_start": "2026-10-15T00:00:00",
+                "reference_period_end": "2026-11-14T23:59:59",
+                "resource_hdx_id": "502190c6-0d3d-4b84-977e-ef062f053662",
+            },
+            # Unit size 3: SDG / 90 KG
+            {
+                "commodity_name": "Sorghum",
+                "currency_code": "SDG",
+                "unit": "90 KG",
+                "price": 410000.0,
+                "price_type": "Wholesale",
+                "market_name": "El Obeid",
+                "reference_period_start": "2026-10-15T00:00:00",
+                "reference_period_end": "2026-11-14T23:59:59",
+                "resource_hdx_id": "502190c6-0d3d-4b84-977e-ef062f053662",
+            },
+            # Missing / invalid observations must be skipped cleanly
+            {
+                "commodity_name": "Sorghum",
+                "currency_code": "SDG",
+                "unit": "KG",
+                "price": None,
+                "market_name": "MissingPriceMarket",
+                "reference_period_end": "2026-11-14T23:59:59",
+            },
+            {
+                "commodity_name": "Sorghum",
+                "currency_code": "SDG",
+                "unit": "KG",
+                "price": 0,
+                "market_name": "ZeroPriceMarket",
+                "reference_period_end": "2026-11-14T23:59:59",
+            },
+        ]
+
+        class _FakeClient:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def get_food_prices_sync(self, location_code=None, limit=10000):
+                return SimpleNamespace(success=True, data=list(self._rows))
+
+        # 1. Forward ingest
+        pts_fwd = wfp_food_price_points(countries=("SDN",), client=_FakeClient(fixture_rows))
+        res_fwd = ind_mod.store_points(pts_fwd)
+        assert res_fwd["stored"] == 4 and res_fwd["skipped"] == 0
+
+        # 2. Reverse-order repeat ingest — all 4 series & values survive, zero duplicates
+        pts_rev = wfp_food_price_points(countries=("SDN",), client=_FakeClient(list(reversed(fixture_rows))))
+        res_rev = ind_mod.store_points(pts_rev)
+        assert res_rev["stored"] == 4
+
+        stored_rows = ind_mod.latest(country_iso3="SDN", source="wfp_vam")
+        by_key = {r["indicator"]: r for r in stored_rows}
+        assert set(by_key.keys()) == {
+            "wfp_price_sorghum_sdg_kg",
+            "wfp_price_sorghum_usd_kg",
+            "wfp_price_sorghum_sdg_3_kg",
+            "wfp_price_sorghum_sdg_90_kg",
+        }
+        assert by_key["wfp_price_sorghum_sdg_kg"]["value"] == 4800.0
+        assert by_key["wfp_price_sorghum_usd_kg"]["value"] == 1.85
+        assert by_key["wfp_price_sorghum_sdg_3_kg"]["value"] == 14625.0
+        assert by_key["wfp_price_sorghum_sdg_90_kg"]["value"] == 410000.0
+
+        # 3. Correction to one existing series (SDG/3 KG) updates only that series
+        corrected = [dict(r) for r in fixture_rows]
+        corrected[2]["price"] = 15000.0
+        corrected[3]["price"] = 16000.0
+        ind_mod.store_points(wfp_food_price_points(countries=("SDN",), client=_FakeClient(corrected)))
+        after_corr = {r["indicator"]: r["value"] for r in ind_mod.latest(country_iso3="SDN", source="wfp_vam")}
+        assert after_corr["wfp_price_sorghum_sdg_3_kg"] == 15500.0
+        assert after_corr["wfp_price_sorghum_usd_kg"] == 1.85
+        assert after_corr["wfp_price_sorghum_sdg_kg"] == 4800.0
+
+        # 4. Legacy row reconciliation
+        ind_mod.store_points(
+            [
+                ind_mod.IndicatorPoint(
+                    source="wfp_vam",
+                    indicator="wfp_price_millet",
+                    country_iso3="SDN",
+                    measure_type="index",
+                    value=3200.0,
+                    unit="SDG/KG",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-10-31",
+                    meta={"commodity": "Millet", "currency": "SDG", "unit": "KG"},
+                )
+            ]
+        )
+        rec = reconcile_wfp_price_series()
+        assert rec["migrated"] == 1
+        migrated_keys = {r["indicator"] for r in ind_mod.latest(country_iso3="SDN", source="wfp_vam")}
+        assert "wfp_price_millet_sdg_kg" in migrated_keys
+        assert "wfp_price_millet" not in migrated_keys
+
+        # 5. Agent read path (query_indicators) surfaces period, currency, unit, markets & source_url
+        q_raw = query_indicators.invoke({"country_iso3": "SDN", "tier": "tier_1_core", "limit": 20})
+        q_data = json.loads(q_raw)
+        assert q_data["ok"] is True
+        sorghum_3kg = next(p for p in q_data["points"] if p["indicator"] == "wfp_price_sorghum_sdg_3_kg")
+        assert sorghum_3kg["value"] == 15500.0
+        assert sorghum_3kg["unit"] == "SDG/3 KG"
+        assert sorghum_3kg["provenance"]["period_start"] == "2026-10-15"
+        assert sorghum_3kg["provenance"]["period_end"] == "2026-11-14"
+        assert sorghum_3kg["provenance"]["markets_reporting"] == 2
+        assert sorghum_3kg["provenance"]["markets"] == ["Al Fashir", "Kosti"]
+        assert "hapi.humdata.org" in sorghum_3kg["provenance"]["source_url"]
+    finally:
+        ind_mod.configure("")

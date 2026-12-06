@@ -21,23 +21,46 @@ logger = logging.getLogger(__name__)
 _MAX_ROWS = 50
 
 
+_META_PROVENANCE_KEYS = (
+    "commodity",
+    "currency",
+    "aggregation",
+    "period_start",
+    "period_end",
+    "markets_reporting",
+    "markets",
+    "observations",
+    "resource_hdx_id",
+    "source_url",
+)
+
+
 def _compact(rows: list[dict]) -> list[dict]:
     out = []
     for r in rows:
-        out.append(
-            {
-                "source": r.get("source"),
-                "indicator": r.get("indicator"),
-                "country_iso3": r.get("country_iso3"),
-                "admin_pcode": r.get("admin_pcode") or None,
-                "tier": r.get("source_tier"),
-                "measure_type": r.get("measure_type"),
-                "as_of_date": r.get("as_of_date"),
-                "round": r.get("round") or None,
-                "value": r.get("value"),
-                "unit": r.get("unit"),
-            }
-        )
+        item = {
+            "source": r.get("source"),
+            "indicator": r.get("indicator"),
+            "country_iso3": r.get("country_iso3"),
+            "admin_pcode": r.get("admin_pcode") or None,
+            "tier": r.get("source_tier"),
+            "measure_type": r.get("measure_type"),
+            "as_of_date": r.get("as_of_date"),
+            "round": r.get("round") or None,
+            "value": r.get("value"),
+            "unit": r.get("unit"),
+        }
+        raw_meta = r.get("meta")
+        meta = raw_meta if isinstance(raw_meta, dict) else {}
+        if isinstance(raw_meta, str) and raw_meta.strip().startswith("{"):
+            try:
+                meta = json.loads(raw_meta)
+            except ValueError:
+                meta = {}
+        prov = {k: meta[k] for k in _META_PROVENANCE_KEYS if meta.get(k) not in (None, "", [])}
+        if prov:
+            item["provenance"] = prov
+        out.append(item)
     return out
 
 

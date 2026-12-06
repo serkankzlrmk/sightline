@@ -264,48 +264,103 @@ def hdx_get_conflict_events(country_code: str, limit: int = 10) -> str:
 def hdx_get_wfp_food_prices(country_code: str, commodity: str = "", limit: int = 20) -> str:
     """Get WFP VAM market food prices from HDX HAPI for a specific country.
 
-    Returns market-level commodity prices (local currency and/or USD), units,
-    market names, and reference period dates from the World Food Programme
-    Market Monitor. Use for food security, inflation, MEB, and CVA market
-    feasibility analysis.
+    Returns the latest reported period's market-level commodity prices (local
+    currency and/or USD), units, market coverage, median/min/max summary per
+    (commodity, currency, unit) series, and verifiable HDX HAPI / WFP citations.
+    Use for food security, inflation, MEB, and CVA market feasibility analysis.
 
     Args:
         country_code: ISO 3166-1 alpha-3 country code (e.g., 'SDN', 'YEM', 'SYR', 'AFG')
         commodity: Optional commodity name filter (e.g., 'wheat', 'sorghum', 'rice', 'oil')
-        limit: Maximum number of records to return (default 20, max 100)
+        limit: Maximum number of raw market rows to return (default 20, max 100)
     """
+    from statistics import median
+
     hdx = get_hdx_client()
     if not hdx:
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
     try:
-        fetch_limit = min(max(limit, 1), 100)
-        if commodity:
-            fetch_limit = min(max(fetch_limit * 3, 50), 100)
-        result = hdx.get_food_prices_sync(location_code=country_code.upper(), limit=fetch_limit)
+        iso3 = country_code.upper()
+        # HDX HAPI returns rows in ascending date order; a single capped country
+        # request (limit=10000) is required to reach the latest reference period.
+        result = hdx.get_food_prices_sync(location_code=iso3, limit=10000)
         if not result.success:
             return _hdx_result_to_json(result)
-        rows = result.data if isinstance(result.data, list) else []
+        rows = [r for r in (result.data if isinstance(result.data, list) else []) if isinstance(r, dict)]
         if commodity:
             needle = commodity.strip().lower()
             rows = [
                 r
                 for r in rows
-                if isinstance(r, dict)
-                and (
-                    needle in str(r.get("commodity_name") or "").lower()
-                    or needle in str(r.get("commodity_category") or "").lower()
-                )
+                if needle in str(r.get("commodity_name") or "").lower()
+                or needle in str(r.get("commodity_category") or "").lower()
             ]
-        rows = rows[: min(max(limit, 1), 100)]
+        latest_end = max((str(r.get("reference_period_end") or "")[:10] for r in rows), default="")
+        latest_rows = (
+            [r for r in rows if str(r.get("reference_period_end") or "")[:10] == latest_end] if latest_end else rows
+        )
+
+        # Build per-(commodity, currency, unit) summary without mixing currencies/units.
+        grouped: dict[tuple[str, str, str], list[dict]] = {}
+        for r in latest_rows:
+            price = r.get("price")
+            if price is None:
+                continue
+            try:
+                p_val = float(price)
+            except (TypeError, ValueError):
+                continue
+            if p_val <= 0:
+                continue
+            key = (
+                str(r.get("commodity_name") or "").strip(),
+                str(r.get("currency_code") or "LOCAL").strip().upper(),
+                str(r.get("unit") or "unit").strip(),
+            )
+            grouped.setdefault(key, []).append(r)
+
+        series_summary = []
+        for (comm, cur, unit), grp in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            prices = [float(x["price"]) for x in grp]
+            markets = sorted({str(x.get("market_name") or "").strip() for x in grp if x.get("market_name")})
+            starts = sorted(
+                {str(x.get("reference_period_start") or "")[:10] for x in grp if x.get("reference_period_start")}
+            )
+            res_ids = sorted({str(x.get("resource_hdx_id") or "").strip() for x in grp if x.get("resource_hdx_id")})
+            series_summary.append(
+                {
+                    "commodity": comm,
+                    "currency": cur,
+                    "unit": unit,
+                    "aggregation": "median_across_markets",
+                    "median_price": round(float(median(prices)), 4),
+                    "min_price": round(min(prices), 4),
+                    "max_price": round(max(prices), 4),
+                    "period_start": starts[0] if starts else latest_end,
+                    "period_end": latest_end,
+                    "price_types": sorted({str(x.get("price_type") or "").strip() for x in grp if x.get("price_type")}),
+                    "markets_reporting": len(markets),
+                    "markets": markets[:15],
+                    "observations": len(prices),
+                    "resource_hdx_id": res_ids[0] if res_ids else "",
+                }
+            )
+
+        out_rows = latest_rows[: min(max(limit, 1), 100)]
         return json.dumps(
             {
                 "source": "WFP VAM Market Monitor (via HDX HAPI)",
-                "source_url": "https://hapi.humdata.org/docs",
+                "source_url": (
+                    f"https://hapi.humdata.org/api/v2/food-security-nutrition-poverty/food-prices-market-monitor"
+                    f"?location_code={iso3}"
+                ),
                 "tier": "tier_1_core",
-                "country_code": country_code.upper(),
+                "country_code": iso3,
                 "commodity_filter": commodity or None,
-                "count": len(rows),
-                "data": rows,
+                "latest_period_end": latest_end or None,
+                "series_summary": series_summary,
+                "count": len(out_rows),
+                "data": out_rows,
             },
             ensure_ascii=False,
             default=str,
