@@ -278,8 +278,9 @@ function updateMapMarkers() {
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
 
     const level = currentAlerts(c)[0]?.alert_level;
-    let color = gdacsColors[level] || '#8493a5';
-    let sevClass = level === 'Red' ? 'severity-high' : level === 'Orange' ? 'severity-medium' : '';
+    // Color hierarchy: Red alert > Orange alert > Chronic high crisis > Green alert > Monitored
+    let color = gdacsColors[level] || (c.severity === 'high' ? '#eab308' : '#8493a5');
+    let sevClass = level === 'Red' ? 'severity-high' : (level === 'Orange' || c.severity === 'high') ? 'severity-medium' : '';
     let extraStyle = '';
 
     if (mapIndicatorLayer) {
@@ -565,6 +566,19 @@ function renderCrisisPanelContent(bodyEl, crisis, isAuthed, color, sevLabels) {
       html += `<div class="crisis-meta"><span class="crisis-meta-item" style="color:var(--text-muted);">No observation stored (not zero)</span></div>`;
     }
     html += `</div>`;
+  }
+  if (crisis.live_hazards && crisis.live_hazards.length > 0) {
+    html += `<div class="country-card-section"><div class="country-card-section-title">Live Hazard &amp; Climate Signals (Telemetry)</div>`;
+    html += `<div class="country-card-reports">`;
+    crisis.live_hazards.slice(0, 4).forEach(h => {
+      const src = String(h.source || '').toUpperCase();
+      const sev = String(h.severity || '');
+      const link = h.url
+        ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.title || '')}</a>`
+        : `<span>${esc(h.title || '')}</span>`;
+      html += `<div class="country-card-report">${link}<span class="country-card-report-meta">${esc(src)} · ${esc(sev)} · ${esc(h.event_date || '')} · awaiting field verification</span></div>`;
+    });
+    html += `</div></div>`;
   }
   if (crisis.themes && crisis.themes.length) {
     html += `<div class="crisis-themes">${crisis.themes.map(t => `<span class="crisis-theme-tag">${esc(t)}</span>`).join('')}</div>`;

@@ -1,0 +1,495 @@
+"""
+datasources/hazards.py — Keyless live hazard & climate event store (GDACS + NASA EONET + USGS).
+
+Stores active global disaster and climate events in `indicators.db` (`live_hazards`
+table) so the Country Map, Chat agent, and MCP server all read the exact same
+verified, cached SQLite snapshot in milliseconds without hammering upstream APIs.
+
+All three feeds are 100% keyless and free:
+  - GDACS RSS (`https://www.gdacs.org/xml/rss.xml`): Red / Orange / Green disasters
+  - NASA EONET v3 (`https://eonet.gsfc.nasa.gov/api/v3/events`): live climate & natural events
+  - USGS Earthquake GeoJSON (`https://earthquake.usgs.gov/fdsnws/event/1/query`): M5.0+ quakes
+
+Every stored row carries `source_tier = "tier_3_telemetry"` (live operational
+signals — awaiting field verification), never blended with Tier-1 core counts.
+
+CLI:
+    python -m datasources.hazards --refresh
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import math
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+
+import datasources.indicators as _ind
+
+logger = logging.getLogger(__name__)
+
+_SEVERITY_RANK = {"Red": 0, "Orange": 1, "Green": 2}
+
+_EONET_URL = "https://eonet.gsfc.nasa.gov/api/v3/events"
+_USGS_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
+
+_GDACS_TYPE_MAP = {
+    "EQ": "earthquake",
+    "FL": "flood",
+    "TC": "cyclone",
+    "WF": "wildfire",
+    "VO": "volcano",
+    "DR": "drought",
+}
+
+_EONET_CAT_MAP = {
+    "wildfires": "wildfire",
+    "severeStorms": "severe_storm",
+    "floods": "flood",
+    "drought": "drought",
+    "volcanoes": "volcano",
+    "earthquakes": "earthquake",
+    "tempExtremes": "extreme_temperature",
+    "dustHaze": "dust_storm",
+    "landslides": "landslide",
+}
+
+
+def _ensure_hazards_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS live_hazards (
+            event_key    TEXT PRIMARY KEY,
+            source       TEXT NOT NULL,
+            source_tier  TEXT NOT NULL DEFAULT 'tier_3_telemetry',
+            hazard_type  TEXT NOT NULL,
+            severity     TEXT NOT NULL,
+            country_iso3 TEXT NOT NULL DEFAULT '',
+            country_name TEXT NOT NULL DEFAULT '',
+            lat          REAL,
+            lng          REAL,
+            title        TEXT NOT NULL,
+            url          TEXT NOT NULL DEFAULT '',
+            event_date   TEXT NOT NULL DEFAULT '',
+            expires_at   TEXT NOT NULL DEFAULT '',
+            fetched_at   TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_live_hazards_iso3 ON live_hazards(country_iso3)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_live_hazards_expires ON live_hazards(expires_at)")
+    conn.commit()
+
+
+def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _match_country_by_coords(lat: float | None, lng: float | None, max_km: float = 500.0) -> tuple[str, str]:
+    """Return `(country_name, iso3)` for the nearest monitored country within `max_km`."""
+    if lat is None or lng is None:
+        return "", ""
+    try:
+        from sitrep.countries import _COUNTRY_TO_ISO3, COUNTRY_COORDS
+    except Exception:  # noqa: BLE001
+        return "", ""
+
+    best_name = ""
+    best_dist = max_km
+    for name, coords in COUNTRY_COORDS.items():
+        clat, clng = coords.get("lat"), coords.get("lng")
+        if clat is None or clng is None:
+            continue
+        d = _haversine_km(lat, lng, float(clat), float(clng))
+        if d < best_dist:
+            best_dist = d
+            best_name = name
+    if not best_name:
+        return "", ""
+    return best_name, _COUNTRY_TO_ISO3.get(best_name, "")
+
+
+def _resolve_country(name: str, iso3: str, lat: float | None, lng: float | None) -> tuple[str, str]:
+    """Resolve `(country_name, iso3)` using explicit name/iso3 first, then coordinate fallback."""
+    clean_iso = (iso3 or "").strip().upper()
+    clean_name = (name or "").strip()
+    try:
+        from sitrep.countries import _COUNTRY_TO_ISO3
+
+        if clean_name and len(clean_iso) != 3:
+            clean_iso = _COUNTRY_TO_ISO3.get(clean_name, "")
+            if not clean_iso:
+                low = clean_name.lower()
+                for cname, code in _COUNTRY_TO_ISO3.items():
+                    if cname.lower() == low or cname.lower() in low:
+                        clean_name = cname
+                        clean_iso = code
+                        break
+        elif len(clean_iso) == 3 and not clean_name:
+            clean_name = next((n for n, code in _COUNTRY_TO_ISO3.items() if code == clean_iso), "")
+    except Exception:  # noqa: BLE001
+        pass
+
+    if not clean_iso and lat is not None and lng is not None:
+        matched_name, matched_iso = _match_country_by_coords(lat, lng)
+        if matched_iso:
+            clean_name = clean_name or matched_name
+            clean_iso = matched_iso
+    return clean_name, clean_iso
+
+
+def fetch_gdacs_hazards(now: datetime | None = None) -> list[dict[str, Any]]:
+    """Fetch active GDACS alerts (keyless RSS) and normalize to `live_hazards` rows."""
+    from reliefweb_api.gdacs_client import GDACSClient
+
+    ts = now or datetime.now(UTC)
+    fetched_at = ts.isoformat()
+    default_expiry = (ts + timedelta(days=10)).isoformat()
+
+    client = GDACSClient.from_env()
+    res = client.get_alerts(limit=100)
+    if not res.success:
+        logger.warning("GDACS fetch failed: %s", res.error)
+        return []
+
+    rows: list[dict[str, Any]] = []
+    for item in res.data or []:
+        ev_id = str(item.get("event_id") or item.get("guid") or item.get("title") or "").strip()
+        if not ev_id:
+            continue
+        sev = str(item.get("alert_level") or "Green").strip().capitalize()
+        if sev not in _SEVERITY_RANK:
+            sev = "Green"
+        lat = item.get("lat")
+        lng = item.get("lng")
+        try:
+            lat = float(lat) if lat is not None and lat != "" else None
+            lng = float(lng) if lng is not None and lng != "" else None
+        except (TypeError, ValueError):
+            lat, lng = None, None
+        cname, iso3 = _resolve_country(str(item.get("country") or ""), str(item.get("iso3") or ""), lat, lng)
+        ev_type = _GDACS_TYPE_MAP.get(str(item.get("event_type") or "").upper(), "other")
+        ev_date = str(item.get("from_date") or item.get("pub_date") or ts.date().isoformat())[:10]
+        to_date = str(item.get("to_date") or "").strip()
+        expires = f"{to_date[:10]}T23:59:59+00:00" if len(to_date) >= 10 else default_expiry
+        rows.append(
+            {
+                "event_key": f"gdacs:{ev_type}:{ev_id}",
+                "source": "gdacs",
+                "source_tier": "tier_3_telemetry",
+                "hazard_type": ev_type,
+                "severity": sev,
+                "country_iso3": iso3,
+                "country_name": cname,
+                "lat": lat,
+                "lng": lng,
+                "title": str(item.get("title") or f"GDACS {ev_type} alert")[:240],
+                "url": str(item.get("url") or item.get("link") or ""),
+                "event_date": ev_date,
+                "expires_at": expires,
+                "fetched_at": fetched_at,
+            }
+        )
+    return rows
+
+
+def fetch_eonet_hazards(days: int = 14, limit: int = 80, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Fetch open global climate/natural events from NASA EONET v3 (keyless)."""
+    ts = now or datetime.now(UTC)
+    fetched_at = ts.isoformat()
+    expires = (ts + timedelta(days=7)).isoformat()
+
+    try:
+        resp = httpx.get(_EONET_URL, params={"status": "open", "days": days, "limit": limit}, timeout=15.0)
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("NASA EONET fetch failed: %s", exc)
+        return []
+
+    rows: list[dict[str, Any]] = []
+    for ev in payload.get("events", []) or []:
+        ev_id = str(ev.get("id") or "").strip()
+        if not ev_id:
+            continue
+        cats = ev.get("categories") or []
+        cat_id = str(cats[0].get("id") or "") if cats else ""
+        hz_type = _EONET_CAT_MAP.get(cat_id, "other")
+        geoms = ev.get("geometry") or []
+        latest_g = geoms[-1] if geoms else {}
+        coords = latest_g.get("coordinates") or []
+        lat = lng = None
+        if isinstance(coords, list) and len(coords) >= 2 and isinstance(coords[0], (int, float)):
+            lng, lat = float(coords[0]), float(coords[1])
+        title = str(ev.get("title") or f"EONET {hz_type}")[:240]
+        cname, iso3 = _resolve_country(title, "", lat, lng)
+        ev_date = str(latest_g.get("date") or ts.date().isoformat())[:10]
+        sources = ev.get("sources") or []
+        url = str(sources[0].get("url") or ev.get("link") or "") if sources else str(ev.get("link") or "")
+        # EONET open severe storms/floods/droughts map to Orange; routine wildfires/volcanoes to Green
+        sev = "Orange" if hz_type in {"severe_storm", "flood", "drought", "extreme_temperature"} else "Green"
+        rows.append(
+            {
+                "event_key": f"nasa_eonet:{ev_id}",
+                "source": "nasa_eonet",
+                "source_tier": "tier_3_telemetry",
+                "hazard_type": hz_type,
+                "severity": sev,
+                "country_iso3": iso3,
+                "country_name": cname,
+                "lat": lat,
+                "lng": lng,
+                "title": title,
+                "url": url,
+                "event_date": ev_date,
+                "expires_at": expires,
+                "fetched_at": fetched_at,
+            }
+        )
+    return rows
+
+
+def fetch_usgs_earthquakes(
+    days: int = 7, min_magnitude: float = 5.0, now: datetime | None = None
+) -> list[dict[str, Any]]:
+    """Fetch recent M5.0+ global earthquakes from USGS GeoJSON API (keyless)."""
+    ts = now or datetime.now(UTC)
+    fetched_at = ts.isoformat()
+    start = (ts - timedelta(days=days)).strftime("%Y-%m-%d")
+    expires = (ts + timedelta(days=7)).isoformat()
+
+    try:
+        resp = httpx.get(
+            _USGS_URL,
+            params={"format": "geojson", "starttime": start, "minmagnitude": min_magnitude, "limit": 50},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("USGS earthquake fetch failed: %s", exc)
+        return []
+
+    rows: list[dict[str, Any]] = []
+    for feat in payload.get("features", []) or []:
+        fid = str(feat.get("id") or "").strip()
+        if not fid:
+            continue
+        props = feat.get("properties") or {}
+        mag = float(props.get("mag") or 0.0)
+        sev = "Red" if mag >= 6.5 else ("Orange" if mag >= 5.5 else "Green")
+        coords = (feat.get("geometry") or {}).get("coordinates") or []
+        lng = float(coords[0]) if len(coords) >= 2 else None
+        lat = float(coords[1]) if len(coords) >= 2 else None
+        place = str(props.get("place") or "")
+        cname, iso3 = _resolve_country(place, "", lat, lng)
+        ev_ms = props.get("time")
+        ev_date = datetime.fromtimestamp(ev_ms / 1000, tz=UTC).date().isoformat() if ev_ms else ts.date().isoformat()
+        rows.append(
+            {
+                "event_key": f"usgs:{fid}",
+                "source": "usgs",
+                "source_tier": "tier_3_telemetry",
+                "hazard_type": "earthquake",
+                "severity": sev,
+                "country_iso3": iso3,
+                "country_name": cname,
+                "lat": lat,
+                "lng": lng,
+                "title": str(props.get("title") or f"M{mag:.1f} earthquake — {place}")[:240],
+                "url": str(props.get("url") or ""),
+                "event_date": ev_date,
+                "expires_at": expires,
+                "fetched_at": fetched_at,
+            }
+        )
+    return rows
+
+
+def store_hazards(rows: list[dict[str, Any]], purge_expired: bool = True) -> dict[str, int]:
+    """Upsert normalized hazard rows into `indicators.db::live_hazards`."""
+    conn = _ind.connect()
+    try:
+        _ensure_hazards_schema(conn)
+        written = 0
+        for r in rows:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO live_hazards (
+                    event_key, source, source_tier, hazard_type, severity,
+                    country_iso3, country_name, lat, lng, title, url,
+                    event_date, expires_at, fetched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    r["event_key"],
+                    r["source"],
+                    r.get("source_tier", "tier_3_telemetry"),
+                    r["hazard_type"],
+                    r["severity"],
+                    r.get("country_iso3", ""),
+                    r.get("country_name", ""),
+                    r.get("lat"),
+                    r.get("lng"),
+                    r["title"],
+                    r.get("url", ""),
+                    r.get("event_date", ""),
+                    r.get("expires_at", ""),
+                    r["fetched_at"],
+                ),
+            )
+            written += 1
+        purged = 0
+        if purge_expired:
+            now_iso = datetime.now(UTC).isoformat()
+            cur = conn.execute("DELETE FROM live_hazards WHERE expires_at != '' AND expires_at < ?", (now_iso,))
+            purged = cur.rowcount or 0
+        conn.commit()
+        return {"written": written, "purged": purged}
+    finally:
+        conn.close()
+
+
+def refresh_all_hazards(sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs")) -> dict[str, Any]:
+    """Fetch all enabled keyless hazard feeds and upsert them into SQLite."""
+    now = datetime.now(UTC)
+    all_rows: list[dict[str, Any]] = []
+    by_source: dict[str, int] = {}
+
+    fetchers = {
+        "gdacs": fetch_gdacs_hazards,
+        "nasa_eonet": fetch_eonet_hazards,
+        "usgs": fetch_usgs_earthquakes,
+    }
+    for src in sources:
+        fn = fetchers.get(src)
+        if not fn:
+            continue
+        try:
+            fetched = fn(now=now)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Hazard source %s failed: %s", src, exc)
+            fetched = []
+        by_source[src] = len(fetched)
+        all_rows.extend(fetched)
+
+    stats = store_hazards(all_rows, purge_expired=True)
+    return {
+        "ok": True,
+        "refreshed_at": now.isoformat(),
+        "by_source": by_source,
+        **stats,
+    }
+
+
+def get_active_hazards(
+    *,
+    country_iso3: str | None = None,
+    country_name: str | None = None,
+    source: str | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Read active (non-expired) hazards from SQLite, sorted Red -> Orange -> Green."""
+    conn = _ind.connect()
+    try:
+        _ensure_hazards_schema(conn)
+        now_iso = datetime.now(UTC).isoformat()
+        clauses = ["(expires_at = '' OR expires_at >= ?)"]
+        params: list[Any] = [now_iso]
+        if country_iso3:
+            clauses.append("country_iso3 = ?")
+            params.append(country_iso3.strip().upper())
+        if country_name:
+            clauses.append("LOWER(country_name) = ?")
+            params.append(country_name.strip().lower())
+        if source:
+            clauses.append("source = ?")
+            params.append(source.strip().lower())
+        params.append(max(1, min(int(limit or 200), 500)))
+        sql = f"SELECT * FROM live_hazards WHERE {' AND '.join(clauses)} ORDER BY event_date DESC LIMIT ?"
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        rows.sort(
+            key=lambda r: (
+                _SEVERITY_RANK.get(r.get("severity", "Green"), 3),
+                -(len(r.get("event_date") or "")),
+                r.get("event_date") or "",
+            ),
+            reverse=False,
+        )
+        # Sort by severity asc, then event_date desc cleanly
+        rows.sort(key=lambda r: (_SEVERITY_RANK.get(r.get("severity", "Green"), 3), ""))
+        return rows
+    finally:
+        conn.close()
+
+
+def hazards_by_country() -> dict[str, list[dict[str, Any]]]:
+    """Return active hazards keyed by both ISO3 (upper) and country name (lower)."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in get_active_hazards(limit=500):
+        iso = (row.get("country_iso3") or "").strip().upper()
+        cname = (row.get("country_name") or "").strip().lower()
+        if iso:
+            grouped.setdefault(iso, []).append(row)
+        if cname:
+            grouped.setdefault(cname, []).append(row)
+    return grouped
+
+
+def hazards_meta() -> dict[str, Any]:
+    """Summary metadata for Map / Chat / MCP freshness checks."""
+    conn = _ind.connect()
+    try:
+        _ensure_hazards_schema(conn)
+        now_iso = datetime.now(UTC).isoformat()
+        rows = conn.execute(
+            "SELECT source, severity, COUNT(*) AS cnt, MAX(fetched_at) AS last_fetch "
+            "FROM live_hazards WHERE (expires_at = '' OR expires_at >= ?) GROUP BY source, severity",
+            (now_iso,),
+        ).fetchall()
+        by_source: dict[str, int] = {}
+        by_severity: dict[str, int] = {}
+        last_fetch = ""
+        total = 0
+        for r in rows:
+            cnt = int(r["cnt"])
+            total += cnt
+            by_source[r["source"]] = by_source.get(r["source"], 0) + cnt
+            by_severity[r["severity"]] = by_severity.get(r["severity"], 0) + cnt
+            if (r["last_fetch"] or "") > last_fetch:
+                last_fetch = r["last_fetch"] or ""
+        return {
+            "active_total": total,
+            "by_source": by_source,
+            "by_severity": by_severity,
+            "last_fetched_at": last_fetch or None,
+            "source_tier": "tier_3_telemetry",
+        }
+    finally:
+        conn.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Refresh keyless live hazards (GDACS + NASA EONET + USGS)")
+    parser.add_argument("--refresh", action="store_true", help="Fetch all keyless feeds and store in SQLite")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    if args.refresh:
+        result = refresh_all_hazards()
+        logger.info("Live hazards refreshed: %s", result)
+        return 0
+    print(hazards_meta())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

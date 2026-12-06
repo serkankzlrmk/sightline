@@ -323,6 +323,14 @@ def _build_map_countries_payload():
         }
         reverse_aliases = {v: k for k, v in aliases.items()}
 
+        # DB-first live hazards (GDACS + NASA EONET + USGS) from indicators.db
+        try:
+            from datasources.hazards import hazards_by_country as _hazards_by_country
+
+            live_hazards_map = _hazards_by_country()
+        except Exception:  # noqa: BLE001 — additive, never breaks map
+            live_hazards_map = {}
+
         results = []
         for entry in top_countries:
             country = entry.get("name", "")
@@ -406,9 +414,26 @@ def _build_map_countries_payload():
             if not summary_is_current:
                 severity = _determine_severity(count, top_themes)
 
-            # HDX key figures + GDACS alerts from summary
+            # HDX key figures + GDACS/EONET/USGS live hazards (DB-first, fallback to summary JSON)
             hdx_key_figures = (summary_data or {}).get("hdx_key_figures", [])
-            gdacs_alerts = (summary_data or {}).get("gdacs_alerts", [])
+            summary_gdacs = (summary_data or {}).get("gdacs_alerts", [])
+            db_hazards = live_hazards_map.get(iso3) or live_hazards_map.get(country.lower()) or []
+            if db_hazards:
+                gdacs_alerts = [
+                    {
+                        "alert_level": h["severity"],
+                        "event_type": h["hazard_type"],
+                        "title": h["title"],
+                        "source": h["source"],
+                        "source_tier": h.get("source_tier", "tier_3_telemetry"),
+                        "from_date": h.get("event_date", ""),
+                        "to_date": (h.get("expires_at") or "")[:10],
+                        "url": h.get("url", ""),
+                    }
+                    for h in db_hazards[:10]
+                ]
+            else:
+                gdacs_alerts = summary_gdacs
             has_sitrep = (summary_data or {}).get("has_sitrep", False)
 
             # Top sources (name + count) from summary — LLM-free, straight from DB
@@ -486,6 +511,7 @@ def _build_map_countries_payload():
                 "top_sources": top_sources,
                 "hdx_key_figures": hdx_key_figures,
                 "gdacs_alerts": gdacs_alerts,
+                "live_hazards": db_hazards[:8],
                 "hdx_fetched_at": hdx_fetched_at,
                 "gdacs_fetched_at": gdacs_fetched_at,
                 "worldbank_fetched_at": worldbank_fetched_at,
@@ -715,3 +741,20 @@ def api_proposal_country_context(country_iso3):
         current_uid(), "proposal_context_read", {"country_iso3": iso, "degraded": payload.get("degraded", False)}
     )
     return jsonify(payload)
+
+
+@public_bp.route("/map/hazards")
+def api_map_hazards():
+    """Public DB-first live hazards feed (GDACS + NASA EONET + USGS, tier_3_telemetry)."""
+    from datasources.hazards import get_active_hazards, hazards_meta
+
+    iso = (request.args.get("country_iso3") or "").strip().upper() or None
+    source = (request.args.get("source") or "").strip().lower() or None
+    hazards = get_active_hazards(country_iso3=iso, source=source, limit=200)
+    return jsonify(
+        {
+            "hazards": hazards,
+            "meta": hazards_meta(),
+            "telemetry_note": "Live operational signals (tier_3_telemetry) — awaiting field verification.",
+        }
+    )

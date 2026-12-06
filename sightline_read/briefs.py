@@ -103,6 +103,13 @@ def country_brief(country: str) -> dict:
                 )
         except Exception as exc:  # noqa: BLE001 — numbers are additive, never fatal
             logger.warning("brief indicators failed for %s: %s", iso, exc)
+        try:
+            from datasources.hazards import get_active_hazards
+
+            brief["live_hazards"] = get_active_hazards(country_iso3=iso, limit=10)
+            brief["live_hazards_note"] = "Live operational signals (tier_3_telemetry) — awaiting field verification."
+        except Exception as exc:  # noqa: BLE001 — additive, never fatal
+            logger.warning("brief live_hazards failed for %s: %s", iso, exc)
 
         payload = {"ok": True, "country": iso, "brief": brief, "error": ""}
     except ImportError:
@@ -193,6 +200,15 @@ def proposal_country_context(country_iso3: str, evidence_limit: int = 5) -> dict
     else:
         warnings.append("unknown_iso3_no_corpus_lookup")
 
+    hazards_list: list[dict] = []
+    try:
+        from datasources.hazards import get_active_hazards
+
+        hazards_list = get_active_hazards(country_iso3=iso, limit=5)
+    except Exception as exc:  # noqa: BLE001 — fail-soft
+        logger.warning("proposal_country_context hazards degraded for %s: %s", iso, exc)
+        warnings.append(f"hazards_unavailable:{type(exc).__name__}")
+
     return {
         "ok": True,
         "contract_version": "a09.proposal_context.v1",
@@ -200,6 +216,7 @@ def proposal_country_context(country_iso3: str, evidence_limit: int = 5) -> dict
         "country_name": country_name,
         "indicators": indicators_list,
         "recent_evidence": evidence_list,
+        "live_hazards": hazards_list,
         "degraded": bool(warnings),
         "warnings": warnings,
         "tier_note": tier_note,

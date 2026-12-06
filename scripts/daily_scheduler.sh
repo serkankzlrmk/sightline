@@ -64,6 +64,10 @@ while :; do
     fts_rc=0
     python -m datasources.ingest --source fts || fts_rc=$?
     echo "[daily] fts rc=$fts_rc"
+    # Keyless live hazards & climate telemetry (GDACS + NASA EONET + USGS) — daily.
+    hazards_rc=0
+    python -m datasources.hazards --refresh || hazards_rc=$?
+    echo "[daily] hazards rc=$hazards_rc"
     # FTS run outcomes are recorded durably by the run ledger (datasources/source_runs.py).
 
     # Displacement is slower and rate-limited: weekly, Sundays only. Each source
