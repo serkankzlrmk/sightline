@@ -211,7 +211,7 @@
       <div class="map-context-shell" aria-label="Map overview">
         <div class="map-context-kicker">Global crisis monitor</div>
         <div class="map-context-title">Humanitarian situation overview</div>
-        <div class="map-context-meta"><span id="map-visible-count">…</span> monitored countries <span class="map-context-divider"></span> <span id="map-alert-count">…</span> active alerts</div>
+        <div class="map-context-meta"><span id="map-visible-count">…</span> monitored countries <span class="map-context-divider"></span> <span id="map-alert-count">…</span> countries with alerts</div>
       </div>
 
       <div class="map-filter-shell" aria-label="Map filters">
@@ -226,9 +226,10 @@
       <div class="map-legend-shell" aria-label="Map legend">
         <div class="map-legend-title">Signal key</div>
         <div class="map-legend-items">
-          <span class="map-legend-item"><i class="map-legend-dot is-alert"></i>Active alert</span>
-          <span class="map-legend-item"><i class="map-legend-dot is-high"></i>High attention</span>
-          <span class="map-legend-item"><i class="map-legend-dot is-monitoring"></i>Monitored</span>
+          <span class="map-legend-item"><i class="map-legend-dot is-alert"></i>Red alert</span>
+          <span class="map-legend-item"><i class="map-legend-dot is-high"></i>Orange alert</span>
+          <span class="map-legend-item"><i class="map-legend-dot is-green"></i>Green alert</span>
+          <span class="map-legend-item"><i class="map-legend-dot is-monitoring"></i>No confirmed alert</span>
         </div>
       </div>
 
@@ -602,19 +603,8 @@
   <!-- ─── TAB: WEEKLY BULLETIN ─────────────────── -->
   <div class="panel" id="panel-bulletin">
     <div class="bulletin-page">
-      <div class="bulletin-page-head">
-        <h2 class="bulletin-page-title">Weekly Bulletins</h2>
-        <button class="bulletin-gen-btn admin-only" data-action="generate-bulletin" style="display:none">+ Generate</button>
-      </div>
-      <div class="bulletin-tabs" id="bulletin-tabs">
-        <div class="bulletin-tab-loading">Loading…</div>
-      </div>
-      <div id="bulletin-content" class="bulletin-content">
-        <div class="bulletin-empty-state">
-          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="1.5"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-          <p>Select a week to view the bulletin</p>
-        </div>
-      </div>
+      <h2 class="bulletin-page-title">We’re updating Sightline Bulletins</h2>
+      <p>Weekly and monthly humanitarian briefings will appear here when publication resumes.</p>
     </div>
   </div>
 

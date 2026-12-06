@@ -168,8 +168,19 @@ function initWorldMap() {
 let leafletMarkerGroup = null;   // L.FeatureGroup for all markers (efficient batch ops)
 let mapMarkerFilter = 'all';
 
+const gdacsColors = { Red: '#ef4444', Orange: '#f59e0b', Green: '#22c55e' };
+
+function currentAlerts(country, now = Date.now()) {
+  const day = Math.floor(now / 86400000);
+  return (Array.isArray(country?.gdacs_alerts) ? country.gdacs_alerts : []).filter(a =>
+    a && Object.hasOwn(gdacsColors, a.alert_level) &&
+    Math.floor(Date.parse(a.from_date) / 86400000) <= day &&
+    Math.floor(Date.parse(a.to_date) / 86400000) >= day
+  ).sort((a, b) => Object.keys(gdacsColors).indexOf(a.alert_level) - Object.keys(gdacsColors).indexOf(b.alert_level));
+}
+
 function countryHasActiveAlert(country) {
-  return Array.isArray(country?.gdacs_alerts) && country.gdacs_alerts.length > 0;
+  return currentAlerts(country).length > 0;
 }
 
 function updateMapContextStats(countries, visibleCountries = countries) {
@@ -206,27 +217,14 @@ function updateMapMarkers() {
   if (emptyState) emptyState.classList.toggle('hidden', crises.length > 0);
   if (!crises.length) return;
 
-  // GDACS-driven marker color: Red alert → red, Orange → orange,
-  // no active alert → green (calm state). Severity does NOT drive the
-  // marker color — only live GDACS alerts do.
-  function crisisColor(c) {
-    const alerts = (c && c.gdacs_alerts) || [];
-    const top = alerts.find(a => a.alert_level === 'Red') || alerts.find(a => a.alert_level === 'Orange') || alerts[0];
-    if (top) {
-      if (top.alert_level === 'Red') return '#ef4444';
-      if (top.alert_level === 'Orange') return '#f59e0b';
-      return '#22c55e'; // Green alert level — still an event, calm-ish
-    }
-    return '#22c55e'; // No active alert → calm green
-  }
-
   crises.forEach(c => {
     const lat = c.coords?.lat;
     const lng = c.coords?.lng;
-    if (!lat || !lng) return;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
 
-    const color = crisisColor(c);
-    const sevClass = (c.severity === 'high') ? 'severity-high' : (c.severity === 'medium') ? 'severity-medium' : 'severity-low';
+    const level = currentAlerts(c)[0]?.alert_level;
+    const color = gdacsColors[level] || '#8493a5';
+    const sevClass = level === 'Red' ? 'severity-high' : level === 'Orange' ? 'severity-medium' : '';
 
     const reportCount = Number(c.report_count) || 0;
     const markerSize = Math.min(28, Math.max(16, 16 + Math.sqrt(reportCount) * 0.7));
@@ -281,7 +279,7 @@ function openCountryCard(crisis) {
 
   // If we have narrative data from /api/map/countries (now always generated
   // deterministically server-side), render the full card immediately.
-  if (fullData.narrative || fullData.headline) {
+  if (fullData.narrative || fullData.headline || fullData.sorghum_price) {
     renderCountryCard(bodyEl, fullData, color, sevLabels, isAuthed);
   } else if (isAuthed) {
     // Authed: fetch full country summary
@@ -324,33 +322,23 @@ function renderCountryCard(bodyEl, data, color, sevLabels, isAuthed) {
   let html = '';
   const severity = data.severity || 'low';
 
-  // ── GDACS Active Disaster Banner (priority over severity badge) ──
-  // If there's a live disaster alert, surface it prominently with
-  // alert-level color coding (Red/Orange/Green). If NOT, show a calm
-  // green "no active alert" state instead of a loud severity label.
-  const gdacs = data.gdacs_alerts || [];
-  const topAlert = gdacs.find(a => a.alert_level === 'Red') || gdacs.find(a => a.alert_level === 'Orange') || gdacs[0] || null;
+  const gdacs = currentAlerts(data);
+  const topAlert = gdacs[0];
   if (topAlert) {
-    const alertColor = topAlert.alert_level === 'Red' ? '#ef4444' : topAlert.alert_level === 'Orange' ? '#f59e0b' : '#22c55e';
+    const alertColor = gdacsColors[topAlert.alert_level];
     html += `<div class="crisis-gdacs-banner" style="display:flex;align-items:center;gap:10px;background:${alertColor}14;border:1px solid ${alertColor}55;border-left:4px solid ${alertColor};border-radius:8px;padding:10px 12px;margin-bottom:10px;">`;
     html += `<div style="flex-shrink:0;width:34px;height:34px;border-radius:8px;background:${alertColor};color:#fff;display:flex;align-items:center;justify-content:center;font-size:17px;">⚠️</div>`;
     html += `<div style="flex:1;min-width:0;">`;
     html += `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span style="color:${alertColor};font-weight:800;font-size:12px;letter-spacing:.8px;">${esc(topAlert.alert_level || 'ACTIVE')} ALERT</span><span style="font-size:11px;color:var(--text-muted);">${esc(topAlert.event_type || 'Disaster')}</span></div>`;
     html += `<div style="font-size:13px;font-weight:600;color:var(--text);margin-top:2px;">${esc(topAlert.title || '')}</div>`;
-    if (topAlert.from_date) html += `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">${esc(String(topAlert.from_date).substring(0, 10))}${topAlert.to_date ? ' → ' + esc(String(topAlert.to_date).substring(0, 10)) : ''}</div>`;
+    if (topAlert.from_date) html += `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">${esc(new Date(topAlert.from_date).toISOString().slice(0, 10))}${topAlert.to_date ? ' → ' + esc(new Date(topAlert.to_date).toISOString().slice(0, 10)) : ''}</div>`;
     html += `</div></div>`;
   } else {
-    // No active disaster — calm green state (no loud severity color)
-    html += `<div class="crisis-gdacs-banner" style="display:flex;align-items:center;gap:10px;background:#22c55e14;border:1px solid #22c55e44;border-left:4px solid #22c55e;border-radius:8px;padding:10px 12px;margin-bottom:10px;">`;
-    html += `<div style="flex-shrink:0;width:34px;height:34px;border-radius:8px;background:#22c55e;color:#fff;display:flex;align-items:center;justify-content:center;font-size:17px;">✓</div>`;
-    html += `<div style="flex:1;min-width:0;">`;
-    html += `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span style="color:#22c55e;font-weight:800;font-size:12px;letter-spacing:.8px;">NO ACTIVE ALERT</span><span style="font-size:11px;color:var(--text-muted);">GDACS monitored</span></div>`;
-    html += `<div style="font-size:12px;color:var(--text-muted);margin-top:2px;">No live disaster alert for this country.</div>`;
-    html += `</div></div>`;
+    html += '<div class="crisis-meta">No current GDACS alert confirmed in the available data.</div>';
   }
 
   // Severity badge (compact — informational, not the primary signal)
-  html += `<span class="crisis-severity-badge" style="background:${color}1a;color:${color};border:1px solid ${color}44">${sevLabels[severity] || ''}</span>`;
+  html += `<span class="crisis-severity-badge" style="background:${color}1a;color:${color};border:1px solid ${color}44">${sevLabels[severity] || ''} ATTENTION</span>`;
 
   // Last updated date
   const lastUpdated = data.last_updated || (data.date_range && data.date_range.max_date) || '';
@@ -375,6 +363,13 @@ function renderCountryCard(bodyEl, data, color, sevLabels, isAuthed) {
     html += `</div>`;
   }
 
+  const price = data.sorghum_price;
+  if (price && Number.isFinite(price.value)) {
+    html += `<div class="country-card-section"><div class="country-card-section-title">Sorghum market price</div>
+      <strong>${esc(price.value.toLocaleString())} SDG / 3 kg</strong> · median across reporting markets
+      <div>${price.period_start ? esc(price.period_start) + ' → ' : ''}${esc(price.period_end)}${price.markets ? ' · ' + esc(price.markets) + ' markets' : ''}</div>
+      <a href="https://hapi.humdata.org/api/v2/food-security-nutrition-poverty/food-prices-market-monitor?location_code=SDN" target="_blank" rel="noopener">WFP via HDX HAPI</a></div>`;
+  }
   if (data.headline) {
     html += `<div class="crisis-headline">${esc(data.headline)}</div>`;
   }
@@ -412,10 +407,10 @@ function renderCountryCard(bodyEl, data, color, sevLabels, isAuthed) {
     html += `</div>`;
   }
 
-  if (data.gdacs_alerts && data.gdacs_alerts.length > 0) {
+  if (gdacs.length) {
     html += `<div class="country-card-section"><div class="country-card-section-title">Active Alerts</div>`;
-    data.gdacs_alerts.forEach(a => {
-      const alertColor = a.alert_level === 'Red' ? '#ef4444' : a.alert_level === 'Orange' ? '#f59e0b' : '#22c55e';
+    gdacs.forEach(a => {
+      const alertColor = gdacsColors[a.alert_level];
       html += `<div class="country-card-alert"><span class="country-card-alert-badge" style="background:${alertColor}1a;color:${alertColor};">${esc(a.alert_level || '')}</span> ${esc(a.event_type || '')}: ${esc(a.title || '')}</div>`;
     });
     html += `</div>`;
@@ -478,7 +473,7 @@ function renderCountryCard(bodyEl, data, color, sevLabels, isAuthed) {
 
 function renderCrisisPanelContent(bodyEl, crisis, isAuthed, color, sevLabels) {
   let html = '';
-  html += `<span class="crisis-severity-badge" style="background:${color}1a;color:${color};border:1px solid ${color}44">${sevLabels[crisis.severity] || ''}</span>`;
+  html += `<span class="crisis-severity-badge" style="background:${color}1a;color:${color};border:1px solid ${color}44">${sevLabels[crisis.severity] || ''} ATTENTION</span>`;
   if (crisis.headline) html += `<div class="crisis-headline">${esc(crisis.headline)}</div>`;
   if (crisis.summary || crisis.narrative) html += `<div class="crisis-summary">${esc(crisis.summary || crisis.narrative)}</div>`;
   html += `<div class="crisis-meta">`;

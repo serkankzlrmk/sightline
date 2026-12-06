@@ -1224,12 +1224,13 @@ body.sidebar-hidden .db-header {
 .map-filter-btn.active .map-filter-count { background: rgba(255,255,255,.18); }
 
 .map-legend-shell {
+  max-width: calc(100% - 32px);
   right: 24px;
   bottom: 24px;
   padding: 11px 13px;
   border-radius: var(--radius);
 }
-.map-legend-items { display: flex; gap: 12px; margin-top: 9px; }
+.map-legend-items { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 9px; }
 .map-legend-item {
   display: inline-flex;
   align-items: center;
@@ -1246,7 +1247,8 @@ body.sidebar-hidden .db-header {
 }
 .map-legend-dot.is-alert { background: var(--red); }
 .map-legend-dot.is-high { background: var(--amber); }
-.map-legend-dot.is-monitoring { background: var(--green); }
+.map-legend-dot.is-green { background: var(--green); }
+.map-legend-dot.is-monitoring { background: #8493a5; }
 .map-empty-state {
   position: absolute;
   z-index: 450;
@@ -1497,3 +1499,6 @@ body.sidebar-hidden .db-header {
     height: 100%;
   }
 }
+
+#panel-bulletin .bulletin-page { padding: clamp(28px, 6vw, 80px); }
+#panel-bulletin .bulletin-page p { max-width: 52ch; color: var(--text-secondary); line-height: 1.6; }

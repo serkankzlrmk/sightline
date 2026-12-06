@@ -249,7 +249,6 @@ function switchTab(name) {
     if (hamburger) hamburger.style.display = '';
     if (name === 'db') reloadReports();
     if (name === 'sitrep') { loadSitrepReportsList(); loadCountryDropdown(); }
-    if (name === 'bulletin') loadBulletinList();
     if (name === 'admin') {
       loadAdminUsers();
       // Load analytics too (charts render lazily once section is shown)
