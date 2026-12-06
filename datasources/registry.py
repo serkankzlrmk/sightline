@@ -100,7 +100,30 @@ SOURCES: tuple[SourceSpec, ...] = (
         docs_url="https://hapi.humdata.org/docs",
         auth_env=("HDX_APP_IDENTIFIER",),
         rate_limit="10 req/min",
-        notes="Refugees, IDPs, funding, conflict, food security, national risk.",
+        notes="Refugees, IDPs, funding, conflict, food security, WFP food prices, national risk.",
+    ),
+    SourceSpec(
+        key="wfp_vam",
+        label="WFP VAM (Market Prices via HDX HAPI)",
+        category="statistics",
+        tier="tier_1_core",
+        measure_type="index",
+        docs_url="https://databridges.vam.wfp.org/",
+        auth_env=("HDX_APP_IDENTIFIER",),
+        rate_limit="10 req/min (via HDX HAPI)",
+        notes="WFP Market Monitor staple commodity prices via HDX HAPI; direct DataBridges OAuth2 (mVAM FCS/rCSI/CARI) optional.",
+    ),
+    SourceSpec(
+        key="calp_network",
+        label="CALP Network (CVA Standards & Publications)",
+        category="reference",
+        tier="tier_2_context",
+        measure_type="index",
+        docs_url="https://www.calpnetwork.org/publication/cash-and-voucher-assistance-cva-minimum-standards/",
+        keyless=True,
+        transport="rest",
+        integrated=True,
+        notes="CVA Minimum Standards (2024), Glossary, and MEB guidance (curated reference pack + ReliefWeb CALP publications).",
     ),
     SourceSpec(
         key="acled",
@@ -577,30 +600,6 @@ def indicator_status() -> dict:
         return {}
 
 
-def ingest_runs_status(limit: int = 5) -> dict:
-    """Compact per-source ingest run state from the A04 run ledger.
-
-    Lazy import + guard: indicators.db (and its additive ledger tables) may be
-    missing or locked on a dev box or mid promote/rollback, and the admin
-    Sources payload must still render. On failure this returns a compact
-    ``{"status": "unavailable", "reason": ...}`` block instead of raising.
-    """
-    try:
-        from reliefweb_api.ingest_status import indicator_source_status
-
-        return indicator_source_status(limit=limit)
-    except Exception as exc:  # noqa: BLE001 — diagnostics must never break a request
-        logger.debug("ingest_runs_status unavailable: %s", exc)
-        return {
-            "available": False,
-            "status": "unavailable",
-            "reason": f"{type(exc).__name__}: {exc}",
-            "instrumented_sources": [],
-            "sources": {},
-            "run_history": [],
-        }
-
-
 def health_report() -> dict:
     """Single payload for the admin Sources view."""
     sources = status()
@@ -618,6 +617,4 @@ def health_report() -> dict:
         "corpus": corpus_stats(),
         "mcp": mcp_status(),
         "indicators": indicator_status(),
-        # A04 additive: did the instrumented source downloads actually run?
-        "ingest_runs": ingest_runs_status(),
     }

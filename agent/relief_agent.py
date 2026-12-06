@@ -895,7 +895,7 @@ source for every question. Choose the tool family that matches the question:
 | Conflict event counts, actors, fatalities | ACLED acled_country_summary / acled_search_events (auth required); HDX hdx_get_conflict_events |
 | Disaster alerts and rapid-onset events | GDACS gdacs_get_alerts / gdacs_get_event_detail; Weather tools |
 | Fires and thermal anomalies | FIRMS firms_get_fires (MAP_KEY required) |
-| Food prices, crop forecasts | GIEWS giews_get_food_prices / giews_get_crop_forecast (when enabled) |
+| Food prices, market monitoring, CVA/MEB | HDX/WFP hdx_get_wfp_food_prices (primary); GIEWS giews_get_food_prices (when enabled) |
 | Infrastructure / facilities nearby | OSM osm_query_nearby (Overpass, keyless) |
 | Macro-economic or development baseline | World Bank worldbank_get_indicator / worldbank_country_profile |
 | Media / latest news narrative | News news_search / news_headlines; Brave when available |
@@ -929,6 +929,7 @@ When HDX tools are available, use them for **quantitative humanitarian data**:
 - **hdx_get_idps(country_code)** — Use for internally displaced persons (IDP) data.
 - **hdx_get_funding(country_code)** — Use for humanitarian funding: requirements vs. received, funding gaps.
 - **hdx_get_conflict_events(country_code)** — Use for conflict/violence data: event counts, types, actors.
+- **hdx_get_wfp_food_prices(country_code, commodity="")** — Use for WFP VAM market food prices, local staple inflation, and CVA/MEB market checks.
 
 **HDX vs ReliefWeb tools:**
 - HDX → **Quantitative data** (numbers, statistics, counts, funding figures)

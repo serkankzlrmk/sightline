@@ -89,7 +89,10 @@ def test_progressive_disclosure_references_and_path_traversal_guard():
     assert ipc is not None and "Famine Review Committee" in ipc and "CARI" in ipc
 
     cva = load_reference("cva-targeting-market-rigor", "cva_preconditions_meb.md")
-    assert cva is not None and "Exclusion Error" in cva and "MEB" in cva
+    assert cva is not None and "Exclusion Error" in cva and "MEB" in cva and "calpnetwork.org" in cva
+
+    calp_glossary = load_reference("cva-targeting-market-rigor", "calp_glossary_meb.md")
+    assert calp_glossary is not None and "SMEB" in calp_glossary and "Conditionality" in calp_glossary
 
     me = load_reference("me-data-quality-critique", "evidence_grading_rubric.md")
     assert me is not None and "SADDD" in me and "KIIs are indicative" in me
@@ -143,6 +146,12 @@ def test_mcp_skill_tools_and_resources(mcp_app):
     assert "sightline://skills/displacement-trends-protection" in uris
     assert "sightline://skills/funding-gap-hrp-analysis" in uris
     assert "sightline://skills/rapid-onset-disaster-triage" in uris
+
+    # Verify WFP VAM and CALP Network are registered in datasources registry
+    from datasources.registry import SOURCES
+
+    source_keys = {s.key for s in SOURCES}
+    assert {"wfp_vam", "calp_network"} <= source_keys
 
     prompts = asyncio.run(mcp_app.list_prompts())
     prompt_names = {p.name for p in prompts}
@@ -244,3 +253,72 @@ def test_guardrail_via_mcp_tool(mcp_app):
     assert {"sensitive_coordinates", "pii_phone"} <= rules
     assert Path(SKILLS_ROOT / "sitrep-evidence-synthesis" / "SKILL.md").is_file()
     assert get_skill("sitrep-evidence-synthesis") is not None
+
+
+def test_wfp_food_prices_adapter_and_tool(monkeypatch):
+    from types import SimpleNamespace
+
+    from datasources.ingest import wfp_food_price_points
+    from reliefweb_api import hdx_tools
+
+    sample_rows = [
+        {
+            "commodity_name": "Sorghum",
+            "commodity_category": "cereals and tubers",
+            "currency_code": "SDG",
+            "unit": "KG",
+            "price": 1200.0,
+            "market_name": "Port Sudan",
+            "reference_period_end": "2026-10-31",
+        },
+        {
+            "commodity_name": "Sorghum",
+            "commodity_category": "cereals and tubers",
+            "currency_code": "SDG",
+            "unit": "KG",
+            "price": 1800.0,
+            "market_name": "Kassala",
+            "reference_period_end": "2026-10-31",
+        },
+        {
+            "commodity_name": "Sorghum",
+            "commodity_category": "cereals and tubers",
+            "currency_code": "SDG",
+            "unit": "KG",
+            "price": 900.0,
+            "market_name": "Old Snapshot",
+            "reference_period_end": "2026-08-31",
+        },
+        {
+            "commodity_name": "Wheat flour",
+            "commodity_category": "cereals and tubers",
+            "currency_code": "SDG",
+            "unit": "KG",
+            "price": 2500.0,
+            "market_name": "Port Sudan",
+            "reference_period_end": "2026-10-31",
+        },
+    ]
+
+    class _FakeHDX:
+        def get_food_prices_sync(self, location_code=None, limit=100):
+            return SimpleNamespace(success=True, data=sample_rows)
+
+    pts = wfp_food_price_points(countries=("SDN",), client=_FakeHDX())
+    assert len(pts) == 2
+    by_ind = {p.indicator: p for p in pts}
+    assert by_ind["wfp_price_sorghum"].value == 1500.0
+    assert by_ind["wfp_price_sorghum"].as_of_date == "2026-10-31"
+    assert by_ind["wfp_price_sorghum"].source == "wfp_vam"
+    assert by_ind["wfp_price_sorghum"].source_tier == "tier_1_core"
+    assert by_ind["wfp_price_sorghum"].unit == "SDG/KG"
+    assert by_ind["wfp_price_sorghum"].meta["markets_reporting"] == 2
+
+    assert any(t.name == "hdx_get_wfp_food_prices" for t in hdx_tools.HDX_TOOLS)
+    monkeypatch.setattr(hdx_tools, "get_hdx_client", lambda: _FakeHDX())
+    raw = hdx_tools.hdx_get_wfp_food_prices.invoke({"country_code": "sdn", "commodity": "wheat", "limit": 10})
+    parsed = json.loads(raw)
+    assert parsed["tier"] == "tier_1_core"
+    assert parsed["source"].startswith("WFP VAM")
+    assert parsed["count"] == 1
+    assert parsed["data"][0]["commodity_name"] == "Wheat flour"

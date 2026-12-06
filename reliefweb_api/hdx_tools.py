@@ -18,6 +18,7 @@ Usage:
   conflict statistics). ReliefWeb tools are used for qualitative reports.
 """
 
+import json
 import logging
 
 from langchain.tools import tool
@@ -259,6 +260,61 @@ def hdx_get_conflict_events(country_code: str, limit: int = 10) -> str:
         return format_error("HDXError", f"Failed to get conflict events for {country_code}: {str(e)}")
 
 
+@tool
+def hdx_get_wfp_food_prices(country_code: str, commodity: str = "", limit: int = 20) -> str:
+    """Get WFP VAM market food prices from HDX HAPI for a specific country.
+
+    Returns market-level commodity prices (local currency and/or USD), units,
+    market names, and reference period dates from the World Food Programme
+    Market Monitor. Use for food security, inflation, MEB, and CVA market
+    feasibility analysis.
+
+    Args:
+        country_code: ISO 3166-1 alpha-3 country code (e.g., 'SDN', 'YEM', 'SYR', 'AFG')
+        commodity: Optional commodity name filter (e.g., 'wheat', 'sorghum', 'rice', 'oil')
+        limit: Maximum number of records to return (default 20, max 100)
+    """
+    hdx = get_hdx_client()
+    if not hdx:
+        return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
+    try:
+        fetch_limit = min(max(limit, 1), 100)
+        if commodity:
+            fetch_limit = min(max(fetch_limit * 3, 50), 100)
+        result = hdx.get_food_prices_sync(location_code=country_code.upper(), limit=fetch_limit)
+        if not result.success:
+            return _hdx_result_to_json(result)
+        rows = result.data if isinstance(result.data, list) else []
+        if commodity:
+            needle = commodity.strip().lower()
+            rows = [
+                r
+                for r in rows
+                if isinstance(r, dict)
+                and (
+                    needle in str(r.get("commodity_name") or "").lower()
+                    or needle in str(r.get("commodity_category") or "").lower()
+                )
+            ]
+        rows = rows[: min(max(limit, 1), 100)]
+        return json.dumps(
+            {
+                "source": "WFP VAM Market Monitor (via HDX HAPI)",
+                "source_url": "https://hapi.humdata.org/docs",
+                "tier": "tier_1_core",
+                "country_code": country_code.upper(),
+                "commodity_filter": commodity or None,
+                "count": len(rows),
+                "data": rows,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+    except Exception as e:
+        logger.error(f"HDX WFP food prices error for {country_code}: {e}")
+        return format_error("HDXError", f"Failed to get WFP food prices for {country_code}: {str(e)}")
+
+
 # ── Tool list for agent registration ─────────────────────────────────────────
 
 HDX_TOOLS = [
@@ -269,4 +325,5 @@ HDX_TOOLS = [
     hdx_get_ipc_phases,
     hdx_get_funding,
     hdx_get_conflict_events,
+    hdx_get_wfp_food_prices,
 ]

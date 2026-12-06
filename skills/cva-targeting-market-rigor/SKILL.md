@@ -11,6 +11,7 @@ required_tools:
   - get_index_status
   - get_country_brief
   - get_funding_and_displacement
+  - list_indicators
   - search_evidence
   - get_report
   - check_ethics_guardrail
@@ -22,9 +23,9 @@ Use this workflow whenever a user asks whether to recommend unconditional cash (
 
 ## 1. Mandatory Tool Sequence
 
-1. **Gather crisis & economic context:** Call `get_country_brief`, `get_funding_and_displacement`, and `search_evidence` for `"market"`, `"inflation"`, `"cash"`, `"MPCA"`, `"MEB"`, `"supply chain"`, and `"access"` in the target country.
-2. **Check live market data gap honestly:** Sightline indexes ReliefWeb reports and macro indicators, **not** live local sub-national market price trackers (unless a recent JMMI / WFP mVAM report is retrieved via `search_evidence`). If no recent (< 90 days) market assessment or JMMI report is found, **state that live market price data is missing** and refuse to fabricate transfer values or MEB amounts.
-3. **Load preconditions & MEB reference:** Call `get_skill("cva-targeting-market-rigor", reference="cva_preconditions_meb.md")` before issuing a modality recommendation.
+1. **Gather crisis, WFP market price & CALP context:** Call `get_country_brief`, `get_funding_and_displacement`, `list_indicators` (check `wfp_vam` staple food prices in MCP, or `hdx_get_wfp_food_prices` in Sightline Chat), and `search_evidence` for `"market"`, `"inflation"`, `"cash"`, `"MPCA"`, `"MEB"`, `"CALP"`, `"JMMI"`, `"WFP Market Monitor"`, and `"access"` in the target country.
+2. **Verify market price recency honestly:** When `wfp_vam` market prices or a recent (< 90 days) JMMI / WFP Market Monitor report are available, cite the exact commodity, currency, unit, and date. If no recent (< 90 days) market price series or MEB report is found, **state that live market price data is missing** and refuse to fabricate transfer values or MEB amounts.
+3. **Load CALP preconditions & glossary references:** Call `get_skill("cva-targeting-market-rigor", reference="cva_preconditions_meb.md")` and `get_skill("cva-targeting-market-rigor", reference="calp_glossary_meb.md")` before issuing a modality recommendation.
 4. **Run ethics check:** Call `check_ethics_guardrail` before delivering the final output.
 
 ## 2. Non-Negotiable CVA Rigor Rules
@@ -40,7 +41,7 @@ Use this workflow whenever a user asks whether to recommend unconditional cash (
 
 ### B. Targeting & Minimum Expenditure Basket (MEB) Rigor
 - Never propose a transfer value without referencing the local **MEB / SMEB** gap (and its date/currency). If no MEB figure is indexed in Sightline, flag it as an open requirement for the Cash Working Group (CWG).
-- Explicitly analyze both **Exclusion Error (Type I — eligible households missed)** and **Inclusion Error (Type II — non-eligible households included)** for any proposed targeting method (geographic, categorical, community-based, PMT).
+- Explicitly analyze both **Inclusion Error (Type I / α — non-eligible households included)** and **Exclusion Error (Type II / β — eligible households missed)** for any proposed targeting method (geographic, categorical, community-based, PMT).
 - Require **Post-Distribution Monitoring (PDM)** and price monitoring triggers to adjust transfer values if inflation erodes purchasing power.
 
 ## 3. Required Output Structure

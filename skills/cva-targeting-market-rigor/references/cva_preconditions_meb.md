@@ -1,5 +1,10 @@
 # CALP CVA Minimum Standards (2024) — Modality Preconditions & MEB Reference
 
+> **Canonical Sources:**
+> - CALP Network, *Cash and Voucher Assistance (CVA) Minimum Standards* (2024): https://www.calpnetwork.org/publication/cash-and-voucher-assistance-cva-minimum-standards/
+> - CALP Network, *Glossary of Terminology for CVA*: https://www.calpnetwork.org/resources/glossary-of-terms/
+> - WFP VAM Global Food Prices (via HDX HAPI): https://hapi.humdata.org/docs
+
 ## 1. Mandatory Preconditions Before Recommending Unconditional Cash (MPCA)
 
 | Dimension | Required Precondition | Disqualifying Red Flag (Switch to In-Kind / Vouchers / Hybrid) |
@@ -13,6 +18,6 @@
 ## 2. Targeting, MEB & PDM Audit Checks
 
 - **MEB / SMEB Gap:** Transfer value should be anchored to the CWG-endorsed Minimum Expenditure Basket (MEB) or Survival MEB (SMEB) minus household self-reliance/other assistance — never an arbitrary round number.
-- **Exclusion Error (Type I):** Vulnerable households excluded due to missing IDs, phone/SIM ownership barriers, inaccessible registration sites, or rigid PMT formulas.
-- **Inclusion Error (Type II):** Resources diverted to less-vulnerable households due to elite capture or outdated beneficiary lists.
-- **Mandatory PDM & Market Triggers:** Document (1) market price monitoring cadence (e.g., monthly JMMI), (2) inflation threshold that triggers transfer-value revision, (3) safe feedback/complaints mechanism (CRM), and (4) protection monitoring post-distribution.
+- **Inclusion Error (Type I / α — Cornia & Stewart / CALP):** Resources diverted to non-eligible or less-vulnerable households due to elite capture, political interference, or outdated beneficiary lists.
+- **Exclusion Error (Type II / β — Cornia & Stewart / CALP):** Eligible vulnerable households excluded due to missing civil IDs, phone/SIM ownership barriers, inaccessible registration sites, or rigid PMT formulas.
+- **Mandatory PDM & Market Triggers:** Document (1) market price monitoring cadence (WFP VAM Market Monitor / monthly JMMI), (2) inflation threshold that triggers transfer-value revision, (3) safe feedback/complaints mechanism (CRM), and (4) protection monitoring post-distribution.
