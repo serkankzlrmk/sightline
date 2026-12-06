@@ -112,6 +112,12 @@ MAP_PILOT_LAYERS: dict[str, dict[str, str]] = {
         "expected_unit": "people",
         "measure_type": "stock",
     },
+    "ipc_phase3_plus_population": {
+        "label": "Acute Food Insecurity — IPC Phase 3+ (HDX HAPI)",
+        "expected_tier": "tier_1_core",
+        "expected_unit": "people",
+        "measure_type": "stock",
+    },
 }
 
 _NO_OBS_NOTE = (

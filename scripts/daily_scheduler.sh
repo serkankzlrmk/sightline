@@ -91,6 +91,9 @@ while :; do
       python -m datasources.ingest --source wfp_prices \
         --countries "${WFP_PRICES_INGEST_COUNTRIES:-SDN,YEM,SOM,SSD,ETH,AFG,SYR,COD,NGA,HTI}" || wfp_rc=$?
       echo "[daily] wfp_prices rc=$wfp_rc"
+      ipc_rc=0
+      python -m datasources.ipc_hapi --refresh || ipc_rc=$?
+      echo "[daily] ipc_hapi rc=$ipc_rc"
       # Weekly quality aggregation runs AFTER the intended source runs so the
       # artefact reflects this week's hdx/unhcr/idmc/dtm/wfp_prices outcomes; a failed
       # fetch gate is counted in its exit code but never aborts the day.
