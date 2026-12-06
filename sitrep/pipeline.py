@@ -520,6 +520,40 @@ def run_pipeline(
     md_path.write_text(generate_markdown(report), encoding="utf-8")
     logger.info("Markdown report saved: %s", md_path)
 
+    # A09 M4: Record versioned draft input snapshot (best-effort, never blocks report save)
+    try:
+        from sitrep.snapshot import SnapshotRegistry, build_sitrep_snapshot
+
+        ev_ids: list[str] = []
+        for cl in clusters or []:
+            for doc in cl.get("documents", []) if isinstance(cl, dict) else []:
+                rid = doc.get("report_id") if isinstance(doc, dict) else None
+                if rid is not None:
+                    ev_ids.append(str(rid))
+        ind_keys: list[str] = []
+        for fig in (hdx_context or {}).get("key_figures", []) if isinstance(hdx_context, dict) else []:
+            if isinstance(fig, dict) and fig.get("label"):
+                ind_keys.append(f"{fig.get('source', 'hdx')}:{fig['label']}:{fig.get('date', '')}")
+
+        snap = build_sitrep_snapshot(
+            country=country,
+            date_from=date_from,
+            date_to=date_to,
+            evidence_report_ids=ev_ids,
+            indicator_keys=ind_keys,
+            artifact_paths={"json": str(report_path), "md": str(md_path)},
+        )
+        reg = SnapshotRegistry(OUTPUT_REPORTS_DIR.parent / "snapshots")
+        recorded, dup = reg.record_draft(snap)
+        logger.info(
+            "Publication snapshot recorded: %s (rev=%d, duplicate_skipped=%s)",
+            recorded.snapshot_id,
+            recorded.revision,
+            dup,
+        )
+    except Exception as exc:  # noqa: BLE001 — snapshot recording must never fail SITREP output
+        logger.warning("Snapshot recording skipped: %s", exc)
+
     logger.info("=" * 60)
     logger.info("Pipeline completed successfully!")
     logger.info("  JSON  : %s", report_path)
