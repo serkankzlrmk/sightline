@@ -613,3 +613,105 @@ def api_country_refresh(country):
         return jsonify({"error": "Insufficient data for " + country}), 404
     _log_event(current_uid(), "country_card_refreshed", {"country": country})
     return jsonify({"ok": True, "country": country})
+
+
+# ── A09 M3: Verified Country Map indicator layer (cached, hideable) ──────────
+
+_MAP_INDICATOR_CACHE: dict[str, tuple[float, str, dict]] = {}
+_MAP_INDICATOR_CACHE_LOCK = threading.Lock()
+_MAP_INDICATOR_CACHE_TTL = 300.0
+
+
+def _clear_map_indicator_cache() -> None:
+    """Clear in-memory indicator layer cache (used by tests)."""
+    with _MAP_INDICATOR_CACHE_LOCK:
+        _MAP_INDICATOR_CACHE.clear()
+
+
+@public_bp.route("/map/indicators")
+def api_map_indicators():
+    """Public A09 M3 pilot: bounded verified indicator layer for the Country Map.
+
+    Independently hideable via `MAP_INDICATOR_LAYER_ENABLED=false`.
+    Distinguishes `no_observation` from `0`, includes source/unit/date/tier/cache
+    metadata, and reports cold/warm latency and payload bytes.
+    """
+    from datetime import UTC, datetime
+
+    import config as _cfg
+    from sightline_read.indicators import MAP_PILOT_LAYERS, country_layer_summary
+
+    if not getattr(_cfg, "MAP_INDICATOR_LAYER_ENABLED", True):
+        return jsonify({"error": "Indicator map layer disabled", "enabled": False}), 404
+
+    layer = (request.args.get("layer") or "dtm_idp_caseload").strip()
+    if layer not in MAP_PILOT_LAYERS:
+        return (
+            jsonify(
+                {
+                    "error": f"Unsupported layer {layer!r}",
+                    "available_layers": [
+                        {"id": k, "label": v["label"], "unit": v["expected_unit"], "tier": v["expected_tier"]}
+                        for k, v in MAP_PILOT_LAYERS.items()
+                    ],
+                }
+            ),
+            400,
+        )
+
+    t0 = _time.perf_counter()
+    now = _time.time()
+    with _MAP_INDICATOR_CACHE_LOCK:
+        cached = _MAP_INDICATOR_CACHE.get(layer)
+        if cached and (now - cached[0]) < _MAP_INDICATOR_CACHE_TTL:
+            _, generated_at, payload_copy = cached
+            resp_body = {
+                **payload_copy,
+                "cache": {"hit": True, "ttl_seconds": int(_MAP_INDICATOR_CACHE_TTL), "generated_at": generated_at},
+            }
+            raw_bytes = len(json.dumps(resp_body, separators=(",", ":")).encode("utf-8"))
+            resp_body["metrics"] = {
+                "latency_ms": round((_time.perf_counter() - t0) * 1000, 2),
+                "payload_bytes": raw_bytes,
+            }
+            return jsonify(resp_body)
+
+    summary_payload = country_layer_summary(layer=layer)
+    generated_at = datetime.now(UTC).isoformat()
+    with _MAP_INDICATOR_CACHE_LOCK:
+        _MAP_INDICATOR_CACHE[layer] = (_time.time(), generated_at, summary_payload)
+
+    resp_body = {
+        **summary_payload,
+        "cache": {"hit": False, "ttl_seconds": int(_MAP_INDICATOR_CACHE_TTL), "generated_at": generated_at},
+    }
+    raw_bytes = len(json.dumps(resp_body, separators=(",", ":")).encode("utf-8"))
+    resp_body["metrics"] = {
+        "latency_ms": round((_time.perf_counter() - t0) * 1000, 2),
+        "payload_bytes": raw_bytes,
+    }
+    return jsonify(resp_body)
+
+
+# ── A09 M2: Proposal Studio source-backed country context (fail-soft) ────────
+
+
+@public_bp.route("/proposal/context/<country_iso3>")
+@require_auth
+def api_proposal_country_context(country_iso3):
+    """Auth-gated read contract for Proposal Studio country context.
+
+    Uses the exact same `sightline_read` contract as MCP and the Sightline agent.
+    Fail-soft: returns HTTP 200 with `degraded: true` when a provider is
+    unavailable so Proposal editing is never blocked.
+    """
+    from sightline_read.briefs import proposal_country_context
+
+    iso = (country_iso3 or "").strip().upper()
+    if len(iso) != 3 or not iso.isalpha():
+        return jsonify({"error": "country_iso3 must be a 3-letter ISO3 code"}), 400
+    payload = proposal_country_context(iso)
+    _log_event(
+        current_uid(), "proposal_context_read", {"country_iso3": iso, "degraded": payload.get("degraded", False)}
+    )
+    return jsonify(payload)

@@ -220,7 +220,14 @@
           <button type="button" class="map-filter-btn active" data-map-filter="all">All</button>
           <button type="button" class="map-filter-btn" data-map-filter="alerts">Active alerts <span class="map-filter-count" data-filter-count="alerts"></span></button>
           <button type="button" class="map-filter-btn" data-map-filter="high">High attention <span class="map-filter-count" data-filter-count="high"></span></button>
+          <select id="map-indicator-layer" class="map-filter-btn" aria-label="Verified indicator layer">
+            <option value="">Layer: Alerts</option>
+            <option value="dtm_idp_caseload">Layer: IDPs (DTM)</option>
+            <option value="fts_requirements_revised">Layer: Funding (FTS)</option>
+            <option value="hdx_refugees_total">Layer: Refugees (UNHCR)</option>
+          </select>
         </div>
+        <div id="map-indicator-meta" class="map-filter-label" hidden></div>
       </div>
 
       <div class="map-legend-shell" aria-label="Map legend">

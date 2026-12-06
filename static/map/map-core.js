@@ -196,6 +196,61 @@ function updateMapContextStats(countries, visibleCountries = countries) {
   if (highFilter) highFilter.textContent = countries.filter(c => c.severity === 'high').length;
 }
 
+// A09 M3: Optional verified indicator layer state (defaults off)
+let mapIndicatorLayer = '';
+let mapIndicatorData = null;
+let mapIndicatorByCountry = {};
+
+async function setMapIndicatorLayer(layer) {
+  mapIndicatorLayer = (layer || '').trim();
+  const metaEl = document.getElementById('map-indicator-meta');
+  if (!mapIndicatorLayer) {
+    mapIndicatorData = null;
+    mapIndicatorByCountry = {};
+    if (metaEl) { metaEl.textContent = ''; metaEl.hidden = true; }
+    updateMapMarkers();
+    return;
+  }
+  try {
+    const resp = await fetch(`/api/map/indicators?layer=${encodeURIComponent(mapIndicatorLayer)}`);
+    if (resp.status === 404) {
+      const sel = document.getElementById('map-indicator-layer');
+      if (sel) sel.hidden = true;
+      mapIndicatorLayer = '';
+      mapIndicatorData = null;
+      mapIndicatorByCountry = {};
+      if (metaEl) { metaEl.textContent = ''; metaEl.hidden = true; }
+      return;
+    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const payload = await resp.json();
+    mapIndicatorData = payload;
+    mapIndicatorByCountry = {};
+    (payload.countries || []).forEach(entry => {
+      if (entry.country) mapIndicatorByCountry[entry.country.toLowerCase()] = entry;
+      if (entry.iso3) mapIndicatorByCountry[entry.iso3.toLowerCase()] = entry;
+    });
+    if (metaEl && payload.summary) {
+      const s = payload.summary;
+      const latest = s.latest_as_of_date ? ` · as of ${s.latest_as_of_date}` : '';
+      metaEl.textContent = `${s.observed_count} observed · ${s.no_observation_count} no observation (≠ 0)${latest}`;
+      metaEl.hidden = false;
+    }
+    updateMapMarkers();
+  } catch (err) {
+    console.warn('[map] indicator layer load failed:', err);
+    if (metaEl) { metaEl.textContent = 'Verified layer unavailable'; metaEl.hidden = false; }
+  }
+}
+window.setMapIndicatorLayer = setMapIndicatorLayer;
+
+function getCountryIndicatorEntry(crisis) {
+  if (!mapIndicatorLayer || !crisis) return null;
+  const iso = (crisis.iso3 || '').toLowerCase();
+  const name = (crisis.country || '').toLowerCase();
+  return (iso && mapIndicatorByCountry[iso]) || (name && mapIndicatorByCountry[name]) || null;
+}
+
 function updateMapMarkers() {
   if (!leafletMap || typeof L === 'undefined') return;
 
@@ -223,14 +278,27 @@ function updateMapMarkers() {
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
 
     const level = currentAlerts(c)[0]?.alert_level;
-    const color = gdacsColors[level] || '#8493a5';
-    const sevClass = level === 'Red' ? 'severity-high' : level === 'Orange' ? 'severity-medium' : '';
+    let color = gdacsColors[level] || '#8493a5';
+    let sevClass = level === 'Red' ? 'severity-high' : level === 'Orange' ? 'severity-medium' : '';
+    let extraStyle = '';
+
+    if (mapIndicatorLayer) {
+      const ind = getCountryIndicatorEntry(c);
+      if (ind && ind.status === 'observed') {
+        color = '#0d9488';
+        sevClass = '';
+      } else {
+        color = '#94a3b8';
+        sevClass = '';
+        extraStyle = 'opacity:0.42;border:1.5px dashed #475569;';
+      }
+    }
 
     const reportCount = Number(c.report_count) || 0;
     const markerSize = Math.min(28, Math.max(16, 16 + Math.sqrt(reportCount) * 0.7));
     const icon = L.divIcon({
       className: 'crisis-marker',
-      html: `<div class="crisis-marker-dot ${sevClass}" style="--marker-size:${markerSize}px;background:${color};box-shadow:0 0 6px ${color}aa;"></div>`,
+      html: `<div class="crisis-marker-dot ${sevClass}" style="--marker-size:${markerSize}px;background:${color};box-shadow:0 0 6px ${color}aa;${extraStyle}"></div>`,
       iconSize: [markerSize, markerSize],
       iconAnchor: [markerSize / 2, markerSize / 2],
     });
@@ -485,6 +553,19 @@ function renderCrisisPanelContent(bodyEl, crisis, isAuthed, color, sevLabels) {
     html += `<span class="crisis-meta-item" style="color:var(--text-muted);">Updated ${esc(dateStr)}</span>`;
   }
   html += `</div>`;
+  if (mapIndicatorLayer && mapIndicatorData) {
+    const ind = getCountryIndicatorEntry(crisis);
+    const label = mapIndicatorData.label || mapIndicatorLayer;
+    html += `<div class="country-card-section"><div class="country-card-section-title">${esc(label)}</div>`;
+    if (ind && ind.status === 'observed') {
+      const formatted = Number(ind.value).toLocaleString('en-US');
+      html += `<div class="crisis-meta"><span class="crisis-meta-item"><strong>${esc(formatted)}</strong> ${esc(ind.unit || '')}</span>`;
+      html += `<span class="crisis-meta-item">${esc(ind.source || '')} · ${esc(ind.tier || '')} · as of ${esc(ind.as_of_date || '')}</span></div>`;
+    } else {
+      html += `<div class="crisis-meta"><span class="crisis-meta-item" style="color:var(--text-muted);">No observation stored (not zero)</span></div>`;
+    }
+    html += `</div>`;
+  }
   if (crisis.themes && crisis.themes.length) {
     html += `<div class="crisis-themes">${crisis.themes.map(t => `<span class="crisis-theme-tag">${esc(t)}</span>`).join('')}</div>`;
   } else if (crisis.top_themes && crisis.top_themes.length) {

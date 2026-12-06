@@ -123,6 +123,16 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
+  // A09 M3: Verified indicator layer selector (optional, defaults off)
+  const mapLayerSel = document.getElementById('map-indicator-layer');
+  if (mapLayerSel) {
+    mapLayerSel.addEventListener('change', () => {
+      if (typeof window.setMapIndicatorLayer === 'function') {
+        window.setMapIndicatorLayer(mapLayerSel.value);
+      }
+    });
+  }
+
   // Mobile bottom tab bar
   document.querySelectorAll('.mobile-tab[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => {

@@ -122,3 +122,85 @@ def country_brief(country: str) -> dict:
         }
     _cache_set(iso, payload)
     return {**payload, "cache_hit": False}
+
+
+def proposal_country_context(country_iso3: str, evidence_limit: int = 5) -> dict:
+    """A09 M2: Source-backed country context for Proposal Studio.
+
+    Reuses the exact same `sightline_read.indicators` + `sightline_read.corpus`
+    read contract as MCP and the Sightline agent. Fail-soft by design: an
+    unavailable indicator store or corpus never raises and never blocks editing.
+    """
+    iso = (country_iso3 or "").strip().upper()
+    if len(iso) != 3 or not iso.isalpha():
+        return {
+            "ok": False,
+            "country_iso3": iso,
+            "country_name": "",
+            "indicators": [],
+            "recent_evidence": [],
+            "degraded": False,
+            "warnings": ["country_iso3 must be a 3-letter ISO3 code"],
+            "tier_note": "",
+        }
+
+    country_name = ""
+    try:
+        from sitrep.countries import _COUNTRY_TO_ISO3
+
+        country_name = next((n for n, code in _COUNTRY_TO_ISO3.items() if code == iso), "")
+    except Exception:  # noqa: BLE001
+        country_name = ""
+
+    warnings: list[str] = []
+    indicators_list: list[dict] = []
+    tier_note = ""
+    try:
+        from sightline_read import indicators as _ind
+
+        res = _ind.series(_ind.SeriesQuery(country_iso3=iso, limit=30))
+        indicators_list = res.get("points", [])
+        tier_note = res.get("tier_note", "")
+    except Exception as exc:  # noqa: BLE001 — fail-soft: never block Proposal editing
+        logger.warning("proposal_country_context indicators degraded for %s: %s", iso, exc)
+        warnings.append(f"indicators_unavailable:{type(exc).__name__}")
+
+    evidence_list: list[dict] = []
+    if country_name:
+        try:
+            from sightline_read import corpus as _corpus
+
+            lim = max(1, min(int(evidence_limit or 5), 10))
+            hits = _corpus.search(
+                "humanitarian needs displacement funding",
+                filters=_corpus.SearchFilters(countries=(country_name,)),
+                limit=lim,
+            )
+            for h in hits:
+                evidence_list.append(
+                    {
+                        "report_id": h.get("report_id"),
+                        "title": h.get("title", ""),
+                        "date": h.get("date", ""),
+                        "source": h.get("source", ""),
+                        "url": h.get("url", ""),
+                        "snippet": (h.get("snippet") or "")[:400],
+                    }
+                )
+        except Exception as exc:  # noqa: BLE001 — fail-soft: never block Proposal editing
+            logger.warning("proposal_country_context corpus degraded for %s: %s", iso, exc)
+            warnings.append(f"corpus_unavailable:{type(exc).__name__}")
+    else:
+        warnings.append("unknown_iso3_no_corpus_lookup")
+
+    return {
+        "ok": True,
+        "contract_version": "a09.proposal_context.v1",
+        "country_iso3": iso,
+        "country_name": country_name,
+        "indicators": indicators_list,
+        "recent_evidence": evidence_list,
+        "degraded": bool(warnings),
+        "warnings": warnings,
+        "tier_note": tier_note,
+    }

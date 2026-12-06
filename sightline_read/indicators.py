@@ -89,3 +89,157 @@ def available() -> dict:
         "tier_conflicts": quality.get("tier_conflict_count", 0),
         "tier_note": _TIER_NOTE,
     }
+
+
+# ── A09 M3: Country Map verified indicator layer ─────────────────────────────
+
+MAP_PILOT_LAYERS: dict[str, dict[str, str]] = {
+    "dtm_idp_caseload": {
+        "label": "Internally Displaced Persons (IOM DTM)",
+        "expected_tier": "tier_1_core",
+        "expected_unit": "people",
+        "measure_type": "stock",
+    },
+    "fts_requirements_revised": {
+        "label": "Humanitarian Funding Requirements (OCHA FTS)",
+        "expected_tier": "tier_1_core",
+        "expected_unit": "USD",
+        "measure_type": "flow",
+    },
+    "hdx_refugees_total": {
+        "label": "Refugees (UNHCR / HDX)",
+        "expected_tier": "tier_1_core",
+        "expected_unit": "people",
+        "measure_type": "stock",
+    },
+}
+
+_NO_OBS_NOTE = (
+    "Countries with status='no_observation' have no stored reading for this layer; "
+    "missing observations are NEVER zero (0 is explicitly marked status='observed')."
+)
+
+
+def country_layer_summary(
+    layer: str = "dtm_idp_caseload",
+    countries: list[tuple[str, str]] | None = None,
+    limit: int = 100,
+) -> dict:
+    """Bounded country-level summary for one verified indicator layer.
+
+    Uses national-level rows (`admin_pcode == ''`) from `datasources.latest_indicators`
+    so sub-national rows are never double-counted, and explicitly distinguishes
+    `no_observation` (`value=None`) from an observed zero (`value=0`).
+    """
+    from datasources import latest_indicators
+
+    if layer not in MAP_PILOT_LAYERS:
+        raise ValueError(f"Unsupported map layer {layer!r}; choose from {sorted(MAP_PILOT_LAYERS)}")
+
+    meta = MAP_PILOT_LAYERS[layer]
+    bounded_limit = max(1, min(int(limit or 100), 100))
+
+    if countries is None:
+        from sitrep.countries import _COUNTRY_TO_ISO3
+
+        # Deduplicate by ISO3 keeping canonical display name, bounded to `bounded_limit`.
+        seen_iso: set[str] = set()
+        countries = []
+        for name, iso in _COUNTRY_TO_ISO3.items():
+            iso_u = (iso or "").strip().upper()
+            if len(iso_u) == 3 and iso_u not in seen_iso:
+                seen_iso.add(iso_u)
+                countries.append((name, iso_u))
+                if len(countries) >= bounded_limit:
+                    break
+    else:
+        countries = [(n, (c or "").strip().upper()) for n, c in countries[:bounded_limit] if c]
+
+    # Direct read from the authoritative indicator store (same source as MCP/agent).
+    raw_rows = latest_indicators(indicator=layer, limit=500)
+    by_iso: dict[str, dict] = {}
+    for row in raw_rows:
+        # National-level rows only — never mix admin1 sub-rows into country totals.
+        if row.get("admin_pcode"):
+            continue
+        iso = (row.get("country_iso3") or "").strip().upper()
+        if not iso:
+            continue
+        prev = by_iso.get(iso)
+        if prev is None or (row.get("as_of_date") or "") > (prev.get("as_of_date") or ""):
+            by_iso[iso] = row
+
+    entries: list[dict] = []
+    observed_values: list[float] = []
+    sources: set[str] = set()
+    tiers: set[str] = set()
+    units: set[str] = set()
+    dates: list[str] = []
+
+    for name, iso in countries:
+        row = by_iso.get(iso)
+        if row is not None and row.get("value") is not None:
+            val = float(row["value"])
+            observed_values.append(val)
+            if row.get("source"):
+                sources.add(row["source"])
+            if row.get("source_tier"):
+                tiers.add(row["source_tier"])
+            if row.get("unit"):
+                units.add(row["unit"])
+            if row.get("as_of_date"):
+                dates.append(row["as_of_date"])
+            entries.append(
+                {
+                    "country": name,
+                    "iso3": iso,
+                    "status": "observed",
+                    "value": val,
+                    "unit": row.get("unit"),
+                    "measure_type": row.get("measure_type"),
+                    "source": row.get("source"),
+                    "tier": row.get("source_tier"),
+                    "as_of_date": row.get("as_of_date"),
+                    "round": row.get("round") or None,
+                }
+            )
+        else:
+            entries.append(
+                {
+                    "country": name,
+                    "iso3": iso,
+                    "status": "no_observation",
+                    "value": None,
+                    "unit": None,
+                    "measure_type": None,
+                    "source": None,
+                    "tier": None,
+                    "as_of_date": None,
+                    "round": None,
+                }
+            )
+
+    # Sum only when all observed rows share one unit & one tier (never blend tiers/units).
+    can_sum = bool(observed_values) and len(units) <= 1 and len(tiers) <= 1
+    observed_total = round(sum(observed_values), 2) if can_sum else None
+
+    return {
+        "layer": layer,
+        "label": meta["label"],
+        "expected_tier": meta["expected_tier"],
+        "expected_unit": meta["expected_unit"],
+        "measure_type": meta["measure_type"],
+        "countries": entries,
+        "summary": {
+            "total_countries": len(entries),
+            "observed_count": len(observed_values),
+            "no_observation_count": len(entries) - len(observed_values),
+            "observed_total": observed_total,
+            "sources": sorted(sources),
+            "tiers": sorted(tiers),
+            "units": sorted(units),
+            "latest_as_of_date": max(dates) if dates else None,
+        },
+        "no_observation_note": _NO_OBS_NOTE,
+        "tier_note": _TIER_NOTE,
+    }
