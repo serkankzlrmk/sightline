@@ -80,6 +80,8 @@ PROJECT_ROOT = Path(__file__).parent
 BASE_DIR = PROJECT_ROOT
 DOWNLOADS_DIR = Path(os.getenv("DOWNLOADS_DIR", str(PROJECT_ROOT / "reliefweb_downloads")))
 DB_PATH = Path(os.getenv("DB_PATH", str(PROJECT_ROOT / "reliefweb.db")))
+# Rolling corpus retention window for reliefweb.db + derived Chroma vectors (A08: 6 months).
+CORPUS_RETENTION_DAYS: int = int(os.getenv("CORPUS_RETENTION_DAYS", "180"))
 CHATS_DB_PATH = Path(os.getenv("CHATS_DB_PATH", str(PROJECT_ROOT / "chats.db")))
 INGEST_STATUS_PATH = Path(os.getenv("INGEST_STATUS_PATH", str(DB_PATH.parent / "ingest_status.json")))
 

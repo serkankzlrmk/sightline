@@ -3,7 +3,7 @@
 backfill_ingest.py — One-time backfill ingestion for Sightline.
 
 Fetches ALL reports from ReliefWeb API for the last N days (default 30),
-ingests them into SQLite + ChromaDB, then purges data older than 90 days.
+ingests them into SQLite + ChromaDB, then purges data older than CORPUS_RETENTION_DAYS (default: 180 days).
 
 This is intended to be run ONCE to populate the database with historical data
 before switching to the daily auto-ingest cron (daily_ingest.py).
@@ -59,7 +59,7 @@ log = logging.getLogger("backfill_ingest")
 DB_PATH = str(config.DB_PATH)
 CHROMA_DIR = str(config.CHROMA_DIR)
 APPNAME = RELIEFWEB_APPNAME
-PURGE_DAYS = 90
+PURGE_DAYS = config.CORPUS_RETENTION_DAYS
 RELIEFWEB_API_URL = RELIEFWEB_REPORTS_API
 PAGE_SIZE = 100  # max per request (ReliefWeb API limit)
 
@@ -219,7 +219,9 @@ def main():
     parser.add_argument("--to", dest="date_to", help="End date YYYY-MM-DD (overrides --days)")
     parser.add_argument("--no-purge", action="store_true", help="Skip the purge step")
     parser.add_argument("--dry-run", action="store_true", help="Preview only, no writes")
-    parser.add_argument("--purge-days", type=int, default=PURGE_DAYS, help="Purge threshold in days (default: 90)")
+    parser.add_argument(
+        "--purge-days", type=int, default=PURGE_DAYS, help=f"Purge threshold in days (default: {PURGE_DAYS})"
+    )
     args = parser.parse_args()
 
     # Determine date range

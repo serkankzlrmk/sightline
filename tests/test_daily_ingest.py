@@ -25,7 +25,7 @@ def test_purge_only_runs_purge_with_defaults(ingest_module, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["daily_ingest.py", "--purge-only"])
 
     assert ingest_module.main() == 0
-    assert calls["args"] == (90, False)  # default 90-day threshold, real run
+    assert calls["args"] == (180, False)  # default 180-day (6-month) threshold, real run
     assert len(checkpoints) == 1  # WAL checkpoint runs after the purge
 
 

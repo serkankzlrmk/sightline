@@ -102,9 +102,10 @@ while :; do
       echo "[daily] ingest reported failure — downstream steps will decide with their own gates" >&2
     fi
 
-    # 90-day data purge, scheduled as its own step right after ingest (the
-    # ingest call above runs with --no-purge). daily_ingest logs the number of
-    # purged reports/chunks; a purge failure must not abort the loop.
+    # Rolling corpus purge (CORPUS_RETENTION_DAYS, default 180 days / 6 months),
+    # scheduled as its own step right after ingest (the ingest call above runs
+    # with --no-purge). daily_ingest logs the number of purged reports/chunks;
+    # a purge failure must not abort the loop.
     if [ "$ingest_status" = "ok" ]; then
       purge_log=$(python scripts/daily_ingest.py --purge-only 2>&1) || purge_log="$purge_log [purge step failed]"
       echo "[daily] purge: $purge_log"

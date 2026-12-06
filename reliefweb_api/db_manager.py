@@ -304,7 +304,7 @@ class DatabaseManager:
     # PURGE OLD DATA
     # -------------------------------------------------------------------------
 
-    def purge_old_reports(self, days: int = 90) -> int:
+    def purge_old_reports(self, days: int = 180) -> int:
         """Delete reports (and their chunks) older than `days` days.
 
         Returns the number of reports purged.
@@ -320,16 +320,20 @@ class DatabaseManager:
             ]
             if not old_ids:
                 return 0
-            # Delete chunks first (FK constraint)
-            conn.execute("DELETE FROM chunks WHERE report_id IN ({})".format(",".join("?" * len(old_ids))), old_ids)
-            # Delete reports
-            conn.execute("DELETE FROM reports WHERE report_id IN ({})".format(",".join("?" * len(old_ids))), old_ids)
+            # Batch IN (...) clauses to stay well below SQLITE_MAX_VARIABLE_NUMBER.
+            for i in range(0, len(old_ids), 500):
+                batch = old_ids[i : i + 500]
+                placeholders = ",".join("?" * len(batch))
+                # Delete chunks first (FK constraint)
+                conn.execute(f"DELETE FROM chunks WHERE report_id IN ({placeholders})", batch)
+                # Delete reports
+                conn.execute(f"DELETE FROM reports WHERE report_id IN ({placeholders})", batch)
             conn.commit()
             return len(old_ids)
         finally:
             conn.close()
 
-    def get_old_report_ids(self, days: int = 90) -> list[int]:
+    def get_old_report_ids(self, days: int = 180) -> list[int]:
         """Return list of report_ids older than `days` days (for ChromaDB purge)."""
         from datetime import timedelta
 

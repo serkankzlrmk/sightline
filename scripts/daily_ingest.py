@@ -5,7 +5,7 @@ daily_ingest.py — Automated daily ingestion + purge for Sightline.
 Runs every morning at 06:00 UTC via cron:
   1. Fetches ALL reports from the previous day (no country/theme filter)
   2. Ingests new reports into SQLite + ChromaDB (in-memory, no disk files)
-  3. Purges reports older than 90 days from both SQLite and ChromaDB
+  3. Purges reports older than CORPUS_RETENTION_DAYS (default: 180 days / 6 months) from both SQLite and ChromaDB
 
 Usage:
   python scripts/daily_ingest.py              # ingest yesterday + purge
@@ -65,7 +65,7 @@ log = logging.getLogger("daily_ingest")
 DB_PATH = str(config.DB_PATH)
 CHROMA_DIR = str(config.CHROMA_DIR)
 APPNAME = RELIEFWEB_APPNAME
-PURGE_DAYS = 90
+PURGE_DAYS = config.CORPUS_RETENTION_DAYS
 RELIEFWEB_API_URL = RELIEFWEB_REPORTS_API
 PAGE_SIZE = 100  # max per request (ReliefWeb API limit)
 
@@ -254,10 +254,12 @@ def main():
     parser.add_argument(
         "--purge-only",
         action="store_true",
-        help="Run only the 90-day purge (+ WAL checkpoint), no ingest",
+        help=f"Run only the {PURGE_DAYS}-day purge (+ WAL checkpoint), no ingest",
     )
     parser.add_argument("--dry-run", action="store_true", help="Preview only, no writes")
-    parser.add_argument("--purge-days", type=int, default=PURGE_DAYS, help="Purge threshold in days (default: 90)")
+    parser.add_argument(
+        "--purge-days", type=int, default=PURGE_DAYS, help=f"Purge threshold in days (default: {PURGE_DAYS})"
+    )
     args = parser.parse_args()
 
     # Purge-only mode: standalone maintenance step so the daily scheduler can
