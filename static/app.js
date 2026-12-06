@@ -8,7 +8,7 @@
 
 // ── Constants ──────────────────────────────────────────────────────────────
 const ADMIN_EMAIL = document.querySelector('meta[name="contact-email"]')?.content || 'support@sightline.ai';
-const TAB_NAMES = ['crisis-map', 'agent', 'sitrep', 'db', 'admin'];
+const TAB_NAMES = ['crisis-map', 'agent', 'sitrep', 'bulletin', 'db', 'admin'];
 const DEFAULT_MODEL = 'flash';
 const CHAT_MODELS = {
   flash: { name: 'Flash', desc: 'Fast responses', premium: false },
