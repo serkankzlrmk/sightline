@@ -917,7 +917,7 @@
     <div class="container">
       <div class="sec-head">
         <h2 id="setup-title">Connect in 3 steps</h2>
-        <p>Choose your assistant below. Same read-only endpoint, four ways in.</p>
+        <p>Choose your assistant below. Same read-only endpoint, five ways in.</p>
       </div>
 
       <div class="workbench">
@@ -944,6 +944,13 @@
               Gemini
             </span>
             <span class="tab-sub">Needs admin credentials</span>
+          </button>
+          <button type="button" role="tab" data-path-tab="copilot" data-track-event="connect_tab" data-track-name="copilot">
+            <span class="tab-top">
+              {{ cl.assistant_logo('copilot', 'pg-tab-copilot', 18) }}
+              Copilot Studio
+            </span>
+            <span class="tab-sub">Microsoft 365 · YAML</span>
           </button>
           <button type="button" role="tab" data-path-tab="cli" data-track-event="connect_tab" data-track-name="cli">
             <span class="tab-top">
@@ -988,6 +995,17 @@
               </div>
             </div>
             {{ cs.steps('gemini', 'page', mcp_url) }}
+          </section>
+
+          <section class="panel" data-path-panel="copilot" hidden>
+            <div class="panel-head">
+              {{ cl.assistant_logo('copilot', 'pg-hdr-copilot', 22) }}
+              <div>
+                <h3 class="panel-title">Microsoft Copilot Studio</h3>
+                <p class="panel-hint">Built for UN &amp; NGO Microsoft 365 teams. Connect via MCP wizard or import our Power Platform YAML.</p>
+              </div>
+            </div>
+            {{ cs.steps('copilot', 'page', mcp_url) }}
           </section>
 
           <section class="panel" data-path-panel="cli" hidden>

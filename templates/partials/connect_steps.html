@@ -138,6 +138,39 @@
         </div>
       </li>
 
+    {% elif assistant == 'copilot' %}
+      <li class="slc-step" data-conn-step="1">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">1</span>
+          <h3 tabindex="-1">Open Copilot Studio Tools</h3>
+          <p>In <strong>Microsoft Copilot Studio</strong>, open your agent and select <strong>Tools → Add a tool → Model Context Protocol (MCP)</strong>.</p>
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('nav', 'copilot-1', 'Copilot Studio Tools menu showing Add a tool and Model Context Protocol', mcp_url) }}
+        </div>
+      </li>
+      <li class="slc-step" data-conn-step="2">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">2</span>
+          <h3 tabindex="-1">Add the MCP server URL</h3>
+          <p>Name it <strong>Sightline Humanitarian</strong>, paste this Streamable HTTP URL, and choose <strong>OAuth 2.0</strong> (scope <code>sightline:read</code>).</p>
+          {{ _url_field(assistant, ctx, mcp_url) }}
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('form', 'copilot-2', 'Copilot Studio MCP dialog with Sightline URL and OAuth 2.0', mcp_url) }}
+        </div>
+      </li>
+      <li class="slc-step" data-conn-step="3">
+        <div class="slc-step-text">
+          <span class="slc-step-num" aria-hidden="true">3</span>
+          <h3 tabindex="-1">Sign in and press Allow</h3>
+          <p>Sign in with your Sightline account, press <strong>Allow access</strong>, and all read-only humanitarian tools appear automatically in your agent.</p>
+        </div>
+        <div class="slc-step-media">
+          {{ cm.mock('consent', 'consent', 'Sightline authorization screen with Allow access highlighted', mcp_url) }}
+        </div>
+      </li>
+
     {% elif assistant == 'cli' %}
       <li class="slc-step" data-conn-step="1">
         <div class="slc-step-text">
@@ -182,6 +215,15 @@
         <span class="slc-badge slc-badge--ok">Available</span>
       </div>
       <code>gemini extensions install https://github.com/serkankzlrmk/sightline</code>
+    </div>
+  {% elif assistant == 'copilot' %}
+    <div class="slc-callout">
+      <div class="slc-callout-head">
+        <strong>Importing via Power Platform Custom Connectors?</strong>
+        <span class="slc-badge slc-badge--ok">Swagger 2.0 YAML</span>
+      </div>
+      <p class="slc-note">Download our pre-configured OpenAPI definition (<code>x-ms-agentic-protocol: mcp-streamable-1.0</code>) and import it under <strong>Power Platform → Custom Connectors → Import an OpenAPI file</strong>:</p>
+      <a class="slc-btn" href="/static/sightline-copilot-connector.yaml" download>Download sightline-copilot-connector.yaml ↓</a>
     </div>
   {% elif assistant == 'cli' %}
     <p class="slc-note slc-note--sub">Also supported: Cursor, VS Code, Cline, Claude Code, and n8n. See copy-paste configs in <a href="https://github.com/serkankzlrmk/sightline/blob/main/docs/MCP_CLIENTS.md" target="_blank" rel="noopener">the client guide</a>.</p>
