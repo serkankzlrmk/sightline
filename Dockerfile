@@ -21,8 +21,6 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
 
 # Install Python dependencies (system-wide)
 COPY requirements.txt .
-# Install CPU-only torch first to avoid 4.5 GB nvidia CUDA packages
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu || true
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Pre-install MCP server packages (avoids 30-60s cold start on first use)

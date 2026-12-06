@@ -7,7 +7,6 @@ import logging
 import os
 import sys
 from datetime import date as _date
-from typing import Literal
 
 # ============================================================================
 # ENVIRONMENT SETUP
@@ -544,6 +543,9 @@ def resync_mcp_tools() -> dict:
                         )
                 except Exception as e:
                     logger.warning("Failed to rebind MCP tools: %s", e)
+                _ra = globals().get("relief_agent")
+                if _ra is not None and hasattr(_ra, "reset"):
+                    _ra.reset()
             return {"added": added, "removed": removed, "total_mcp": len(_mcp_tool_names)}
         except Exception as e:
             logger.warning("MCP resync failed (non-fatal): %s", e)
@@ -587,6 +589,8 @@ mcp_integration.register_reload_hook(resync_mcp_tools)
 # ============================================================================
 # SYSTEM PROMPT
 # ============================================================================
+
+PROMPT_VERSION: str = get_prompt_version()
 
 
 def _build_system_prompt(
@@ -763,16 +767,13 @@ def build_agent(
 ):
     """Build a LangGraph agent for the given model / mode / role.
 
-    Single factory that replaces the duplicated graph construction in
-    agent_bp.py (per-request temp_llm_call + ToolNode). The module-level
-    singleton below (relief_agent) remains for the conversational CLI and the
-    _get_agent() fallback path.
+    Single graph factory used by both per-request web calls (agent_bp.py) and
+    the lazy module-level ``relief_agent`` singleton (CLI + ``get_agent()``
+    fallback path).
 
     Node names are kept as "llm_call" / "tool_node" so the SSE stream loop in
     agent_bp.py keeps working without changes.
     """
-    from langgraph.graph import START, MessagesState, StateGraph
-
     user_tools = get_tools_for_mode(mode=mode, role=role)
     llm_with_tools = model.bind_tools(user_tools)
     llm_no_tools = model.bind_tools([])
@@ -859,71 +860,44 @@ def build_agent(
 
 
 # ============================================================================
-# LANGGRAPH AGENT NODES (module-level singleton — CLI + fallback)
+# LAZY SINGLETON AGENT (CLI + legacy fallback — routes through build_agent)
 # ============================================================================
 
 
-def llm_call(state: MessagesState):
-    """LLM node: decides which tools to call or generates final response."""
-    messages = [SystemMessage(content=_build_system_prompt())] + state["messages"]
-    response = model_with_tools.invoke(messages)
-    return {"messages": [response]}
+class _LazyAgent:
+    """Lazy proxy for the default LangGraph agent (CLI + legacy fallback).
+
+    Defers model initialization and tool binding until first use, then builds
+    and caches the compiled graph via ``build_agent(...)`` so there is only
+    one graph definition in this module.
+    """
+
+    def __init__(self):
+        self._compiled = None
+        self._lock = _threading2.Lock()
+
+    def _get(self):
+        if self._compiled is not None:
+            return self._compiled
+        with self._lock:
+            if self._compiled is not None:
+                return self._compiled
+            live_model = _get_model()
+            if live_model is None:
+                raise RuntimeError("Model not initialized — LLM unavailable")
+            self._compiled = build_agent(live_model, role="admin")
+            return self._compiled
+
+    def reset(self):
+        """Clear the cached compiled graph (e.g. after MCP tools resync)."""
+        with self._lock:
+            self._compiled = None
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
 
 
-def tool_node(state: MessagesState):
-    """Tool execution node: runs all requested tools and returns results."""
-    results = []
-    for tool_call in state["messages"][-1].tool_calls:
-        tool_name = tool_call["name"]
-        logger.debug("  [tool] %s(%s)", tool_name, ", ".join(f"{k}={v!r}" for k, v in tool_call["args"].items()))
-        if tool_name not in tools_by_name:
-            # Try to fix duplicated/corrupted tool names from LLM streaming artifacts
-            # e.g. "get_report_full_contentget_report_full_contentget_report_full_content"
-            matched = None
-            for known in tools_by_name:
-                if tool_name.startswith(known) or tool_name.endswith(known):
-                    matched = known
-                    break
-            if not matched:
-                # Try stripping repeated suffix: find the longest known tool name inside
-                for known in sorted(tools_by_name, key=len, reverse=True):
-                    if known in tool_name:
-                        matched = known
-                        break
-            if matched:
-                logger.warning(f"Tool name corrected: {tool_name!r} → {matched!r}")
-                tool_name = matched
-            else:
-                logger.error(f"Unknown tool: {tool_name!r}, available: {list(tools_by_name.keys())}")
-                results.append(
-                    ToolMessage(
-                        content=f"Error: Unknown tool '{tool_name}'. Available tools: {', '.join(tools_by_name.keys())}",
-                        tool_call_id=tool_call["id"],
-                        name=tool_name,
-                    )
-                )
-                continue
-        tool_fn = tools_by_name[tool_name]
-        observation = invoke_tool(tool_fn, tool_call.get("args") or {}, tool_name)
-        results.append(ToolMessage(content=str(observation), tool_call_id=tool_call["id"], name=tool_name))
-    return {"messages": results}
-
-
-def should_continue(state: MessagesState) -> Literal["tool_node", "__end__"]:
-    last = state["messages"][-1]
-    if hasattr(last, "tool_calls") and last.tool_calls:
-        return "tool_node"
-    return "__end__"
-
-
-# Build the graph
-_builder = StateGraph(MessagesState)
-_builder.add_node("llm_call", llm_call)
-_builder.add_node("tool_node", tool_node)
-_builder.add_edge(START, "llm_call")
-_builder.add_conditional_edges("llm_call", should_continue, ["tool_node", "__end__"])
-_builder.add_edge("tool_node", "llm_call")
-relief_agent = _builder.compile()
+relief_agent = _LazyAgent()
 
 _INVOKE_CONFIG = {"recursion_limit": 25}  # max tool-call rounds per turn
 

@@ -382,31 +382,22 @@ def _embed_missing(chunks: list[dict], missing_indices: list[int]) -> None:
     """
     try:
         from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
-    except Exception:
-        DefaultEmbeddingFunction = None
+    except Exception as exc:
+        raise RuntimeError(
+            "chromadb DefaultEmbeddingFunction is unavailable; cannot re-embed missing chunk embeddings."
+        ) from exc
 
     try:
-        if DefaultEmbeddingFunction is not None:
-            ef = DefaultEmbeddingFunction()
-            texts = [chunks[i].get("text", "") for i in missing_indices]
-            if not any(texts):
-                logger.warning("All missing-embedding chunks have empty text — cannot re-embed.")
-                return
-            vectors = ef(texts)
-            for idx, vec in zip(missing_indices, vectors, strict=False):
-                # Normalise to a JSON-serializable list (ef may return ndarray)
-                chunks[idx]["embedding"] = vec.tolist() if hasattr(vec, "tolist") else list(vec)
-            logger.info("Re-embedded %d chunks (%d dims)", len(missing_indices), len(vectors[0]) if vectors else 0)
-        else:
-            # Last-resort fallback: try sentence-transformers directly
-            from sentence_transformers import SentenceTransformer
-
-            model = SentenceTransformer("all-MiniLM-L6-v2")
-            texts = [chunks[i].get("text", "") for i in missing_indices]
-            vectors = model.encode(texts).tolist()
-            for idx, vec in zip(missing_indices, vectors, strict=False):
-                chunks[idx]["embedding"] = vec
-            logger.info("Re-embedded %d chunks via sentence-transformers", len(missing_indices))
+        ef = DefaultEmbeddingFunction()
+        texts = [chunks[i].get("text", "") for i in missing_indices]
+        if not any(texts):
+            logger.warning("All missing-embedding chunks have empty text — cannot re-embed.")
+            return
+        vectors = ef(texts)
+        for idx, vec in zip(missing_indices, vectors, strict=False):
+            # Normalise to a JSON-serializable list (ef may return ndarray)
+            chunks[idx]["embedding"] = vec.tolist() if hasattr(vec, "tolist") else list(vec)
+        logger.info("Re-embedded %d chunks (%d dims)", len(missing_indices), len(vectors[0]) if vectors else 0)
     except Exception as exc:
         logger.warning("Re-embedding failed (clustering will raise): %s", exc)
 

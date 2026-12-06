@@ -29,6 +29,38 @@ from sightline_read import corpus, indicators, reports, response
 
 TierName = Literal["tier_1_core", "tier_2_context", "tier_3_telemetry"]
 
+TIER_1_CORE_SOURCES: tuple[str, ...] = (
+    "fts",
+    "hdx",
+    "unhcr_population",
+    "idmc",
+    "iom_dtm",
+    "wfp_vam",
+)
+
+COVERAGE_NOTE = (
+    "Absence of a source for this country means no indexed data is available — never interpret missing sources as zero."
+)
+
+
+def _tier1_coverage(items: list[dict]) -> dict:
+    """Compute tier_1_core source presence/absence for a country's indicator rows."""
+    present_all = {
+        str(item.get("source") or "").strip()
+        for item in items
+        if item.get("source") and (item.get("tier") or item.get("source_tier") or "tier_1_core") == "tier_1_core"
+    }
+    sources_present = [s for s in TIER_1_CORE_SOURCES if s in present_all]
+    sources_present.extend(sorted(present_all - set(TIER_1_CORE_SOURCES)))
+    sources_without_data = [s for s in TIER_1_CORE_SOURCES if s not in present_all]
+    coverage: dict = {
+        "sources_present": sources_present,
+        "sources_without_data": sources_without_data,
+    }
+    if sources_without_data:
+        coverage["coverage_note"] = COVERAGE_NOTE
+    return coverage
+
 
 def register(app, settings: Settings) -> None:
     max_chars = settings.max_response_chars
@@ -272,6 +304,7 @@ def register(app, settings: Settings) -> None:
                 "tiers": result["tiers"],
                 "mixed_tiers": result["mixed_tiers"],
                 "tier_note": result["tier_note"],
+                **_tier1_coverage(result["points"]),
             }
             if not result["points"]:
                 extra["empty_reason"] = (
@@ -578,14 +611,17 @@ def register(app, settings: Settings) -> None:
                 limit=limit,
                 offset=offset,
             )
+            extra: dict = {
+                "next_offset": data.get("next_offset"),
+                "read_only": True,
+                "citation_required": True,
+            }
+            if (country_iso3 or "").strip():
+                extra.update(_tier1_coverage(data["items"]))
             return _envelope(
                 data["items"],
                 total=data["total"],
-                extra={
-                    "next_offset": data.get("next_offset"),
-                    "read_only": True,
-                    "citation_required": True,
-                },
+                extra=extra,
             )
 
         return _guarded("list_indicators", quota.GROUP_INDEX, ctx, args, run, _count_items)

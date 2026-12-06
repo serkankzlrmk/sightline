@@ -181,3 +181,55 @@ def test_numeric_claim_grounding():
     flagged = _unsupported_numeric_claims("12,000 people reached and 60% funded.", evidence)
     assert any("60" in x for x in flagged)
     assert _unsupported_numeric_claims("No figures available.", evidence) == []
+
+
+def test_prompt_version_exported_on_relief_agent():
+    import re
+
+    from agent.prompts import get_prompt_version
+    from agent.relief_agent import PROMPT_VERSION
+
+    assert PROMPT_VERSION == get_prompt_version()
+    assert re.fullmatch(r"[0-9a-f]{8}", PROMPT_VERSION)
+
+
+def test_single_graph_definition_and_lazy_singleton(monkeypatch):
+    import agent.relief_agent as ra
+
+    # Duplicate module-level graph nodes must be gone
+    assert not hasattr(ra, "llm_call")
+    assert not hasattr(ra, "tool_node")
+    assert not hasattr(ra, "should_continue")
+
+    # relief_agent routes lazily through build_agent
+    calls = []
+
+    class _FakeGraph:
+        def invoke(self, payload, config=None):
+            return {"ok": True, "payload": payload, "config": config}
+
+    fake_model = object()
+    monkeypatch.setattr(ra, "_get_model", lambda: fake_model)
+
+    def _fake_build(model, **kwargs):
+        calls.append((model, kwargs))
+        return _FakeGraph()
+
+    monkeypatch.setattr(ra, "build_agent", _fake_build)
+    ra.relief_agent.reset()
+    try:
+        res = ra.relief_agent.invoke({"messages": []})
+        assert res["ok"] is True
+        assert len(calls) == 1
+        assert calls[0][0] is fake_model
+        assert calls[0][1].get("role") == "admin"
+
+        # Cached on subsequent access until reset()
+        ra.relief_agent.invoke({"messages": []})
+        assert len(calls) == 1
+
+        ra.relief_agent.reset()
+        ra.relief_agent.invoke({"messages": []})
+        assert len(calls) == 2
+    finally:
+        ra.relief_agent.reset()
