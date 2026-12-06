@@ -232,13 +232,30 @@
       </div>
 
       <div class="map-legend-shell" aria-label="Map legend">
-        <div class="map-legend-title">Signal key</div>
+        <div class="map-legend-head">
+          <div class="map-legend-title">Signal key</div>
+          <button type="button" id="map-guide-toggle" class="map-guide-toggle" aria-expanded="false" aria-controls="map-guide-drawer">How it works</button>
+        </div>
         <div class="map-legend-items">
           <span class="map-legend-item"><i class="map-legend-dot is-alert"></i>Red alert</span>
           <span class="map-legend-item"><i class="map-legend-dot is-high"></i>Orange alert</span>
-          <span class="map-legend-item"><i class="map-legend-dot" style="background:#eab308"></i>Elevated crisis</span>
+          <span class="map-legend-item"><i class="map-legend-dot is-elevated"></i>Elevated crisis</span>
           <span class="map-legend-item"><i class="map-legend-dot is-green"></i>Green alert</span>
           <span class="map-legend-item"><i class="map-legend-dot is-monitoring"></i>Monitored</span>
+        </div>
+        <div id="map-guide-drawer" class="map-guide-drawer" hidden>
+          <div class="map-guide-section">
+            <div class="map-guide-heading">Colors &amp; marker size</div>
+            <p><strong>Red / Orange / Green</strong> reflect active disaster &amp; climate alerts (GDACS, USGS M5.0+, NASA EONET, NASA FIRMS). <strong>Yellow</strong> marks chronic high-severity humanitarian crises even without a sudden disaster. Dot size scales with ReliefWeb report volume.</p>
+          </div>
+          <div class="map-guide-section">
+            <div class="map-guide-heading">Verified indicator layers</div>
+            <p>Use the <strong>Layer</strong> selector to overlay official Tier-1 indicators: IDPs (IOM DTM), Funding (OCHA FTS), Refugees (UNHCR/HDX), or Acute Food Insecurity (IPC Phase 3+). <strong>Teal</strong> = observed reading (including 0); <strong>faded dashed gray</strong> = no observation stored (never zero).</p>
+          </div>
+          <div class="map-guide-section">
+            <div class="map-guide-heading">Update cadence &amp; tiers</div>
+            <p><strong>Daily:</strong> ReliefWeb corpus (180-day window), OCHA FTS, and live hazard telemetry (labeled <em>awaiting field verification</em>). <strong>Weekly:</strong> IOM DTM, UNHCR, WFP VAM food prices, and IPC Phase 3+. Map, Chat, MCP, and Proposals all read the same database.</p>
+          </div>
         </div>
       </div>
 

@@ -133,6 +133,24 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // Collapsible map guide drawer ("How it works")
+  const mapGuideToggle = document.getElementById('map-guide-toggle');
+  const mapGuideDrawer = document.getElementById('map-guide-drawer');
+  if (mapGuideToggle && mapGuideDrawer) {
+    const setGuideOpen = (open) => {
+      mapGuideDrawer.hidden = !open;
+      mapGuideToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      mapGuideToggle.textContent = open ? 'Close' : 'How it works';
+    };
+    mapGuideToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setGuideOpen(mapGuideDrawer.hidden);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !mapGuideDrawer.hidden) setGuideOpen(false);
+    });
+  }
+
   // Mobile bottom tab bar
   document.querySelectorAll('.mobile-tab[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
