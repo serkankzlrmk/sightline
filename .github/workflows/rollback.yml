@@ -10,9 +10,17 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: 'Image ID or digest to roll back to (leave empty for previous release)'
+        description: 'Web-only image target; full rollback restores the saved per-role set'
         required: false
         type: string
+      role:
+        description: 'Role to roll back; web preserves daily ingest and MCP'
+        required: true
+        type: choice
+        options:
+          - full
+          - web
+        default: full
 
 jobs:
   rollback:
@@ -21,29 +29,42 @@ jobs:
     steps:
       - name: Roll back to previous release
         uses: appleboy/ssh-action@v1
+        env:
+          RELEASE: ${{ inputs.release }}
+          ROLE: ${{ inputs.role }}
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
-          script_timeout: 60s
+          script_timeout: 180s
+          envs: RELEASE,ROLE
           script: |
-            # Contract with deploy.yml: every deploy ships
-            # /opt/reliefagent/current/deploy/rollback.sh (B13) together with
-            # the backup/restore host scripts. A missing script means no deploy
-            # has run since the fix — fail clearly instead of a raw bash error.
+            set -e
             if [ ! -f /opt/reliefagent/current/deploy/rollback.sh ]; then
-              echo "ERROR: host rollback script is missing: /opt/reliefagent/current/deploy/rollback.sh"
-              echo "       deploy.yml ships it on every deploy — run a deploy first."
+              echo "ERROR: shipped host rollback script is missing" >&2
               exit 1
             fi
-            RELEASE="${{ inputs.release }}"
-            if [ -n "$RELEASE" ]; then
-              echo "=== Rolling back to release: $RELEASE ==="
-              sudo bash /opt/reliefagent/current/deploy/rollback.sh "$RELEASE"
-            else
-              echo "=== Rolling back to previous release ==="
-              sudo bash /opt/reliefagent/current/deploy/rollback.sh
+            case "$ROLE" in web|full) ;; *) echo "invalid rollback role" >&2; exit 1 ;; esac
+            if [ -n "$RELEASE" ] && ! printf '%s' "$RELEASE" | grep -Eq '^(sha256:[[:xdigit:]]{64}|[[:xdigit:]]{12,64}|ghcr\.io/[^[:space:]@]+@sha256:[[:xdigit:]]{64})$'; then
+              echo "release must be an immutable image ID or digest" >&2
+              exit 1
             fi
+            if [ "$ROLE" = "web" ]; then
+              if [ -n "$RELEASE" ]; then
+                echo "=== Rolling back web role to: $RELEASE ==="
+                sudo bash /opt/reliefagent/current/deploy/rollback.sh --role web "$RELEASE"
+              else
+                echo "=== Rolling back web role to previous image ==="
+                sudo bash /opt/reliefagent/current/deploy/rollback.sh --role web
+              fi
+              exit 0
+            fi
+            if [ -n "$RELEASE" ]; then
+              echo "full rollback target must come from the saved per-role image set; clear RELEASE or choose role=web" >&2
+              exit 1
+            fi
+            echo "=== Rolling back to the saved per-role image set ==="
+            sudo bash /opt/reliefagent/current/deploy/rollback.sh
 
       - name: Verify health after rollback
         uses: appleboy/ssh-action@v1
@@ -51,8 +72,24 @@ jobs:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
-          script_timeout: 30s
+          # Full and web-only rollback both finish with all three roles ready.
+          # Match the helper's 30 × 3s Docker-health polling budget.
+          script_timeout: 180s
           script: |
-            HEALTH=$(curl -sf http://127.0.0.1:5001/api/health 2>/dev/null || echo '{"status":"failed"}')
-            echo "Health check: $HEALTH"
-            echo "$HEALTH" | grep -q '"ok"' && echo "✓ Rollback successful!" || echo "✗ Health check failed after rollback!"
+            set -e
+            for attempt in $(seq 1 30); do
+              READY=1
+              for ROLE_CONTAINER in sightline sightline-daily-ingest sightline-mcp; do
+                STATE=$(docker inspect --format '{{.State.Status}}|{{.State.Health.Status}}' "$ROLE_CONTAINER" 2>/dev/null || true)
+                if [ "$STATE" != 'running|healthy' ]; then READY=0; break; fi
+              done
+              WEB=$(curl -sf http://127.0.0.1:5001/api/health 2>/dev/null || true)
+              if [ "$READY" = 1 ] && printf '%s' "$WEB" | grep -q '"ok"' && curl -sf http://127.0.0.1:8000/healthz >/dev/null; then
+                echo "✓ Rollback successful: web, ingest, and MCP healthy (attempt $attempt/30)"
+                exit 0
+              fi
+              echo "Waiting for all rollback roles (attempt $attempt/30)"
+              sleep 3
+            done
+            echo "✗ Rollback health timed out: web, ingest, or MCP is unhealthy" >&2
+            exit 1

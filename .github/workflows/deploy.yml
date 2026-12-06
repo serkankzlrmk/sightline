@@ -13,6 +13,20 @@ on:
       - "**.md"
       - "docs/**"
       - "LICENSES/**"
+  workflow_dispatch:
+    inputs:
+      release_mode:
+        description: "Release mode (web-only is an opt-in rehearsal path)"
+        required: true
+        type: choice
+        options:
+          - full
+          - web-only
+        default: full
+      base_sha:
+        description: "Expected live web SHA; web-only dispatch must match it"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -36,6 +50,7 @@ jobs:
       ACTIVE_MODEL: "test-model"
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -78,6 +93,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=sha
+            type=sha,format=long
             type=raw,value=latest
 
       - name: Build and push
@@ -98,71 +114,91 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Deploy via SSH
+      - name: Read live deployed web SHA
+        id: live-release
         uses: appleboy/ssh-action@v1
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
-          # The pre-deploy backup gate snapshots the live volumes before any
-          # container is stopped/replaced; that takes 1-3 min on the real corpus.
-          # The old 120s ceiling killed deploys while the backup was still
-          # running (containers untouched, but the run failed).
           script_timeout: 900s
+          capture_stdout: true
+          script: |
+            docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' sightline 2>/dev/null | sed -n 's/^RELEASE_SHA=//p' | head -n1
+
+      - name: Classify changes since the live release
+        id: impact
+        env:
+          LIVE_SHA_OUTPUT: ${{ steps.live-release.outputs.stdout }}
+          TARGET_SHA: ${{ github.sha }}
+          REQUESTED_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || 'auto' }}
+          REQUESTED_BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          LIVE_SHA=$(printf '%s\n' "$LIVE_SHA_OUTPUT" | sed '/^$/d' | tail -n1 | tr -d '\r')
+          if [ "$REQUESTED_MODE" = "web-only" ] && [ -n "$REQUESTED_BASE_SHA" ] && [ "$REQUESTED_BASE_SHA" != "$LIVE_SHA" ]; then
+            echo "web-only base SHA must equal the live deployed SHA" >&2
+            exit 1
+          fi
+          python scripts/classify_release_impact.py \
+            --base-sha "$LIVE_SHA" \
+            --target-sha "$TARGET_SHA" \
+            --requested-mode "$REQUESTED_MODE" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
+        env:
+          RELEASE_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          RELEASE_SHA: ${{ github.sha }}
+          BASE_SHA: ${{ steps.impact.outputs.base_sha }}
+          RELEASE_MODE: ${{ steps.impact.outputs.release_mode }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          script_timeout: 900s
+          envs: RELEASE_IMAGE,RELEASE_SHA,BASE_SHA,RELEASE_MODE
           script: |
             set -e
 
-            # Preflight gate — runs INSIDE the still-running container so the
-            # checks see the exact env the production process uses (its .env
-            # is the same file --env-file points at). scripts/preflight_deploy.py
-            # exits 1 on any blocking failure; abort BEFORE touching containers.
-            if docker ps --format '{{.Names}}' | grep -qx sightline; then
-              docker exec sightline python scripts/preflight_deploy.py || {
-                echo "Preflight failed — deploy aborted (no containers touched)"
-                exit 1
-              }
-            else
-              echo "WARNING: sightline container not running — preflight skipped (first deploy?)"
+            # Impact is classified against the live web SHA, not github.event.before.
+            # Any unpublished shared path since that SHA selects full deployment.
+            if [ "$RELEASE_MODE" = "web-only" ]; then
+              set -euo pipefail
+              [[ "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "invalid base SHA" >&2; exit 1; }
+              IMAGE="$RELEASE_IMAGE"
+              docker pull "$IMAGE"
+              TOOLS_CONTAINER="sightline-release-tools-${{ github.run_id }}-${{ github.run_attempt }}"
+              trap 'docker rm -f "$TOOLS_CONTAINER" >/dev/null 2>&1 || true' EXIT
+              docker create --name "$TOOLS_CONTAINER" "$IMAGE" >/dev/null
+              docker cp "$TOOLS_CONTAINER":/app/deploy/web_release.sh /opt/reliefagent/web_release.sh
+              docker cp "$TOOLS_CONTAINER":/app/deploy/rollback.sh /opt/reliefagent/rollback.sh
+              mkdir -p /opt/reliefagent/current/deploy
+              docker cp "$TOOLS_CONTAINER":/app/deploy/rollback.sh /opt/reliefagent/current/deploy/rollback.sh
+              docker rm "$TOOLS_CONTAINER" >/dev/null
+              chmod 0755 /opt/reliefagent/web_release.sh /opt/reliefagent/rollback.sh /opt/reliefagent/current/deploy/rollback.sh
+              sudo bash /opt/reliefagent/web_release.sh "$IMAGE" "$RELEASE_SHA" "$BASE_SHA" "${{ github.run_id }}-${{ github.run_attempt }}"
+              exit 0
             fi
 
-            # Capture the PREVIOUS image ID BEFORE the pull: inspecting the
-            # running container's Config.Image after `docker pull :latest`
-            # resolves to the NEW image, which made the failure-path rollback
-            # below re-run the very image we just deployed (broken).
-            PREV_TAG=$(docker inspect sightline --format='{{.Image}}' 2>/dev/null || echo "")
-            # Persist it for deploy/rollback.sh (manual rollback via rollback.yml).
-            printf '%s\n' "$PREV_TAG" > /opt/reliefagent/previous_image 2>/dev/null || true
-
-            # Pull latest image
-            docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-
-            # ── Ship host-side deploy artifacts (B13) ───────────────────
-            # The nightly backup cron, manual rollback (rollback.yml) and the
-            # operator restore path all execute HOST-side scripts from
-            # /opt/reliefagent/current/deploy. Copy them out of THIS release
-            # image through one throwaway source container so the host always
-            # has versions that match the deployed code. Every copy/chmod is
-            # strict (no `|| true`): a missing artifact must fail the deploy
-            # while the old containers are still running. rollback.sh used to
-            # be absent on the host entirely because its copy was never added
-            # (B13); setup-crons-docker.sh was never refreshed, so the host
-            # kept installing archived content-product crons.
-            echo "Shipping host deploy artifacts from the release image..."
+            # Pull the immutable candidate and use the same role metadata for
+            # idempotency and rollback decisions. Rebuilding one Git SHA to a
+            # different image ID must not be skipped as an already-live run.
+            docker pull "$RELEASE_IMAGE"
             mkdir -p /opt/reliefagent/current/deploy
             docker rm -f caddyfile-src >/dev/null 2>&1 || true
-            if ! docker create --name caddyfile-src ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest >/dev/null; then
-              echo "ERROR: could not create the source container from the release image — deploy aborted before replacing containers"
+            if ! docker create --name caddyfile-src "$RELEASE_IMAGE" >/dev/null; then
+              echo "ERROR: could not create candidate artifact source — deploy aborted before replacing containers"
               exit 1
             fi
-            # Never leave the throwaway source container behind on failure.
             trap 'docker rm -f caddyfile-src >/dev/null 2>&1 || true' EXIT
-
-            # Copy order matters for partial-failure safety: the Python backup
-            # modules are shipped BEFORE the backup.sh wrapper that execs them,
-            # so a copy failure can never leave the host with a wrapper whose
-            # `backup_run.py` is missing (which would silently break the
-            # nightly backup until the next deploy).
+            if ! docker cp caddyfile-src:/app/deploy/full_role_release.sh /opt/reliefagent/full_role_release.sh; then
+              echo "ERROR: failed to ship full_role_release.sh — deploy aborted before replacing containers"
+              exit 1
+            fi
             if ! docker cp caddyfile-src:/app/scripts/backup_run.py /opt/reliefagent/current/deploy/backup_run.py; then
               echo "ERROR: failed to ship scripts/backup_run.py — deploy aborted before replacing containers"
               exit 1
@@ -191,9 +227,7 @@ jobs:
               echo "ERROR: failed to ship deploy/setup-crons-docker.sh — deploy aborted before replacing containers"
               exit 1
             fi
-
-            # Cron and rollback invoke these directly: executable bits are part
-            # of the contract, not a cosmetic detail.
+            chmod 0755 /opt/reliefagent/full_role_release.sh
             if ! chmod +x \
               /opt/reliefagent/current/deploy/backup.sh \
               /opt/reliefagent/current/deploy/backup_run.py \
@@ -202,7 +236,7 @@ jobs:
               /opt/reliefagent/current/deploy/backup_status.py \
               /opt/reliefagent/current/deploy/rollback.sh \
               /opt/reliefagent/current/deploy/setup-crons-docker.sh; then
-              echo "ERROR: chmod +x failed for the shipped host artifacts — deploy aborted before replacing containers"
+              echo "ERROR: chmod +x failed for shipped host artifacts — deploy aborted before replacing containers"
               exit 1
             fi
             for f in backup.sh backup_run.py backup_offsite.py restore_backup.py backup_status.py rollback.sh setup-crons-docker.sh; do
@@ -211,69 +245,85 @@ jobs:
                 exit 1
               fi
             done
+            if SIGHTLINE_RELEASE_ROOT=/opt/reliefagent bash /opt/reliefagent/full_role_release.sh already-current "$RELEASE_IMAGE" "$RELEASE_SHA"; then
+              exit 0
+            fi
 
-            # ── Pre-deploy backup gate (B7) ──────────────────────────────
-            # Host scripts were refreshed from THIS release image above, so the
-            # gate runs the NEW backup runner instead of last release's script
-            # (which is exactly what is broken when this fix itself is deployed).
-            # The backup snapshots the live volumes before any container is
-            # stopped/replaced; a failure aborts with the old app still serving.
-            # A genuinely fresh host (or a first deploy after a failed bootstrap)
-            # has no reliefweb.db in the volume yet: skip with a warning (nothing
-            # to back up), but never skip when data exists. Checking the DB file
-            # (not just the volume) avoids a permanent deploy deadlock on an
-            # existing-but-empty volume, where every required store is missing.
+            # Preflight gate — runs INSIDE the still-running container so the
+            # checks see the exact env the production process uses (its .env
+            # is the same file --env-file points at). scripts/preflight_deploy.py
+            # exits 1 on any blocking failure; abort BEFORE touching containers.
+            if docker ps --format '{{.Names}}' | grep -qx sightline; then
+              docker exec sightline python scripts/preflight_deploy.py || {
+                echo "Preflight failed — deploy aborted (no containers touched)"
+                exit 1
+              }
+            else
+              echo "WARNING: sightline container not running — preflight skipped (first deploy?)"
+            fi
+
+            # Snapshot live volumes before any role is replaced. Refreshing the
+            # host backup tooling above is strict, so this gate runs the runner
+            # shipped with this immutable candidate image.
             if [ -f /var/lib/docker/volumes/reliefweb_db/_data/reliefweb.db ]; then
               echo "Pre-deploy backup gate: running /opt/reliefagent/current/deploy/backup.sh"
               if ! sudo env RELEASE_SHA="${{ github.sha }}" bash /opt/reliefagent/current/deploy/backup.sh; then
                 echo "ERROR: pre-deploy backup FAILED — deploy aborted (no containers replaced)"
-                echo "       Inspect /opt/reliefagent/backups/latest.json and /var/log/reliefagent/backup.log,"
-                echo "       fix the backup, then re-run the deploy."
                 exit 1
               fi
-              if [ -f /opt/reliefagent/backups/latest.json ]; then
-                echo "Pre-deploy backup manifest: /opt/reliefagent/backups/latest.json"
-              fi
+              sudo python3 /opt/reliefagent/current/deploy/backup_status.py --json || {
+                echo "ERROR: backup status verification failed — deploy aborted (no containers replaced)"
+                exit 1
+              }
               echo "Pre-deploy backup gate: OK"
             else
               echo "WARNING: reliefweb_db volume missing — fresh host; pre-deploy backup gate SKIPPED"
             fi
 
-            # Apply the Caddyfile from this release. `/opt/reliefagent/current`
-            # is a symlink to an old release directory, and Caddy bind-mounts
-            # that file — a reload alone keeps serving the old inode. A
-            # missing/empty Caddyfile used to be swallowed by `|| true` and
-            # shipped a broken proxy config with a green deploy. Strict copy,
-            # and it is staged next to the target and only renamed into place
-            # after the empty check, so a bad image leaves the live Caddyfile
-            # untouched (a failed deploy must not corrupt the proxy config).
             if ! docker cp caddyfile-src:/app/Caddyfile /opt/reliefagent/current/.Caddyfile.deploy; then
-              echo "ERROR: failed to copy Caddyfile from the release image — deploy aborted before replacing containers"
+              echo "ERROR: failed to copy Caddyfile from candidate — deploy aborted before replacing containers"
               exit 1
             fi
             if [ ! -s /opt/reliefagent/current/.Caddyfile.deploy ]; then
               rm -f /opt/reliefagent/current/.Caddyfile.deploy
-              echo "ERROR: shipped Caddyfile is missing/empty — deploy aborted before replacing containers"
+              echo "ERROR: candidate Caddyfile is missing/empty — deploy aborted before replacing containers"
               exit 1
             fi
             if ! mv -f /opt/reliefagent/current/.Caddyfile.deploy /opt/reliefagent/current/Caddyfile; then
-              echo "ERROR: could not activate the shipped Caddyfile — deploy aborted before replacing containers"
+              echo "ERROR: could not activate candidate Caddyfile — deploy aborted before replacing containers"
               exit 1
             fi
             docker rm -f caddyfile-src >/dev/null 2>&1 || true
+            trap - EXIT
 
-            # ── Refresh host cron definitions (B13) ─────────────────────
-            # The host may still run the old multi-cron file that fires
-            # archived content-product jobs (bulletin/country summaries/
-            # newsletter/Search Console) and duplicates ingest. The repo
-            # script is idempotent and installs ONLY the 03:00 UTC backup
-            # cron; refresh it from THIS release before the swap. Failure
-            # aborts the deploy with the old containers untouched.
             echo "Refreshing host cron definitions (setup-crons-docker.sh)..."
             if ! sudo bash /opt/reliefagent/current/deploy/setup-crons-docker.sh; then
-              echo "ERROR: failed to install /etc/cron.d/reliefagent-backup — deploy aborted before replacing containers"
+              echo "ERROR: failed to refresh backup cron — deploy aborted before replacing containers"
               exit 1
             fi
+
+            # Pull the immutable candidate. Capture every running role before
+            # touching a container so a mixed pair (for example B/A/A) can be
+            # restored exactly after either a failed swap or operator rollback.
+            SIGHTLINE_RELEASE_ROOT=/opt/reliefagent bash /opt/reliefagent/full_role_release.sh capture
+            FULL_DEPLOYMENT_COMPLETE=0
+            full_deploy_exit() {
+              rc=$?
+              trap - EXIT
+              if [ "$rc" -ne 0 ] && [ "$FULL_DEPLOYMENT_COMPLETE" != 1 ]; then
+                echo "Full deployment failed; restoring each saved service image"
+                SIGHTLINE_RELEASE_ROOT=/opt/reliefagent bash /opt/reliefagent/full_role_release.sh restore-previous || echo "ERROR: automatic per-role rollback failed"
+              fi
+              exit "$rc"
+            }
+            trap full_deploy_exit EXIT
+
+            # Invalidate the web-only rollback pairing as soon as a full-role
+            # deployment begins its swap. If this deploy fails, narrow rollback
+            # stays blocked until a later full deploy succeeds and seeds a new
+            # baseline.
+            mkdir -p /opt/reliefagent/release-state
+            rm -f /opt/reliefagent/release-state/full-deploy-id
 
             # Stop old container
             docker stop sightline 2>/dev/null || true
@@ -306,7 +356,7 @@ jobs:
               -v /opt/reliefagent/current/proposal:/app/proposal:ro \
               --restart unless-stopped \
               -p 127.0.0.1:5001:5001 \
-              ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+              "$RELEASE_IMAGE"
 
             # Run previous-day ingest at 06:00 UTC outside the request worker.
             # The image HEALTHCHECK curls :5001 but this container runs a
@@ -320,8 +370,12 @@ jobs:
               -e CONTAINER_MODE=true \
               -e DESKTOP_MODE=false \
               -e SKIP_DIGESTS=1 \
+              -e RELEASE_SHA="$RELEASE_SHA" \
               --health-cmd 'grep -q daily_scheduler /proc/[0-9]*/cmdline 2>/dev/null || exit 1' \
-              --health-interval 5m \
+              --health-interval 5s \
+              --health-timeout 5s \
+              --health-start-period 5s \
+              --health-retries 12 \
               -v reliefweb_db:/app/data \
               -v chroma_data:/app/reliefweb_chroma \
               -v output_data:/app/output \
@@ -329,7 +383,7 @@ jobs:
               -v npm_cache:/tmp/npm-cache \
               -v /opt/reliefagent/data/firebase-service-account.json:/app/firebase-service-account.json:ro \
               --restart unless-stopped \
-              ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest \
+              "$RELEASE_IMAGE" \
               sh /app/scripts/daily_scheduler.sh
 
             # MCP server (public agent access): streamable HTTP + OAuth.
@@ -343,6 +397,7 @@ jobs:
               -e MCP_DEV_MODE=0 \
               -e SITE_URL=https://sightlinehumanitarian.com \
               -e MCP_CONSENT_URL=https://sightlinehumanitarian.com/app/consent \
+              -e RELEASE_SHA="$RELEASE_SHA" \
               -e DB_PATH=/app/data/reliefweb.db \
               -e INDICATORS_DB_PATH=/app/data/indicators.db \
               -e MCP_CORPUS_DB_PATH=/app/data/reliefweb.db \
@@ -352,135 +407,104 @@ jobs:
               -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
               -e MCP_ALLOWED_HOSTS=sightlinehumanitarian.com,www.sightlinehumanitarian.com,sightline-mcp:8000,localhost:8000,127.0.0.1:8000 \
               --health-cmd 'curl -sf http://127.0.0.1:8000/healthz || exit 1' \
-              --health-interval 1m \
+              --health-interval 5s \
+              --health-timeout 5s \
+              --health-start-period 5s \
+              --health-retries 12 \
               -v reliefweb_db:/app/data \
               -v output_data:/app/output:ro \
               -v mcp_state:/app/mcpdata \
               --restart unless-stopped \
               -p 127.0.0.1:8000:8000 \
-              ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest \
+              "$RELEASE_IMAGE" \
               python -m mcp_server
 
-            # Caddy already received this release's Caddyfile in the strict
-            # ship step above (before the container swap). Restart it now,
-            # after the new containers are up, so the bind-mounted inode is
-            # re-read and the new upstream/config is served.
+            # Caddy bind-mounts the Caddyfile inode, so restart after activation.
             docker restart sightline-caddy || true
 
-            # Health check (up to 10 retries, 3s apart)
-            for i in $(seq 1 10); do
-              if curl -sf http://127.0.0.1:5001/api/health 2>/dev/null | grep -q '"ok"'; then
-                # MCP is auxiliary to the product: verify it, but report rather
-                # than fail the deploy on a first-start race.
-                if curl -sf http://127.0.0.1:8000/healthz >/dev/null 2>&1; then
-                  echo "MCP health OK"
-                else
-                  echo "WARNING: MCP healthz not ready yet"
-                fi
-                echo "Deploy OK: health check passed (attempt $i)"
-                # Surface backup health in the deploy log: the runner-side
-                # post_deploy_verify.py cannot read the host manifest, so the
-                # SSH step is the place where this check is meaningful.
-                if [ -f /opt/reliefagent/backups/latest.json ]; then
-                  if sudo python3 /opt/reliefagent/current/deploy/backup_status.py \
-                    --manifest /opt/reliefagent/backups/latest.json >>/dev/null 2>&1; then
-                    echo "Backup manifest: fresh and healthy"
-                  else
-                    echo "WARNING: backup manifest missing/stale/failed — run: sudo python3 /opt/reliefagent/current/deploy/backup_status.py --manifest /opt/reliefagent/backups/latest.json"
-                  fi
-                fi
-                exit 0
-              fi
-              [ "$i" = "10" ] && {
-                echo "Health check failed — rolling back"
-                docker stop sightline 2>/dev/null || true
-                docker rm sightline 2>/dev/null || true
-                docker stop sightline-daily-ingest 2>/dev/null || true
-                docker rm sightline-daily-ingest 2>/dev/null || true
-                docker stop sightline-mcp 2>/dev/null || true
-                docker rm sightline-mcp 2>/dev/null || true
-                if [ -n "$PREV_TAG" ]; then
-                  docker run -d --name sightline \
-                    --network current_default \
-                    --network-alias app \
-                    --env-file /opt/reliefagent/data/.env \
-                    -e DB_PATH=/app/data/reliefweb.db \
-                    -e CHATS_DB_PATH=/app/data/chats.db \
-                    -e CHROMA_DIR=/app/reliefweb_chroma \
-                    -e CONTAINER_MODE=true \
-                    -e MCP_OAUTH_DB_PATH=/app/mcpdata/mcp_oauth.db \
-                    -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
-                    -v mcp_state:/app/mcpdata \
-                    -v reliefweb_db:/app/data \
-                    -v chroma_data:/app/reliefweb_chroma \
-                    -v output_data:/app/output \
-                    -v mcp_cache:/tmp/uv-cache \
-                    -v npm_cache:/tmp/npm-cache \
-                    -v /opt/reliefagent/data/firebase-service-account.json:/app/firebase-service-account.json:ro \
-                    -v /opt/reliefagent/current/static/firebase-config.js:/app/static/firebase-config.js:ro \
-                    -v /opt/reliefagent/current/proposal:/app/proposal:ro \
-                    --restart unless-stopped \
-                    -p 127.0.0.1:5001:5001 \
-                    "$PREV_TAG"
-                  # Rollback must also restore the daily ingest scheduler —
-                  # otherwise digests silently stop until the next deploy.
-                  docker run -d --name sightline-daily-ingest \
-                    --network current_default \
-                    --env-file /opt/reliefagent/data/.env \
-                    -e DB_PATH=/app/data/reliefweb.db \
-                    -e CHATS_DB_PATH=/app/data/chats.db \
-                    -e CHROMA_DIR=/app/reliefweb_chroma \
-                    -e CONTAINER_MODE=true \
-                    -e DESKTOP_MODE=false \
-                    -e SKIP_DIGESTS=1 \
-                    --health-cmd 'grep -q daily_scheduler /proc/[0-9]*/cmdline 2>/dev/null || exit 1' \
-                    --health-interval 5m \
-                    -v reliefweb_db:/app/data \
-                    -v chroma_data:/app/reliefweb_chroma \
-                    -v output_data:/app/output \
-                    -v mcp_cache:/tmp/uv-cache \
-                    -v npm_cache:/tmp/npm-cache \
-                    -v /opt/reliefagent/data/firebase-service-account.json:/app/firebase-service-account.json:ro \
-                    --restart unless-stopped \
-                    "$PREV_TAG" \
-                    sh /app/scripts/daily_scheduler.sh
-                  # Restore the MCP service on the previous image as well.
-                  docker run -d --name sightline-mcp \
-                    --network current_default \
-                    --env-file /opt/reliefagent/data/.env \
-                    -e MCP_HOST=0.0.0.0 -e MCP_PORT=8000 -e MCP_DEV_MODE=0 \
-                    -e SITE_URL=https://sightlinehumanitarian.com \
-                    -e MCP_CONSENT_URL=https://sightlinehumanitarian.com/app/consent \
-                    -e DB_PATH=/app/data/reliefweb.db \
-                    -e INDICATORS_DB_PATH=/app/data/indicators.db \
-                    -e MCP_CORPUS_DB_PATH=/app/data/reliefweb.db \
-                    -e MCP_INDICATORS_DB_PATH=/app/data/indicators.db \
-                    -e MCP_OUTPUT_DIR=/app/output \
-                    -e MCP_OAUTH_DB_PATH=/app/mcpdata/mcp_oauth.db \
-                    -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
-                    -e MCP_ALLOWED_HOSTS=sightlinehumanitarian.com,www.sightlinehumanitarian.com,sightline-mcp:8000,localhost:8000,127.0.0.1:8000 \
-                    -v reliefweb_db:/app/data \
-                    -v output_data:/app/output:ro \
-                    -v mcp_state:/app/mcpdata \
-                    --restart unless-stopped \
-                    -p 127.0.0.1:8000:8000 \
-                    "$PREV_TAG" \
-                    python -m mcp_server 2>/dev/null || true
-                  # Restore the previous release's Caddyfile as well.
-                  docker create --name caddyfile-rb "$PREV_TAG" >/dev/null 2>&1 || true
-                  docker cp caddyfile-rb:/app/Caddyfile /opt/reliefagent/current/Caddyfile 2>/dev/null || true
-                  docker rm -f caddyfile-rb >/dev/null 2>&1 || true
-                  docker restart sightline-caddy || true
-                  echo "Rollback to $PREV_TAG complete (web + daily ingest + mcp + caddy)"
-                fi
-                exit 1
-              }
-              sleep 3
-            done
+            # Wait up to 90 seconds for all Docker health checks and the web/MCP
+            # HTTP probes. Ingest/MCP checks poll every 5s; this SSH action has
+            # a 180s ceiling and the web image keeps its 30s start period.
+            if ! SIGHTLINE_RELEASE_ROOT=/opt/reliefagent bash /opt/reliefagent/full_role_release.sh wait-healthy "$RELEASE_SHA"; then
+              echo "A required role failed health verification — automatic per-role rollback will run"
+              exit 1
+            fi
+            # Record the runtime inputs for a later explicitly requested
+            # web-only release. Unknown/dirty mount state deliberately
+            # leaves a non-matching baseline, so the narrow path fails closed.
+            mkdir -p /opt/reliefagent/release-state
+            CONFIG_BASELINE=unknown
+            PROPOSAL_SHA=$(git -C /opt/reliefagent/current/proposal rev-parse HEAD 2>/dev/null || true)
+            PROPOSAL_DIRTY=$(git -C /opt/reliefagent/current/proposal status --porcelain 2>/dev/null || true)
+            if [ -n "$PROPOSAL_SHA" ] && [ -z "$PROPOSAL_DIRTY" ] && \
+               [ -f /opt/reliefagent/data/.env ] && \
+               [ -f /opt/reliefagent/data/firebase-service-account.json ] && \
+               [ -f /opt/reliefagent/current/static/firebase-config.js ]; then
+              CONFIG_BASELINE=$(
+                {
+                  sha256sum /opt/reliefagent/data/.env \
+                    /opt/reliefagent/data/firebase-service-account.json \
+                    /opt/reliefagent/current/static/firebase-config.js
+                  printf 'proposal=%s\n' "$PROPOSAL_SHA"
+                } | sha256sum | cut -d ' ' -f1
+              )
+            fi
+            printf '%s\n' "$CONFIG_BASELINE" > /opt/reliefagent/release-state/runtime-config.sha256.tmp
+            mv /opt/reliefagent/release-state/runtime-config.sha256.tmp /opt/reliefagent/release-state/runtime-config.sha256
+            printf '%s\n' '${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}' > /opt/reliefagent/release-state/full-deploy-id.tmp
+            mv /opt/reliefagent/release-state/full-deploy-id.tmp /opt/reliefagent/release-state/full-deploy-id
+            printf '%s\n' "$RELEASE_SHA" > /opt/reliefagent/release-state/last-full-deploy-sha.tmp
+            mv /opt/reliefagent/release-state/last-full-deploy-sha.tmp /opt/reliefagent/release-state/last-full-deploy-sha
+            SIGHTLINE_RELEASE_ROOT=/opt/reliefagent bash /opt/reliefagent/full_role_release.sh promote "$RELEASE_SHA" "${{ github.run_id }}-${{ github.run_attempt }}"
+            FULL_DEPLOYMENT_COMPLETE=1
+            trap - EXIT
+            echo "Deploy OK: web + ingest + MCP health passed"
+            exit 0
+
 
       # scripts/post_deploy_verify.py probes the PUBLIC surface over HTTPS
       # only (no server access needed), so it runs on the runner, not in the
       # SSH session. It validates health + release SHA, core/retired pages,
       # sitemap, MCP auth challenge and OAuth metadata after the swap.
       - name: Post-deploy verification (public surface)
-        run: python3 scripts/post_deploy_verify.py --base-url https://sightlinehumanitarian.com
+        id: post-deploy-verify
+        env:
+          WEB_ONLY: ${{ steps.impact.outputs.release_mode == 'web-only' }}
+        run: |
+          if [ "$WEB_ONLY" = "true" ]; then
+            python3 scripts/post_deploy_verify.py --base-url https://sightlinehumanitarian.com --web-only
+          else
+            python3 scripts/post_deploy_verify.py --base-url https://sightlinehumanitarian.com
+          fi
+
+      - name: Roll back web role if public verification fails
+        if: failure() && steps.post-deploy-verify.outcome == 'failure' && steps.impact.outputs.release_mode == 'web-only'
+        uses: appleboy/ssh-action@v1
+        env:
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          script_timeout: 900s
+          envs: RUN_ID
+          script: |
+            set -e
+            PROMOTION_ID=$(cat /opt/reliefagent/release-state/last-web-promotion-id 2>/dev/null || true)
+            if [ "$PROMOTION_ID" = "$RUN_ID" ]; then
+              sudo bash /opt/reliefagent/rollback.sh --role web
+            else
+              echo "No new web promotion in this workflow attempt; skipping rollback"
+            fi
+
+      - name: Roll back all roles if public verification fails
+        if: failure() && steps.post-deploy-verify.outcome == 'failure' && steps.impact.outputs.release_mode != 'web-only'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          script_timeout: 900s
+          script: |
+            set -e
+            sudo bash /opt/reliefagent/full_role_release.sh rollback-if-promoted "${{ github.run_id }}-${{ github.run_attempt }}"

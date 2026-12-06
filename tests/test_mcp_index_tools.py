@@ -71,6 +71,42 @@ def app_with_corpus(corpus_db, tmp_path, monkeypatch):
     return create_app(Settings(dev_mode=True, dev_token="test-dev-token", corpus_db_path=str(corpus_db)))
 
 
+@pytest.fixture()
+def app_with_country_brief_success(app_with_corpus, monkeypatch):
+    """Offline country brief success payload matching the current MCP envelope."""
+    from mcp_server.tools import index as index_tools
+
+    monkeypatch.setattr(
+        index_tools.brief_mod,
+        "country_brief",
+        lambda country: {
+            "ok": True,
+            "country": country,
+            "brief": {"country": country, "summary": "Fixture country summary."},
+            "cache_hit": False,
+        },
+    )
+    return app_with_corpus
+
+
+@pytest.fixture()
+def app_with_country_brief_source_error(app_with_corpus, monkeypatch):
+    """Offline upstream failure payload matching the current MCP error shape."""
+    from mcp_server.tools import index as index_tools
+
+    monkeypatch.setattr(
+        index_tools.brief_mod,
+        "country_brief",
+        lambda country: {
+            "ok": False,
+            "country": country,
+            "brief": None,
+            "error": "country brief unavailable right now (RuntimeError)",
+        },
+    )
+    return app_with_corpus
+
+
 def _call(app, name, args=None):
     async def go():
         return await app.call_tool(name, args or {})
@@ -181,11 +217,22 @@ def test_sitrep_tools_graceful_without_artifacts(app_with_corpus, tmp_path, monk
     assert missing["ok"] is False
 
 
-def test_country_brief_error_is_actionable(app_with_corpus):
-    payload = _call(app_with_corpus, "get_country_brief", {"country": "SDN"})
-    assert payload["ok"] is True or "error" in payload
-    if not payload.get("ok"):
-        assert isinstance(payload["error"], str) and payload["error"]
+def test_country_brief_success_matches_current_envelope_offline(app_with_country_brief_success):
+    payload = _call(app_with_country_brief_success, "get_country_brief", {"country": "SDN"})
+    assert payload["data"] == [{"country": "SDN", "summary": "Fixture country summary."}]
+    assert payload["country_iso3"] == "SDN"
+    assert payload["cache_hit"] is False
+    assert "untrusted source material" in payload["note"]
+    assert "ok" not in payload
+
+
+def test_country_brief_source_error_matches_current_error_contract_offline(app_with_country_brief_source_error):
+    payload = _call(app_with_country_brief_source_error, "get_country_brief", {"country": "SDN"})
+    assert payload == {
+        "ok": False,
+        "country": "SDN",
+        "error": "country brief unavailable right now (RuntimeError)",
+    }
 
 
 def test_build_sitrep_bundle_returns_pipeline_and_citations(app_with_corpus):
