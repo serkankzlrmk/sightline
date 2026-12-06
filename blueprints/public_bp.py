@@ -10,6 +10,7 @@ Register in server.py with:
 
 import json
 import logging
+import sqlite3
 import threading
 import time as _time
 
@@ -263,6 +264,30 @@ def api_country_summaries():
 # =============================================================================
 
 
+def _sudan_sorghum_price():
+    from datasources.indicators import latest
+
+    try:
+        rows = latest(country_iso3="SDN", source="wfp_vam", indicator="wfp_price_sorghum_sdg_3_kg", limit=1)
+        if rows:
+            row = rows[0]
+            meta = json.loads(row["meta"] or "{}")
+            if (
+                isinstance(meta, dict)
+                and row["unit"] == "SDG/3 KG"
+                and meta.get("aggregation") == "median_across_markets"
+            ):
+                return {
+                    "value": row["value"],
+                    "period_end": row["as_of_date"],
+                    "period_start": meta.get("period_start"),
+                    "markets": meta.get("markets_reporting"),
+                }
+    except (sqlite3.Error, ValueError, TypeError, OSError) as exc:
+        logger.warning("WFP market observation unavailable: %s", exc)
+    return None
+
+
 def _build_map_countries_payload():
     """Build the rich map payload (slow; call through the cache wrapper)."""
     try:
@@ -468,6 +493,8 @@ def _build_map_countries_payload():
                 "has_summary": summary_data is not None,
                 "summary_schema_current": summary_is_current,
             }
+            if iso3 == "SDN" or country == "Sudan":
+                result["sorghum_price"] = _sudan_sorghum_price()
             results.append(result)
 
         return results
