@@ -8,7 +8,7 @@
 
 // ── Constants ──────────────────────────────────────────────────────────────
 const ADMIN_EMAIL = document.querySelector('meta[name="contact-email"]')?.content || 'support@sightline.ai';
-const TAB_NAMES = ['crisis-map', 'agent', 'sitrep', 'bulletin', 'db', 'admin'];
+const TAB_NAMES = ['crisis-map', 'agent', 'sitrep', 'db', 'admin'];
 const DEFAULT_MODEL = 'flash';
 const CHAT_MODELS = {
   flash: { name: 'Flash', desc: 'Fast responses', premium: false },
@@ -249,7 +249,6 @@ function switchTab(name) {
     if (hamburger) hamburger.style.display = '';
     if (name === 'db') reloadReports();
     if (name === 'sitrep') { loadSitrepReportsList(); loadCountryDropdown(); }
-    if (name === 'bulletin') loadBulletinList();
     if (name === 'admin') {
       loadAdminUsers();
       // Load analytics too (charts render lazily once section is shown)

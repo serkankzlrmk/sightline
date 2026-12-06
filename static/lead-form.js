@@ -46,7 +46,7 @@
       }
       form.reset();
       if (window.sightlineTrack) {
-        window.sightlineTrack(form.dataset.leadEvent || 'newsletter_signup', {
+        window.sightlineTrack(form.dataset.leadEvent || 'lead_signup', {
           source: payload.source,
           page_path: window.location.pathname
         });

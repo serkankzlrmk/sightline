@@ -2,7 +2,7 @@
 # Sightline — Dockerfile (multi-stage, ARM64 production + local dev)
 # =============================================================================
 # Build: docker build -t sightline:latest .
-# Run:   docker compose up -d
+# Run:   deployed via .github/workflows/deploy.yml + deploy/full_role_release.sh
 
 # ── Stage 1: Builder ─────────────────────────────────────────────────────────
 FROM python:3.12-slim AS builder
@@ -19,9 +19,9 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
     ln -sf /root/.local/bin/uvx /usr/local/bin/uvx && \
     ln -sf /root/.local/bin/uv /usr/local/bin/uv
 
-# Install Python dependencies (system-wide)
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Install Python dependencies (system-wide: base + vector/clustering stack)
+COPY requirements.txt requirements-vector.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-vector.txt
 
 # Pre-install MCP server packages (avoids 30-60s cold start on first use)
 RUN uvx --no-cache arxiv-mcp-server --help 2>/dev/null || true
@@ -62,7 +62,7 @@ COPY . .
 RUN node scripts/build-frontend.js && \
     rm -rf node_modules
 
-# Environment defaults (overridden by docker-compose env_file)
+# Environment defaults (overridden by host env-file on docker run)
 ENV PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \
     ORT_LOGGING_LEVEL=3 \

@@ -551,17 +551,17 @@ document.addEventListener('DOMContentLoaded', () => {
         setUserRole(target.dataset.uid, target.dataset.role);
         break;
       case 'generate-bulletin':
-        generateBulletin();
+        if (typeof generateBulletin === 'function') generateBulletin();
         break;
       case 'open-bulletin':
         // Highlight active tab-pill
         document.querySelectorAll('.bulletin-tab-pill').forEach(p => p.classList.remove('active'));
         target.classList.add('active');
-        openBulletin(target.dataset.filename);
+        if (typeof openBulletin === 'function') openBulletin(target.dataset.filename);
         break;
       case 'view-bulletin-sitrep':
         closeCrisisPanel();
-        viewBulletinSitrep(target.dataset.country);
+        if (typeof viewBulletinSitrep === 'function') viewBulletinSitrep(target.dataset.country);
         break;
       case 'open-sitrep-report':
         openSitrepReport(target.dataset.file, target);

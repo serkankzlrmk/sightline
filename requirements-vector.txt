@@ -1,0 +1,17 @@
+# Sightline — optional vector store & SITREP clustering dependencies
+# Split from requirements.txt as part of A02 dependency retirement/isolation.
+#
+# Required by:
+#   - Live web (`sightline`): ChromaAdapter / VectorStore / agent memory
+#   - Daily ingest (`sightline-daily-ingest`): VectorStore purge
+#   - SITREP pipeline (`sitrep/clustering.py`): UMAP + HDBSCAN clustering
+#
+# NOT required by:
+#   - `sightline-mcp` (reads SQLite reliefweb.db + indicators.db directly)
+#
+# Install alongside base deps:
+#   pip install -r requirements.txt -r requirements-vector.txt
+
+chromadb>=0.5.0
+umap-learn>=0.5.6
+hdbscan>=0.8.38

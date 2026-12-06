@@ -8,7 +8,7 @@
 //   node scripts/build-frontend.js
 //
 // Output:
-//   static/dist/app.js          — shared+chat+database+sitrep-ui+admin+dashboard+map+bulletin+app (minified)
+//   static/dist/app.js          — shared+chat+database+sitrep-ui+admin+dashboard+map+app (minified)
 //   static/dist/landing3d.js    — landing page 3D globe (minified)
 //   static/dist/style.css       — css/*.css modules + proposal-logframe.css (minified)
 //   static/dist/version.json    — { "app": "<sha8>", "css": "<sha8>", "built": <ts> }
@@ -41,7 +41,7 @@ const APP_BUNDLE = [
   'dashboard.js',
   'map/map-core.js',
   'map/map-init.js',
-  'bulletin.js',
+  // A02 Slice 3: bulletin.js preserved on disk for A09 M4 restoration, excluded from live bundle
   'app.js',
 ];
 
@@ -94,7 +94,7 @@ const CSS_BUNDLE = [
   'css/auth.css',
   'css/sitrep.css',
   'css/responsive.css',
-  'css/bulletin.css',
+  // A02 Slice 3: css/bulletin.css preserved on disk for A09 M4 restoration, excluded from live bundle
   'css/legacy-shared.css',
 ];
 const cssSource = CSS_BUNDLE.map(f => readFileSync(join(SRC, f), 'utf8')).join('\n');
