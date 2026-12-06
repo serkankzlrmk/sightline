@@ -224,6 +224,7 @@ def run(
     base: str,
     api_key: str = "",
     *,
+    web_only: bool = False,
     backup_manifest: str = "",
     max_backup_age_hours: float = DEFAULT_BACKUP_MAX_AGE_HOURS,
     allow_stale_backup: bool = False,
@@ -268,35 +269,46 @@ def run(
     status, _h, _b = _request(f"{base}/robots.txt")
     checks.append(check("robots", status == 200, f"/robots.txt → {status}"))
 
-    status, headers, _b = _request(
-        f"{base}/mcp",
-        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
-    )
-    challenge = _header(headers, "WWW-Authenticate")
-    checks.append(
-        check(
-            "mcp:requires-auth",
-            status == 401 and "resource_metadata=" in challenge,
-            f"/mcp → {status}, challenge={'yes' if 'resource_metadata=' in challenge else 'missing'}",
+    if web_only:
+        status, _headers, _body = _request(f"{base}/mcp")
+        checks.append(
+            check(
+                "mcp:advisory",
+                status == 401,
+                f"/mcp → {status} (expected auth challenge; warning only)",
+                blocking=False,
+            )
         )
-    )
+    else:
+        status, headers, _b = _request(
+            f"{base}/mcp",
+            data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+        )
+        challenge = _header(headers, "WWW-Authenticate")
+        checks.append(
+            check(
+                "mcp:requires-auth",
+                status == 401 and "resource_metadata=" in challenge,
+                f"/mcp → {status}, challenge={'yes' if 'resource_metadata=' in challenge else 'missing'}",
+            )
+        )
 
-    for path in (
-        "/.well-known/oauth-authorization-server",
-        "/.well-known/oauth-protected-resource",
-    ):
-        status, _h, body = _request(f"{base}{path}")
-        try:
-            doc = json.loads(body)
-        except ValueError:
-            doc = {}
-        checks.append(check(f"metadata:{path.split('/')[-1]}", status == 200 and bool(doc), f"{path} → {status}"))
+        for path in (
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-protected-resource",
+        ):
+            status, _h, body = _request(f"{base}{path}")
+            try:
+                doc = json.loads(body)
+            except ValueError:
+                doc = {}
+            checks.append(check(f"metadata:{path.split('/')[-1]}", status == 200 and bool(doc), f"{path} → {status}"))
 
     status, _h, _b = _request(f"{base}/app/consent?req=invalid")
     checks.append(check("consent:rejects-bad-request", status in (400, 200), f"/app/consent → {status}"))
 
-    if api_key:
+    if api_key and not web_only:
         status, _h, body = _request(
             f"{base}/mcp",
             data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode(),
@@ -341,6 +353,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="https://sightlinehumanitarian.com")
     parser.add_argument("--api-key", default="")
+    parser.add_argument("--web-only", action="store_true", help="verify web surfaces; MCP is advisory")
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
         "--backup-manifest",
@@ -370,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
     result = run(
         args.base_url,
         args.api_key,
+        web_only=args.web_only,
         backup_manifest=args.backup_manifest,
         max_backup_age_hours=args.max_backup_age_hours,
         allow_stale_backup=allow_stale,

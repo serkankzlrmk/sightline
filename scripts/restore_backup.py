@@ -54,6 +54,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -1216,7 +1217,7 @@ def _live_target_name(item: RestoreEntry) -> str:
 
 
 def _find_in_use(paths: list[Path]) -> dict[str, list[str]]:
-    """Best-effort in-use check via /proc file descriptors and POSIX locks."""
+    """Best-effort open-handle check via /proc or lsof, plus Linux locks."""
     targets: dict[Path, list[str]] = {}
     for path in paths:
         try:
@@ -1259,6 +1260,24 @@ def _find_in_use(paths: list[Path]) -> dict[str, list[str]]:
                 continue
             if inode in locked:
                 targets[path].append(f"kernel lock ({locked[inode]})")
+    else:
+        # macOS and BSD do not expose /proc/<pid>/fd. Use lsof there so the
+        # live-restore guard still refuses to replace a DB held by another
+        # process (including a process that has only opened/read the database).
+        lsof = shutil.which("lsof")
+        if lsof:
+            for path in targets:
+                try:
+                    result = subprocess.run(
+                        [lsof, "-t", str(path)],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    continue
+                targets[path].extend(f"pid {pid.strip()} (lsof)" for pid in result.stdout.splitlines() if pid.strip())
     return {str(path): sorted(set(holders)) for path, holders in targets.items() if holders}
 
 

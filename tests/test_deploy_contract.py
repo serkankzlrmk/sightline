@@ -30,6 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEPLOY_YML_PATH = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
 ROLLBACK_YML_PATH = REPO_ROOT / ".github" / "workflows" / "rollback.yml"
 ROLLBACK_SH_PATH = REPO_ROOT / "deploy" / "rollback.sh"
+FULL_ROLE_RELEASE_PATH = REPO_ROOT / "deploy" / "full_role_release.sh"
 SETUP_CRONS_PATH = REPO_ROOT / "deploy" / "setup-crons-docker.sh"
 CLEANUP_ENV_PATH = REPO_ROOT / "deploy" / "cleanup-env-copies.sh"
 
@@ -110,7 +111,7 @@ def test_deploy_ships_every_required_host_artifact():
     # All copies happen after the pull (so they come from THIS release image)
     # and before the running containers are touched (so a bad release fails
     # with the old app still serving).
-    pull = text.index("docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest")
+    pull = text.index('docker pull "$RELEASE_IMAGE"')
     first_stop = _first_container_stop(text)
     copy_positions = [
         m.start()
@@ -231,7 +232,7 @@ def test_pre_deploy_backup_gate_runs_before_anything_is_replaced():
     match = gate.search(text)
     assert match, "the backup gate must exit 1 when backup.sh fails (no fail-open gate)"
 
-    pull = text.index("docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest")
+    pull = text.index('docker pull "$RELEASE_IMAGE"')
     first_stop = _first_container_stop(text)
     assert match.start() > pull, (
         "backup gate runs before the release image is pulled: the new runner is "
@@ -389,7 +390,7 @@ def _docker_run_specs(text: str) -> list[dict]:
 
 
 def test_rollback_uses_the_same_container_flags_as_deploy():
-    """rollback.sh re-creates each container with deploy.yml's exact mounts."""
+    """The per-role helper used by rollback recreates each deployed container."""
     deploy_main: dict[str, dict] = {}
     # deploy.yml runs each container twice: the normal run first, then the
     # failure-path rollback run (from $PREV_TAG). The first occurrence is the
@@ -397,7 +398,8 @@ def test_rollback_uses_the_same_container_flags_as_deploy():
     for spec in _docker_run_specs(deploy_yml()):
         deploy_main.setdefault(spec["name"], spec)
 
-    rollback_specs = {spec["name"]: spec for spec in _docker_run_specs(read(ROLLBACK_SH_PATH))}
+    rollback_text = read(FULL_ROLE_RELEASE_PATH)
+    rollback_specs = {spec["name"]: spec for spec in _docker_run_specs(rollback_text)}
 
     for container in MANAGED_CONTAINERS:
         assert container in deploy_main, f"deploy.yml does not run {container}"
@@ -405,30 +407,39 @@ def test_rollback_uses_the_same_container_flags_as_deploy():
 
         expected = deploy_main[container]
         actual = rollback_specs[container]
-        assert actual["env_file"] == expected["env_file"] == LIVE_ENV_PATH, (
-            f"{container}: rollback.sh --env-file differs from deploy.yml"
+        actual_env_file = LIVE_ENV_PATH if actual["env_file"] == '"$ENV_FILE"' else actual["env_file"]
+        assert actual_env_file == expected["env_file"] == LIVE_ENV_PATH, (
+            f"{container}: full-role rollback --env-file differs from deploy.yml"
         )
-        assert set(actual["volumes"]) == set(expected["volumes"]), (
+        actual_volumes = {
+            volume.replace('"$FIREBASE_ACCOUNT"', "/opt/reliefagent/data/firebase-service-account.json")
+            .replace('"$FIREBASE_CONFIG"', "/opt/reliefagent/current/static/firebase-config.js")
+            .replace('"$PROPOSAL_DIR"', "/opt/reliefagent/current/proposal")
+            for volume in actual["volumes"]
+        }
+        assert actual_volumes == set(expected["volumes"]), (
             f"{container}: rollback.sh volume set differs from deploy.yml — "
-            f"missing={sorted(set(expected['volumes']) - set(actual['volumes']))} "
-            f"extra={sorted(set(actual['volumes']) - set(expected['volumes']))}"
+            f"missing={sorted(set(expected['volumes']) - actual_volumes)} "
+            f"extra={sorted(actual_volumes - set(expected['volumes']))}"
         )
 
 
 def test_rollback_never_overwrites_host_deploy_artifacts():
-    """Host deploy scripts are release-agnostic; rollback must not restore them."""
+    """Rollback delegates to the helper and does not overwrite host tooling."""
     text = read(ROLLBACK_SH_PATH)
-    assert "set -euo pipefail" in text
+    helper = read(FULL_ROLE_RELEASE_PATH)
+    assert "set -euo pipefail" in text and 'full_role_release.sh" rollback-previous' in text
 
-    copy_commands = re.findall(r"docker cp[^\n]*", text)
+    copy_commands = re.findall(r"docker cp[^\n]*", helper)
     assert copy_commands, "rollback.sh no longer restores its Caddyfile"
     for command in copy_commands:
         assert HOST_DEPLOY_DIR not in command, (
             f"rollback.sh copies into the host deploy dir (would undo B13): {command.strip()}"
         )
 
-    assert "restore_backup.py" in text, "rollback.sh must document that data restore is a separate procedure"
-    assert re.search(r"does NOT restore|data restore is (a )?separate", text, re.IGNORECASE), (
+    combined = text + "\n" + helper
+    assert "restore_backup.py" in combined, "rollback.sh must document that data restore is a separate procedure"
+    assert re.search(r"does NOT restore|data restore is (a )?separate", combined, re.IGNORECASE), (
         "rollback.sh must state it does not restore data (recovery contract)"
     )
 
