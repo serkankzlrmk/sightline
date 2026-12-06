@@ -88,11 +88,21 @@ while True:
     time.sleep(5)
 PY
 
+mkdir -p /tmp/a00-drill-ctx/scripts
+cat <<'PREFLIGHT' > /tmp/a00-drill-ctx/scripts/preflight_deploy.py
+import os, sys
+for required in ("/app/data", "/app/firebase-service-account.json", "/app/static/firebase-config.js", "/app/proposal"):
+    assert os.path.exists(required), f"missing mount: {required}"
+print("drill preflight OK")
+sys.exit(0)
+PREFLIGHT
+
 cat <<'DOCKER' > /tmp/a00-drill-ctx/Dockerfile
 FROM python:3.12-slim
 WORKDIR /app
 ARG DRILL_VERSION=a
 COPY web_stub.py ingest_stub.py /app/
+COPY scripts/preflight_deploy.py /app/scripts/preflight_deploy.py
 RUN printf '%s\n' "$DRILL_VERSION" > /app/drill_version.txt
 HEALTHCHECK --interval=2s --timeout=2s --start-period=1s --retries=5 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5001/api/health', timeout=2)" || exit 1
