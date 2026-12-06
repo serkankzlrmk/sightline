@@ -19,6 +19,7 @@ pipeline call — the MCP container mounts the corpus DB read-only.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -132,14 +133,27 @@ class SearchFilters:
     date_to: str = ""
 
 
+def _country_like_pattern(country: str) -> str:
+    """LIKE pattern matching ONE JSON array element exactly (not a substring).
+
+    ``reports.countries`` is a JSON array in TEXT. A plain ``LIKE '%Sudan%'``
+    also matches ``"South Sudan"``; matching the quoted JSON token instead keeps
+    the filter to a real country record. LIKE wildcard characters in the country
+    name are escaped (the caller passes ESCAPE '\').
+    """
+    token = json.dumps(country, ensure_ascii=False)
+    escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _country_clause(countries: list[str]) -> tuple[str, list]:
-    """`reports.countries` is a JSON array in TEXT; match each ISO3/name token."""
+    """Exact country record match on the JSON array (OR across requested countries)."""
     if not countries:
         return "", []
     clauses, params = [], []
     for country in countries:
-        clauses.append("r.countries LIKE ?")
-        params.append(f"%{country}%")
+        clauses.append("r.countries LIKE ? ESCAPE '\\'")
+        params.append(_country_like_pattern(country))
     return " AND (" + " OR ".join(clauses) + ")", params
 
 
@@ -257,8 +271,6 @@ def search(
 
 
 def _json_list(raw) -> list:
-    import json
-
     if not raw:
         return []
     try:
