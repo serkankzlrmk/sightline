@@ -272,7 +272,7 @@ jobs:
             # shipped with this immutable candidate image.
             if [ -f /var/lib/docker/volumes/reliefweb_db/_data/reliefweb.db ]; then
               echo "Pre-deploy backup gate: running /opt/reliefagent/current/deploy/backup.sh"
-              if ! sudo env RELEASE_SHA="${{ github.sha }}" bash /opt/reliefagent/current/deploy/backup.sh; then
+              if ! sudo env RELEASE_SHA="${{ github.sha }}" BACKUP_MIN_FREE_BYTES="${BACKUP_MIN_FREE_BYTES:-2147483648}" bash /opt/reliefagent/current/deploy/backup.sh; then
                 echo "ERROR: pre-deploy backup FAILED — deploy aborted (no containers replaced)"
                 exit 1
               fi
