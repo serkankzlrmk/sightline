@@ -56,6 +56,9 @@ def test_pilot_skills_meet_schema_and_length_contracts(mcp_app):
         "ipc-food-security-analysis",
         "cva-targeting-market-rigor",
         "me-data-quality-critique",
+        "displacement-trends-protection",
+        "funding-gap-hrp-analysis",
+        "rapid-onset-disaster-triage",
     }
     assert expected <= ids
 
@@ -90,6 +93,15 @@ def test_progressive_disclosure_references_and_path_traversal_guard():
 
     me = load_reference("me-data-quality-critique", "evidence_grading_rubric.md")
     assert me is not None and "SADDD" in me and "KIIs are indicative" in me
+
+    disp = load_reference("displacement-trends-protection", "displacement_definitions_matrix.md")
+    assert disp is not None and "Stock" in disp and "Flow" in disp
+
+    fts = load_reference("funding-gap-hrp-analysis", "fts_funding_definitions.md")
+    assert fts is not None and "Pledge" in fts and "Outside-Plan" in fts
+
+    mira = load_reference("rapid-onset-disaster-triage", "mira_72h_triage_matrix.md")
+    assert mira is not None and "GDACS" in mira and "72 Hours" in mira
 
     # Path traversal attempts must never read outside references/
     assert load_reference("proposal-logframe-auditor", "../SKILL.md") is None
@@ -128,6 +140,9 @@ def test_mcp_skill_tools_and_resources(mcp_app):
     assert "sightline://skills/ipc-food-security-analysis" in uris
     assert "sightline://skills/cva-targeting-market-rigor" in uris
     assert "sightline://skills/me-data-quality-critique" in uris
+    assert "sightline://skills/displacement-trends-protection" in uris
+    assert "sightline://skills/funding-gap-hrp-analysis" in uris
+    assert "sightline://skills/rapid-onset-disaster-triage" in uris
 
     prompts = asyncio.run(mcp_app.list_prompts())
     prompt_names = {p.name for p in prompts}
@@ -138,6 +153,9 @@ def test_mcp_skill_tools_and_resources(mcp_app):
         "analyze_food_security_ipc",
         "assess_cva_feasibility",
         "critique_evidence_quality",
+        "analyze_displacement_trends",
+        "analyze_funding_gap_hrp",
+        "triage_rapid_onset_disaster",
     } <= prompt_names
 
 

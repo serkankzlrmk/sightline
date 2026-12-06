@@ -163,3 +163,51 @@ def register(app, settings) -> None:
             "3. Flag KII-to-population over-generalization, attribution vs. contribution errors, access bias, "
             "and missing SADDD disaggregation. Run `check_ethics_guardrail` before finishing."
         )
+
+    @app.prompt(
+        name="analyze_displacement_trends",
+        title="Analyze displacement & protection trends",
+        description="Analyze refugee, asylum-seeker, IDP, and returnee trends without stock/flow double-counting.",
+    )
+    def analyze_displacement_trends(country: str, period: str = "latest snapshot") -> str:
+        return (
+            f"You are analyzing forced displacement and protection trends for {country} ({period}).\n\n"
+            "1. Call `get_skill(skill_id='displacement-trends-protection')` and load "
+            "`get_skill(skill_id='displacement-trends-protection', reference='displacement_definitions_matrix.md')`.\n"
+            "2. Follow the tool sequence (`get_index_status`, `get_funding_and_displacement`, `list_indicators`, "
+            "`get_country_brief`, `search_evidence`).\n"
+            "3. Never conflate refugees, asylum-seekers, IDPs, and returnees, and never sum stock with flow figures.\n"
+            "4. Run `check_ethics_guardrail` before delivering the final analysis."
+        )
+
+    @app.prompt(
+        name="analyze_funding_gap_hrp",
+        title="Analyze humanitarian funding gap & HRP coverage",
+        description="Audit OCHA FTS funding gaps, inside-plan vs. outside-plan boundaries, and pledges vs. paid flows.",
+    )
+    def analyze_funding_gap_hrp(country: str, year: str = "current year") -> str:
+        return (
+            f"You are conducting an OCHA FTS humanitarian funding gap and HRP analysis for {country} ({year}).\n\n"
+            "1. Call `get_skill(skill_id='funding-gap-hrp-analysis')` and load "
+            "`get_skill(skill_id='funding-gap-hrp-analysis', reference='fts_funding_definitions.md')`.\n"
+            "2. Call `get_index_status`, `get_funding_and_displacement`, `list_indicators`, `get_country_brief`, "
+            "and `search_evidence`.\n"
+            "3. Keep pledges separate from paid/committed funds and never merge outside-plan funding into HRP % funded.\n"
+            "4. Run `check_ethics_guardrail` before delivering the final analysis."
+        )
+
+    @app.prompt(
+        name="triage_rapid_onset_disaster",
+        title="Rapid-onset disaster 72-hour triage (MIRA / GDACS)",
+        description="Triage sudden-onset disasters in the first 72 hours with strict tier-3 telemetry quarantine.",
+    )
+    def triage_rapid_onset_disaster(country: str, hazard: str = "sudden-onset emergency") -> str:
+        return (
+            f"You are preparing a 72-hour rapid-onset triage brief for {hazard} in {country}.\n\n"
+            "1. Call `get_skill(skill_id='rapid-onset-disaster-triage')` and load "
+            "`get_skill(skill_id='rapid-onset-disaster-triage', reference='mira_72h_triage_matrix.md')`.\n"
+            "2. Call `get_index_status`, `get_country_brief`, `list_indicators`, `search_evidence`, and `get_report`.\n"
+            "3. Quarantine all tier_3_telemetry (GDACS, FIRMS, EONET, weather) as 'awaiting field verification' "
+            "and separate modelled exposure from verified casualties/displacement.\n"
+            "4. Run `check_ethics_guardrail` before delivering the final triage brief."
+        )
