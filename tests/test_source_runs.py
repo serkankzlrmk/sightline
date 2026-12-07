@@ -83,9 +83,12 @@ def _expire_leases() -> None:
 def test_fresh_store_has_versioned_ledger_schema():
     conn = indicators.connect()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
         migrations = [dict(row) for row in conn.execute("SELECT version, name FROM schema_migrations ORDER BY version")]
-        assert migrations == [{"version": 1, "name": "source_run_ledger"}]
+        assert migrations == [
+            {"version": 1, "name": "source_run_ledger"},
+            {"version": 2, "name": "indicator_provenance"},
+        ]
         objects = {
             row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
         }
@@ -101,9 +104,9 @@ def test_schema_migration_is_idempotent_on_reopen():
         indicators.reset_schema_cache()
         conn = indicators.connect()
         try:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
-            assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 1
-            assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 1
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
+            assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 2
             tables = {
                 row[0]
                 for row in conn.execute(
@@ -180,8 +183,8 @@ def test_opening_a_pre_ledger_database_migrates_additively(tmp_path):
     indicators.configure(str(legacy_path))
     conn = indicators.connect()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
-        assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
         preserved = dict(conn.execute("SELECT * FROM indicator_points").fetchone())
         assert preserved["source"] == "legacy_src"
         assert preserved["value"] == 42.0
