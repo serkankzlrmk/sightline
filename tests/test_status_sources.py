@@ -76,6 +76,15 @@ def test_status_sources_entry_keys_are_whitelisted(client, tmp_path):
         indicators.configure("")
 
 
+def test_status_sources_is_exempt_from_api_rate_limit(client, snapshot, monkeypatch):
+    import server
+
+    monkeypatch.setattr(server, "_check_api_rate_limit", lambda: (False, 0))
+    assert client.get("/api/status/sources").status_code == 200
+    # Control: a non-exempt /api route is still limited by the same stub.
+    assert client.get("/api/auth/me").status_code == 429
+
+
 def test_status_sources_degrades(client, monkeypatch):
     def boom(**_):
         raise RuntimeError("x")
