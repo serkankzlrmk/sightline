@@ -492,3 +492,31 @@ def test_funding_and_displacement_points_carry_source_url(app_with_corpus, tmp_p
             assert item["reference_period"]["end"] == "2026-11-01"
     finally:
         ind_store.configure("")
+
+
+def test_list_indicators_rows_carry_provenance(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_list_prov.db"))
+    try:
+        ind_store.store_points(
+            [
+                ind_store.IndicatorPoint(
+                    source="fts",
+                    indicator="fts_requirements_revised",
+                    country_iso3="SDN",
+                    value=1.0,
+                    unit="USD",
+                    measure_type="flow",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-11-01",
+                ),
+            ]
+        )
+        payload = _call(app_with_corpus, "list_indicators", {"country_iso3": "SDN"})
+        (item,) = payload["data"]
+        assert item["source_url"] == "https://fts.unocha.org/"
+        assert item["reference_period"] == {"start": "2026-11-01", "end": "2026-11-01"}
+        assert item["fetched_at"] and item["provenance_complete"] is True
+    finally:
+        ind_store.configure("")

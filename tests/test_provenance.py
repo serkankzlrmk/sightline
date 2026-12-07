@@ -134,3 +134,18 @@ def test_provenance_block_complete_row():
 def test_provenance_block_never_raises_for_unknown_source():
     block = pv.provenance_block({"source": "mystery", "as_of_date": "2026-01-01"})
     assert block["source_url"] == "" and block["provenance_complete"] is False
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:secret@hapi.humdata.org/x",
+        "https://x.org/a#token=abc",
+        "https://x.org/a?api-key=1",
+        "https://x.org/a?X-Amz-Signature=abc",
+        "https://x.org/a?sig=abc",
+    ],
+)
+def test_credentials_outside_plain_query_rejected(url):
+    with pytest.raises(ValueError):
+        pv.validate_source_url(url)

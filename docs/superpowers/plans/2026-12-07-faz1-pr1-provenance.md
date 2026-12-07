@@ -378,7 +378,7 @@ git commit -m "feat(ingest): adapters emit record-level source_url and reference
 
 **Interfaces:**
 - Consumes: `provenance_block(row)` (Task 1); the v2 columns (Task 2).
-- Produces: each point/item from `series()` and `query_indicators` gains `source_url: str`, `reference_period: {"start": str, "end": str}`, `fetched_at: str` and `provenance_complete: bool`. The existing keys keep their names, and `_compact`'s existing `provenance` meta block is kept. MCP `get_funding_and_displacement` inherits this through `series()`. `list_indicators` already returns raw rows (the new columns flow through).
+- Produces: each point/item from `series()` and `query_indicators` gains `source_url: str`, `reference_period: {"start": str, "end": str}`, `fetched_at: str` and `provenance_complete: bool`. The existing keys keep their names, and `_compact`'s existing `provenance` meta block is kept. MCP `get_funding_and_displacement` inherits this through `series()`. `list_indicators` reads through `indicators.read_points`, whose fixed column list hid the new columns; the final review fixed it to serve the same provenance block.
 
 - [ ] **Step 1: Write the failing tests**
 

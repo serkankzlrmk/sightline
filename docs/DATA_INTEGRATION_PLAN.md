@@ -53,11 +53,16 @@ violating point is rejected, never coerced):
   mixed.
 
 Read paths (`series()`, `query_indicators`, MCP
-`get_funding_and_displacement`) return `source_url`,
+`get_funding_and_displacement` and `list_indicators`) return `source_url`,
 `reference_period: {start, end}`, `fetched_at` and `provenance_complete`.
-Rows written before migration v2 or by an older image are filled from the
-registry citation URL, `as_of_date` and `ingested_at`, and flagged
-`provenance_complete: false`.
+`provenance_complete` means "all four fields are stored on the row":
+
+- Rows that existed before migration v2 were backfilled by the migration
+  (`fetched_at` = `ingested_at`, dataset-level citation URL where no record URL
+  was known) and read as complete.
+- Rows written after v2 by an older image (rollback) keep the columns empty;
+  the read path fills them from the registry citation URL, `as_of_date` and
+  `ingested_at` and flags them `provenance_complete: false`.
 
 Identity = `(source, indicator, country_iso3, admin_pcode, round, as_of_date)`;
 writes are idempotent updates, so re-ingesting a feed never duplicates rows.

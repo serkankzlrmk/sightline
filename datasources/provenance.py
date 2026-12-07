@@ -16,9 +16,12 @@ shown to users.
 
 Write-side resolvers raise ValueError (the indicator store re-raises them as
 IndicatorValidationError so the point is rejected, never coerced). The
-read-side `provenance_block` never raises: it fills legacy rows from the
+read-side `provenance_block` never raises: it fills rows whose provenance
+columns are empty (written after migration v2 by an older image) from the
 registry citation URL, the as-of date and `ingested_at`, and flags them
-`provenance_complete=False`.
+`provenance_complete=False`. Rows that existed before v2 were backfilled by the
+migration and read as complete, with a dataset-level citation where no record
+URL was known.
 
 This module must not import `datasources.indicators` (that module imports us).
 """
@@ -44,6 +47,11 @@ CREDENTIAL_QUERY_KEYS: frozenset[str] = frozenset(
         "password",
         "secret",
         "client_secret",
+        "x_api_key",
+        "x_amz_signature",
+        "x_amz_credential",
+        "sig",
+        "signature",
     }
 )
 MAX_URL_LENGTH = 2048
@@ -62,9 +70,14 @@ def validate_source_url(url: str) -> str:
         raise ValueError("source_url must be https")
     if not parts.netloc:
         raise ValueError("source_url has no host")
-    for key, _ in parse_qsl(parts.query, keep_blank_values=True):
-        if key.strip().lower() in CREDENTIAL_QUERY_KEYS:
-            raise ValueError(f"source_url contains a credential parameter: {key}")
+    if parts.username or parts.password:
+        raise ValueError("source_url carries credentials in its user-info part")
+    # Keys are compared case-insensitively with "-" folded to "_" (api-key == api_key);
+    # the fragment is checked too because some services sign URLs there.
+    for component in (parts.query, parts.fragment):
+        for key, _ in parse_qsl(component, keep_blank_values=True):
+            if key.strip().lower().replace("-", "_") in CREDENTIAL_QUERY_KEYS:
+                raise ValueError(f"source_url contains a credential parameter: {key}")
     return value
 
 

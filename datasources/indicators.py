@@ -719,17 +719,29 @@ def read_points(
         total = conn.execute(f"SELECT COUNT(*) FROM indicator_points{where}", params).fetchone()[0]
         rows = conn.execute(
             f"SELECT source, indicator, country_iso3, admin_pcode, measure_type, value, unit, "
-            f"source_tier, as_of_date, round, meta FROM indicator_points{where} "
+            f"source_tier, as_of_date, round, meta, source_url, reference_period_start, "
+            f"reference_period_end, fetched_at, ingested_at FROM indicator_points{where} "
             "ORDER BY as_of_date DESC, country_iso3 LIMIT ? OFFSET ?",
             [*params, limit, max(0, int(offset or 0))],
         ).fetchall()
         return {
-            "items": [dict(r) for r in rows],
+            "items": [_with_provenance(dict(r)) for r in rows],
             "total": int(total),
             "next_offset": offset + limit if offset + limit < total else None,
         }
     finally:
         conn.close()
+
+
+_RAW_PROVENANCE_KEYS = ("source_url", "reference_period_start", "reference_period_end", "fetched_at", "ingested_at")
+
+
+def _with_provenance(row: dict) -> dict:
+    """Replace the raw provenance columns with the read-side provenance block."""
+    block = _prov.provenance_block(row)
+    item = {k: v for k, v in row.items() if k not in _RAW_PROVENANCE_KEYS}
+    item.update({k: v for k, v in block.items() if k != "source"})
+    return item
 
 
 def summary() -> dict:
