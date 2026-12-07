@@ -161,6 +161,7 @@ def generate_executive_summary(
     postprocessed_answers: list[dict],
     cluster_summaries: dict | None = None,
     hdx_context: dict | None = None,
+    tiered_context: dict | None = None,
 ) -> dict:
     """
     Generates an executive summary.
@@ -213,6 +214,14 @@ def generate_executive_summary(
                     hdx_prefix = format_hdx_summary_for_prompt(hdx_context)
                 except Exception as exc:
                     logger.warning("HDX enrichment for executive summary failed: %s", exc)
+
+            # Tier-1 figures and (separately) tier-3 live signals.
+            try:
+                from tiered_context import format_tiered_for_prompt
+
+                hdx_prefix += format_tiered_for_prompt(tiered_context)
+            except Exception as exc:
+                logger.warning("Tiered context for executive summary failed: %s", exc)
 
             context_str = _format_numbered_context(sources)
             if hdx_prefix:

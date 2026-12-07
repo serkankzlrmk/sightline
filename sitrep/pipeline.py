@@ -268,6 +268,23 @@ def run_pipeline(
         logger.warning("    HDX enrichment failed (non-fatal): %s", exc)
         hdx_context = None
 
+    # Tier-separated numbers from the indicator store: tier-1 figures only,
+    # tier-3 telemetry/live hazards kept in a separate "live signals" block.
+    tiered_context = None
+    try:
+        from tiered_context import fetch_tiered_context
+
+        tiered_context = fetch_tiered_context(country)
+        if tiered_context:
+            logger.info(
+                "    Tiered context: %d tier-1 figures, %d live signals",
+                len(tiered_context["verified_figures"]),
+                len(tiered_context["live_signals"]),
+            )
+    except Exception as exc:
+        logger.warning("    Tiered indicator context failed (non-fatal): %s", exc)
+        tiered_context = None
+
     # ---- Auto-detect themes if not provided ----
     if not themes:
         detected_themes = set()
@@ -454,7 +471,10 @@ def run_pipeline(
 
         try:
             exec_summary = generate_executive_summary(
-                postprocessed, cluster_summaries=cluster_summaries, hdx_context=hdx_context
+                postprocessed,
+                cluster_summaries=cluster_summaries,
+                hdx_context=hdx_context,
+                tiered_context=tiered_context,
             )
         except Exception as exc:
             logger.error("[8] Executive summary generation failed: %s", exc, exc_info=True)
@@ -511,6 +531,7 @@ def run_pipeline(
         date_from=date_from,
         date_to=date_to,
         hdx_context=hdx_context,
+        tiered_context=tiered_context,
     )
 
     report_path = save_report(report, country, event, suffix=fh)

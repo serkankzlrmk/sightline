@@ -153,6 +153,7 @@ def assemble_report(
     date_from: str | None = None,
     date_to: str | None = None,
     hdx_context: dict | None = None,
+    tiered_context: dict | None = None,
 ) -> dict:
     """
     Produces the final report JSON from all pipeline outputs.
@@ -303,6 +304,14 @@ def assemble_report(
             "summary": hdx_context.get("summary", {}),
         }
 
+    # Tier-separated indicator store numbers (figures vs. live signals)
+    if tiered_context:
+        report["tiered_data"] = {
+            "country_iso3": tiered_context.get("country_iso3", ""),
+            "verified_figures": tiered_context.get("verified_figures", []),
+            "live_signals": tiered_context.get("live_signals", []),
+        }
+
     logger.info(
         "Report ready: %d clusters, %d total QA",
         len(output_clusters),
@@ -365,6 +374,14 @@ def generate_markdown(report: dict) -> str:
                 f"- **INFORM Risk**: {hdx_summary['risk_class']} (Global Rank #{hdx_summary.get('global_rank', '?')})\n"
             )
         md += "\n*Source: Humanitarian Data Exchange (HDX)*\n\n"
+
+    tiered = report.get("tiered_data")
+    if tiered:
+        try:
+            from sitrep.tiered_context import format_tiered_markdown
+        except ImportError:  # run as a script with sitrep/ on sys.path
+            from tiered_context import format_tiered_markdown
+        md += format_tiered_markdown(tiered)
 
     md += "## Questions and Answers\n\n"
 
