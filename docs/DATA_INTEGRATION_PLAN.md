@@ -101,6 +101,10 @@ admin view showing it as `integrated`.
 - [x] **Agent read path**: `query_indicators` + `indicator_availability` tools
       (tier-aware, warn on mixed tiers).
 - [ ] Wire UNHCR Refugees MCP (needs the published npx package name verified).
-- [ ] SITREP prompt: use tier-1 numbers only; separate "live signals" block for
-      tier 3.
-- [ ] Agent tool `query_indicators` (tier-aware) so chat can read the store.
+- [x] SITREP prompt: use tier-1 numbers only; separate "live signals" block for
+      tier 3 (2026-12-07, `sitrep/tiered_context.py`): national tier-1 points
+      feed a "Verified figures" block; tier-3 points and active live hazards
+      feed "Live operational signals (awaiting field verification)" in both
+      the executive-summary prompt and the saved report; tier 2 is left out.
+- [x] Agent tool `query_indicators` (tier-aware) so chat can read the store
+      (shipped with the agent read path above; this line was stale).

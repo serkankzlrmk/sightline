@@ -25,7 +25,9 @@ def test_system_prompt_sql_query_contract():
     assert '"chats"' not in prompt
     assert "'chats'" not in prompt
     assert "sql_query(query)" in prompt
-    assert "reliefweb.db" in prompt
+    # The tool is scoped to curated views; the prompt must not teach raw tables.
+    assert "v_report_countries" in prompt
+    assert "FROM reports" not in prompt
 
 
 def test_system_prompt_renders_dynamic_sections_without_unfilled_placeholders():

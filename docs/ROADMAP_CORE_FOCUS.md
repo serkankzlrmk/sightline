@@ -68,7 +68,11 @@ archived crons (`deploy/restore-content-crons.sh` on the server).
       `v_publisher_stats`) plus the justified `reports(date, source)` index;
       `scripts/prepare_corpus.py` applies/checks them (exit 1 when incomplete).
 - [x] `docs/DATA_MODEL.md` + data-quality report in admin (`/api/admin/data-quality`).
-- [ ] Agent SQL tool re-scoped to curated read-only views (no raw tables).
+- [x] Agent SQL tool re-scoped to curated read-only views (no raw tables)
+  (2026-12-07): `reliefweb_api/sql_tools.py` attaches the corpus read-only
+  behind TEMP copies of the `sightline_read/views.py` views; raw tables,
+  `sqlite_*` catalogues and PRAGMA functions are denied by the authorizer.
+  New view `v_report_countries` (one row per report and country).
 - Acceptance: registry reports every source truthfully; schema documented;
   quality report visible; SQL scope cannot leave curated views.
 

@@ -606,7 +606,9 @@ CONTACT_EMAIL: str = os.getenv("CONTACT_EMAIL", "support@sightline.ai")
 CONNECT_CHATGPT_LISTING: str = os.getenv("CONNECT_CHATGPT_LISTING", "review").strip().lower()
 CONNECT_CHATGPT_LISTING_URL: str = os.getenv("CONNECT_CHATGPT_LISTING_URL", "").strip()
 CONNECT_CLAUDE_LISTING: str = os.getenv("CONNECT_CLAUDE_LISTING", "live").strip().lower()
-CONNECT_CLAUDE_LISTING_URL: str = os.getenv("CONNECT_CLAUDE_LISTING_URL", "https://claude.ai/directory/sightline-humanitarian").strip()
+CONNECT_CLAUDE_LISTING_URL: str = os.getenv(
+    "CONNECT_CLAUDE_LISTING_URL", "https://claude.ai/directory/sightline-humanitarian"
+).strip()
 
 # Firebase service account JSON path (env-driven, falls back to well-known locations)
 FIREBASE_SERVICE_ACCOUNT_PATH: str = os.getenv("FIREBASE_SERVICE_ACCOUNT_PATH", "")
