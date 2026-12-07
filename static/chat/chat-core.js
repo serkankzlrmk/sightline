@@ -232,7 +232,7 @@ function addToolInd(name) {
 }
 
 function finalizeToolInd(name, data) {
-  const inds = chatDiv.querySelectorAll('.tool-ind');
+  const inds = chatDiv.querySelectorAll('.tool-ind.pending');
   for (const ind of inds) {
     if (ind.dataset.toolName !== name) continue;
     ind.classList.remove('pending');
@@ -371,11 +371,11 @@ async function sendMessage() {
       body: JSON.stringify(body),
     });
 
+    let parsedErr = null;
     if (resp.status === 401) {
-      let guestErr = null;
-      try { guestErr = await resp.json(); } catch { /* ignore */ }
-      if (guestErr && guestErr.login_required) {
-        const gData = guestErr.guest || { guest: true, remaining: 0, limit: 3 };
+      try { parsedErr = await resp.json(); } catch { /* ignore */ }
+      if (parsedErr && parsedErr.login_required) {
+        const gData = parsedErr.guest || { guest: true, remaining: 0, limit: 3 };
         if (window.updateGuestPreviewUI) window.updateGuestPreviewUI(gData);
         if (chatState.currentAiEl) {
           const msgWrap = chatState.currentAiEl.closest('.msg');
@@ -415,75 +415,138 @@ async function sendMessage() {
       return;
     }
 
+    if (!resp.ok) {
+      let errMsg = (parsedErr && parsedErr.error) || `Request failed (HTTP ${resp.status}). Please try again.`;
+      if (!parsedErr) {
+        try {
+          const errData = await resp.json();
+          if (errData && errData.error) errMsg = errData.error;
+        } catch { /* ignore */ }
+      }
+      if (chatState.currentAiEl) {
+        chatState.currentAiEl.innerHTML = `<span class="msg-error">${esc(errMsg)}</span>`;
+        if (text) {
+          const retryEl = document.createElement('button');
+          retryEl.className = 'btn btn-sm btn-retry';
+          retryEl.textContent = 'Retry';
+          retryEl.onclick = () => {
+            retryEl.remove();
+            chatInput.value = text;
+            sendMessage();
+          };
+          chatState.currentAiEl.appendChild(retryEl);
+        }
+      }
+      clearToolInds();
+      if (typeof obsTraceError === 'function') obsTraceError(errMsg);
+      return;
+    }
+
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
+    let receivedTerminal = false;
+
+    const processSseLine = (line) => {
+      if (!line.startsWith('data: ')) return;
+      let evt;
+      try { evt = JSON.parse(line.slice(6)); } catch { return; }
+
+      if (evt.type === 'token') {
+        if (!chatState.currentAiText) chatState.currentAiEl.innerHTML = '';
+        chatState.currentAiText += evt.text;
+        chatState.currentAiEl.innerHTML = sanitizeHtml(md(chatState.currentAiText));
+        chatDiv.scrollTop = chatDiv.scrollHeight;
+      } else if (evt.type === 'llm') {
+        addObsLlm(evt.iteration);
+      } else if (evt.type === 'llm_done') {
+        finalizeObsLlm(evt.iteration, evt);
+      } else if (evt.type === 'tool_start') {
+        if (!chatState.currentAiText) chatState.currentAiEl.innerHTML = '';
+        addToolInd(evt.name);
+        addObsStep(evt.name);
+      } else if (evt.type === 'tool_done') {
+        finalizeToolInd(evt.name, evt);
+        finalizeObsStep(evt.name, evt);
+      } else if (evt.type === 'error') {
+        receivedTerminal = true;
+        const errCode = evt.code ? ` (${esc(evt.code)})` : '';
+        chatState.currentAiEl.innerHTML = `<span class="msg-error">Error: ${esc(evt.text)}${errCode}</span>`;
+        // BYOK errors carry a fix-it action: open the AI Key modal
+        if (evt.open_byok && typeof byokModal === 'function') {
+          const action = document.createElement('button');
+          action.type = 'button';
+          action.className = 'msg-error-action';
+          action.textContent = 'Open AI Key settings';
+          action.addEventListener('click', () => byokModal(true));
+          chatState.currentAiEl.appendChild(action);
+        }
+        clearToolInds();
+        if (typeof obsTraceError === 'function') obsTraceError(evt.text);
+      } else if (evt.type === 'done') {
+        receivedTerminal = true;
+        // Drop any tool indicator that never got a matching tool_done
+        chatDiv.querySelectorAll('.tool-ind.pending').forEach(e => e.remove());
+        if (!chatState.currentAiText) chatState.currentAiEl.innerHTML = '<span class="msg-placeholder">…</span>';
+        const footer = renderTeleFooter(evt);
+        if (footer) chatState.currentAiEl.insertAdjacentHTML('beforeend', footer);
+        // 👍/👎 on the just-finished answer (turn_id comes from the SSE done event)
+        if (evt.turn_id && chatState.currentAiEl) {
+          attachChatFeedback(chatState.currentAiEl.closest('.msg'), evt.turn_id, 0);
+        }
+        if (evt.guest) {
+          if (window.updateGuestPreviewUI) window.updateGuestPreviewUI(evt.guest);
+          if (Number(evt.guest.remaining) <= 0) {
+            renderGuestContinueCard('limit', evt.guest);
+          } else if (evt.guest.truncated) {
+            renderGuestContinueCard('truncated', evt.guest);
+          }
+        }
+        renderObsFooter(evt);
+        refreshObsTotals();
+        if (typeof getIdToken === 'function' && getIdToken() && typeof checkAdminStatus === 'function') {
+          checkAdminStatus();
+        }
+      }
+    };
 
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        buf += dec.decode();
+        break;
+      }
       buf += dec.decode(value, { stream: true });
       const lines = buf.split('\n');
       buf = lines.pop();
 
       for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        let evt;
-        try { evt = JSON.parse(line.slice(6)); } catch { continue; }
+        processSseLine(line);
+      }
+    }
 
-        if (evt.type === 'token') {
-          if (!chatState.currentAiText) chatState.currentAiEl.innerHTML = '';
-          chatState.currentAiText += evt.text;
-          chatState.currentAiEl.innerHTML = sanitizeHtml(md(chatState.currentAiText));
-          chatDiv.scrollTop = chatDiv.scrollHeight;
-        } else if (evt.type === 'llm') {
-          addObsLlm(evt.iteration);
-        } else if (evt.type === 'llm_done') {
-          finalizeObsLlm(evt.iteration, evt);
-        } else if (evt.type === 'tool_start') {
-          if (!chatState.currentAiText) chatState.currentAiEl.innerHTML = '';
-          addToolInd(evt.name);
-          addObsStep(evt.name);
-        } else if (evt.type === 'tool_done') {
-          finalizeToolInd(evt.name, evt);
-          finalizeObsStep(evt.name, evt);
-        } else if (evt.type === 'error') {
-          const errCode = evt.code ? ` (${esc(evt.code)})` : '';
-          chatState.currentAiEl.innerHTML = `<span class="msg-error">Error: ${esc(evt.text)}${errCode}</span>`;
-          // BYOK errors carry a fix-it action: open the AI Key modal
-          if (evt.open_byok && typeof byokModal === 'function') {
-            const action = document.createElement('button');
-            action.type = 'button';
-            action.className = 'msg-error-action';
-            action.textContent = 'Open AI Key settings';
-            action.addEventListener('click', () => byokModal(true));
-            chatState.currentAiEl.appendChild(action);
-          }
-          clearToolInds();
-          obsTraceError(evt.text);
-        } else if (evt.type === 'done') {
-          // Drop any tool indicator that never got a matching tool_done
-          chatDiv.querySelectorAll('.tool-ind.pending').forEach(e => e.remove());
-          if (!chatState.currentAiText) chatState.currentAiEl.innerHTML = '<span class="msg-placeholder">…</span>';
-          const footer = renderTeleFooter(evt);
-          if (footer) chatState.currentAiEl.insertAdjacentHTML('beforeend', footer);
-          // 👍/👎 on the just-finished answer (turn_id comes from the SSE done event)
-          if (evt.turn_id && chatState.currentAiEl) {
-            attachChatFeedback(chatState.currentAiEl.closest('.msg'), evt.turn_id, 0);
-          }
-          if (evt.guest) {
-            if (window.updateGuestPreviewUI) window.updateGuestPreviewUI(evt.guest);
-            if (Number(evt.guest.remaining) <= 0) {
-              renderGuestContinueCard('limit', evt.guest);
-            } else if (evt.guest.truncated) {
-              renderGuestContinueCard('truncated', evt.guest);
-            }
-          }
-          renderObsFooter(evt);
-          refreshObsTotals();
-          if (typeof getIdToken === 'function' && getIdToken() && typeof checkAdminStatus === 'function') {
-            checkAdminStatus();
-          }
+    if (buf.trim()) {
+      for (const line of buf.split('\n')) {
+        processSseLine(line);
+      }
+    }
+
+    if (!receivedTerminal) {
+      chatDiv.querySelectorAll('.tool-ind.pending').forEach(e => e.remove());
+      const interruptedMsg = 'Stream interrupted before the answer finished. Please try again.';
+      if (typeof obsTraceError === 'function') obsTraceError(interruptedMsg);
+      if (!chatState.currentAiText && chatState.currentAiEl) {
+        chatState.currentAiEl.innerHTML = `<span class="msg-error">${interruptedMsg}</span>`;
+        if (text) {
+          const retryEl = document.createElement('button');
+          retryEl.className = 'btn btn-sm btn-retry';
+          retryEl.textContent = 'Retry';
+          retryEl.onclick = () => {
+            retryEl.remove();
+            chatInput.value = text;
+            sendMessage();
+          };
+          chatState.currentAiEl.appendChild(retryEl);
         }
       }
     }
@@ -492,7 +555,9 @@ async function sendMessage() {
       chatState.currentAiEl.innerHTML = `<span class="msg-error">Connection error: ${esc(err.message)}</span>`;
     }
     clearToolInds();
+    if (typeof obsTraceError === 'function') obsTraceError(err.message);
   } finally {
+    chatDiv.querySelectorAll('.tool-ind.pending').forEach(e => e.remove());
     chatState.isStreaming = false;
     sendBtn.disabled = false;
     sendBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 2L11 13"/><path d="M22 2L15 22 11 13 2 9l20-7z"/></svg>';

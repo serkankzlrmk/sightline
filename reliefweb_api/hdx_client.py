@@ -72,6 +72,8 @@ API Key Nasıl Alınır?
        = "aGR4LW1jcC1hZ2VudDp5b3VyLWVtYWlsQGV4YW1wbGUuY29t"
 """
 
+import asyncio
+import contextvars
 import logging
 import os
 import threading
@@ -82,6 +84,12 @@ from typing import Any
 import httpx
 
 logger = logging.getLogger(__name__)
+
+# Scoped AsyncClient for parallel overview calls so each overview run uses
+# a fresh client bound to the active event loop and closes it before loop exit.
+_scoped_async_client: contextvars.ContextVar[httpx.AsyncClient | None] = contextvars.ContextVar(
+    "_hdx_scoped_async_client", default=None
+)
 
 
 # ============================================================================
@@ -161,30 +169,35 @@ class SimpleCache:
         self.ttl = ttl
         self.max_size = max_size
         self._cache: dict[str, tuple] = {}  # key -> (value, timestamp)
+        self._lock = threading.Lock()
 
     def get(self, key: str) -> Any | None:
         """Önbellekten değer al. Süresi dolmuşsa sil."""
-        if key in self._cache:
-            value, ts = self._cache[key]
-            if time.time() - ts < self.ttl:
-                return value
-            del self._cache[key]
-        return None
+        with self._lock:
+            if key in self._cache:
+                value, ts = self._cache[key]
+                if time.time() - ts < self.ttl:
+                    return value
+                del self._cache[key]
+            return None
 
     def set(self, key: str, value: Any) -> None:
         """Önbelleğe değer yaz. Doluysa en eski öğeyi sil."""
-        if len(self._cache) >= self.max_size and key not in self._cache:
-            oldest = min(self._cache, key=lambda k: self._cache[k][1])
-            del self._cache[oldest]
-        self._cache[key] = (value, time.time())
+        with self._lock:
+            if len(self._cache) >= self.max_size and key not in self._cache:
+                oldest = min(self._cache, key=lambda k: self._cache[k][1])
+                del self._cache[oldest]
+            self._cache[key] = (value, time.time())
 
     def clear(self) -> None:
         """Tüm önbelleği temizle."""
-        self._cache.clear()
+        with self._lock:
+            self._cache.clear()
 
     def stats(self) -> dict[str, int]:
         """Önbellek istatistikleri."""
-        return {"size": len(self._cache), "max_size": self.max_size, "ttl": self.ttl}
+        with self._lock:
+            return {"size": len(self._cache), "max_size": self.max_size, "ttl": self.ttl}
 
 
 # ============================================================================
@@ -263,6 +276,10 @@ class HDXClient:
         "version": "/util/version",
     }
 
+    MAX_RATE_LIMIT_WAIT: float = 3.0
+    OVERVIEW_CACHE_TTL: int = 900  # 15 minutes
+    OVERVIEW_TIMEOUT: float = 25.0  # overall wall-clock cap for 9-endpoint overview
+
     def __init__(
         self,
         app_identifier: str,
@@ -271,6 +288,9 @@ class HDXClient:
         rate_limit_requests: int = 10,
         rate_limit_period: float = 60.0,
         cache_ttl: int = 86400,
+        overview_cache_ttl: int = OVERVIEW_CACHE_TTL,
+        overview_timeout: float = OVERVIEW_TIMEOUT,
+        max_rate_limit_wait: float = MAX_RATE_LIMIT_WAIT,
     ):
         """HDX Client başlat.
 
@@ -283,15 +303,22 @@ class HDXClient:
             rate_limit_requests: Zaman diliminde maksimum istek sayısı.
             rate_limit_period: Rate limit zaman dilimi (saniye).
             cache_ttl: Önbellek TTL süresi (saniye, varsayılan 24 saat).
+            overview_cache_ttl: Ülke özeti önbellek TTL süresi (saniye, varsayılan 15 dk).
+            overview_timeout: get_country_overview için toplam wall-clock zaman aşımı (saniye).
+            max_rate_limit_wait: Rate-limit bekleme üst sınırı (saniye); aşılırsa fail-fast.
         """
         self.app_identifier = app_identifier
         self.base_url = base_url
         self.timeout = timeout
         self.rate_limit_requests = rate_limit_requests
         self.rate_limit_period = rate_limit_period
+        self.overview_timeout = overview_timeout
+        self.max_rate_limit_wait = max_rate_limit_wait
         self.cache = SimpleCache(ttl=cache_ttl)
+        self.overview_cache = SimpleCache(ttl=overview_cache_ttl, max_size=200)
 
         self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
         self._sync_client: httpx.Client | None = None
         self._request_timestamps: list[float] = []
         self._rate_lock = threading.Lock()  # guards _request_timestamps
@@ -334,9 +361,20 @@ class HDXClient:
     # =========================================================================
 
     async def _get_async_client(self) -> httpx.AsyncClient:
-        """Async HTTP client oluştur veya yeniden kullan."""
-        if self._client is None or self._client.is_closed:
+        """Async HTTP client oluştur veya aktif event loop'a bağlı olanı kullan."""
+        scoped = _scoped_async_client.get()
+        if scoped is not None and not scoped.is_closed:
+            return scoped
+
+        running_loop = asyncio.get_running_loop()
+        loop_changed = (
+            self._client_loop is not running_loop
+            or (self._client_loop is not None and self._client_loop.is_closed())
+        )
+        if self._client is None or self._client.is_closed or loop_changed:
+            # Never reuse an AsyncClient bound to a different/closed event loop.
             self._client = httpx.AsyncClient(timeout=self.timeout)
+            self._client_loop = running_loop
         return self._client
 
     def _get_sync_client(self) -> httpx.Client:
@@ -348,7 +386,14 @@ class HDXClient:
     async def close(self) -> None:
         """HTTP client'ları kapat."""
         if self._client and not self._client.is_closed:
-            await self._client.aclose()
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if self._client_loop is None or self._client_loop is running_loop:
+                await self._client.aclose()
+        self._client = None
+        self._client_loop = None
         if self._sync_client and not self._sync_client.is_closed:
             self._sync_client.close()
 
@@ -356,24 +401,51 @@ class HDXClient:
     # Rate Limiting
     # =========================================================================
 
-    def _check_rate_limit(self) -> None:
-        """Sliding window rate limit kontrolü.
+    def _acquire_rate_limit_wait(self) -> tuple[bool, float]:
+        """Reserve a sliding-window slot or fail fast if wait exceeds cap.
 
-        HDX API'nin rate limit'ini aşmamak için zaman dilimi içindeki
-        istek sayısını kontrol eder. Limit aşılırsa bekler.
+        Returns:
+            (allowed, wait_seconds): When allowed is False, no slot was reserved
+            and the caller should fail fast instead of blocking.
         """
         now = time.time()
         with self._rate_lock:
             self._request_timestamps = [t for t in self._request_timestamps if now - t < self.rate_limit_period]
             if len(self._request_timestamps) >= self.rate_limit_requests:
                 oldest = self._request_timestamps[0]
-                wait_time = self.rate_limit_period - (now - oldest)
-            else:
-                wait_time = 0
+                wait_time = max(0.0, self.rate_limit_period - (now - oldest))
+                if wait_time > self.max_rate_limit_wait:
+                    return False, wait_time
+                self._request_timestamps.append(now + wait_time)
+                return True, wait_time
             self._request_timestamps.append(now)
+            return True, 0.0
+
+    def _check_rate_limit(self) -> str | None:
+        """Sync sliding window rate limit kontrolü (capped wait, fail-fast)."""
+        allowed, wait_time = self._acquire_rate_limit_wait()
+        if not allowed:
+            logger.warning(
+                f"HDX rate limit exceeded (would wait {wait_time:.1f}s > {self.max_rate_limit_wait:.1f}s); failing fast"
+            )
+            return f"Rate limit exceeded: retry in {wait_time:.1f}s (max wait {self.max_rate_limit_wait:.1f}s)"
         if wait_time > 0:
             logger.warning(f"Rate limit reached, waiting {wait_time:.1f}s")
             time.sleep(wait_time)
+        return None
+
+    async def _acheck_rate_limit(self) -> str | None:
+        """Async sliding window rate limit kontrolü (non-blocking sleep, fail-fast)."""
+        allowed, wait_time = self._acquire_rate_limit_wait()
+        if not allowed:
+            logger.warning(
+                f"HDX rate limit exceeded (would wait {wait_time:.1f}s > {self.max_rate_limit_wait:.1f}s); failing fast"
+            )
+            return f"Rate limit exceeded: retry in {wait_time:.1f}s (max wait {self.max_rate_limit_wait:.1f}s)"
+        if wait_time > 0:
+            logger.warning(f"Rate limit reached, awaiting {wait_time:.1f}s")
+            await asyncio.sleep(wait_time)
+        return None
 
     # =========================================================================
     # Core API Methods (Internal)
@@ -401,7 +473,14 @@ class HDXClient:
                 logger.debug(f"Cache hit: {endpoint}")
                 return cached
 
-        self._check_rate_limit()
+        rate_err = await self._acheck_rate_limit()
+        if rate_err:
+            return HDXResult(
+                success=False,
+                tool=endpoint.strip("/").replace("/", "_"),
+                error=rate_err,
+                params={k: v for k, v in params.items() if k != "app_identifier"},
+            )
 
         try:
             client = await self._get_async_client()
@@ -458,7 +537,14 @@ class HDXClient:
             if cached is not None:
                 return cached
 
-        self._check_rate_limit()
+        rate_err = self._check_rate_limit()
+        if rate_err:
+            return HDXResult(
+                success=False,
+                tool=endpoint.strip("/").replace("/", "_"),
+                error=rate_err,
+                params={k: v for k, v in params.items() if k != "app_identifier"},
+            )
 
         try:
             client = self._get_sync_client()
@@ -757,28 +843,66 @@ class HDXClient:
             Kategori adları → HDXResult eşlemesi.
             Örnek: {"refugees": HDXResult(...), "funding": HDXResult(...)}
         """
-        import asyncio
+        code = (location_code or "").strip().upper()
+        cached = self.overview_cache.get(code)
+        if cached is not None:
+            logger.debug(f"HDX overview cache hit: {code}")
+            return cached
 
-        tasks = {
-            "availability": self.get_data_availability(location_code=location_code, limit=100),
-            "refugees": self.get_refugees(location_code=location_code, limit=200),
-            "idps": self.get_idps(location_code=location_code, limit=10),
-            "funding": self.get_funding(location_code=location_code, limit=10),
-            "conflict": self.get_conflict_events(location_code=location_code, limit=10),
-            "population": self.get_population(location_code=location_code, limit=10),
-            "food_security": self.get_food_security(location_code=location_code, limit=10),
-            "operational_presence": self.get_operational_presence(location_code=location_code, limit=10),
-            "national_risk": self.get_national_risk(location_code=location_code, limit=10),
-        }
+        async with httpx.AsyncClient(timeout=self.timeout) as scoped_client:
+            token = _scoped_async_client.set(scoped_client)
+            timed_out = False
+            try:
+                coros = {
+                    "availability": self.get_data_availability(location_code=code, limit=100),
+                    "refugees": self.get_refugees(location_code=code, limit=200),
+                    "idps": self.get_idps(location_code=code, limit=10),
+                    "funding": self.get_funding(location_code=code, limit=10),
+                    "conflict": self.get_conflict_events(location_code=code, limit=10),
+                    "population": self.get_population(location_code=code, limit=10),
+                    "food_security": self.get_food_security(location_code=code, limit=10),
+                    "operational_presence": self.get_operational_presence(location_code=code, limit=10),
+                    "national_risk": self.get_national_risk(location_code=code, limit=10),
+                }
+                tasks = {key: asyncio.create_task(coro) for key, coro in coros.items()}
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*tasks.values(), return_exceptions=True),
+                        timeout=self.overview_timeout,
+                    )
+                except TimeoutError:
+                    timed_out = True
+                    logger.warning(f"HDX get_country_overview({code}) timed out after {self.overview_timeout:.1f}s")
+                    for task in tasks.values():
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks.values(), return_exceptions=True)
 
-        results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+                output: dict[str, HDXResult] = {}
+                for key, task in tasks.items():
+                    if task.cancelled():
+                        output[key] = HDXResult(
+                            success=False,
+                            tool=key,
+                            error=f"Timed out after {self.overview_timeout:.1f}s",
+                        )
+                    elif task.done():
+                        exc = task.exception()
+                        if exc is not None:
+                            output[key] = HDXResult(success=False, tool=key, error=str(exc))
+                        else:
+                            output[key] = task.result()
+                    else:
+                        output[key] = HDXResult(
+                            success=False,
+                            tool=key,
+                            error=f"Timed out after {self.overview_timeout:.1f}s",
+                        )
+            finally:
+                _scoped_async_client.reset(token)
 
-        output = {}
-        for (key, _), result in zip(tasks.items(), results, strict=False):
-            if isinstance(result, Exception):
-                output[key] = HDXResult(success=False, tool=key, error=str(result))
-            else:
-                output[key] = result
+        if not timed_out and any(r.success for r in output.values()):
+            self.overview_cache.set(code, output)
 
         return output
 
@@ -990,23 +1114,29 @@ class HDXClient:
     def get_country_overview_sync(self, location_code: str) -> dict[str, HDXResult]:
         """Sync: Ülke kapsamlı insani durum özeti.
 
-        Flask route'larında kullanılır. Async event loop sorununu
-        ThreadPoolExecutor ile çözer.
+        Flask route'larında kullanılır. Önbellek isabetinde event loop açmadan
+        anında döner; aksi halde çalışan loop varsa ThreadPoolExecutor ile
+        izole asyncio.run() çalıştırır.
         """
-        import asyncio
+        code = (location_code or "").strip().upper()
+        cached = self.overview_cache.get(code)
+        if cached is not None:
+            logger.debug(f"HDX overview cache hit (sync): {code}")
+            return cached
 
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                import concurrent.futures
-
-                with concurrent.futures.ThreadPoolExecutor() as pool:
-                    future = pool.submit(asyncio.run, self.get_country_overview(location_code))
-                    return future.result()
-            else:
-                return loop.run_until_complete(self.get_country_overview(location_code))
+            asyncio.get_running_loop()
+            in_running_loop = True
         except RuntimeError:
-            return asyncio.run(self.get_country_overview(location_code))
+            in_running_loop = False
+
+        if in_running_loop:
+            import concurrent.futures
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(asyncio.run, self.get_country_overview(code))
+                return future.result()
+        return asyncio.run(self.get_country_overview(code))
 
     def get_sitrep_context_sync(self, location_code: str) -> dict[str, Any]:
         """Sync: SITREP-ready context oluştur.
@@ -1014,17 +1144,16 @@ class HDXClient:
         Flask route'larında kullanılır. get_country_overview_sync()
         ile aynı mekanizmayı kullanır.
         """
-        import asyncio
-
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                import concurrent.futures
-
-                with concurrent.futures.ThreadPoolExecutor() as pool:
-                    future = pool.submit(asyncio.run, self.get_sitrep_context(location_code))
-                    return future.result()
-            else:
-                return loop.run_until_complete(self.get_sitrep_context(location_code))
+            asyncio.get_running_loop()
+            in_running_loop = True
         except RuntimeError:
-            return asyncio.run(self.get_sitrep_context(location_code))
+            in_running_loop = False
+
+        if in_running_loop:
+            import concurrent.futures
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(asyncio.run, self.get_sitrep_context(location_code))
+                return future.result()
+        return asyncio.run(self.get_sitrep_context(location_code))

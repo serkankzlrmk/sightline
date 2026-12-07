@@ -70,25 +70,189 @@ def get_hdx_client() -> HDXClient | None:
 
 # ── Helper ───────────────────────────────────────────────────────────────────
 
+MAX_OVERVIEW_CHARS = 7500
 
-def _hdx_result_to_json(result) -> str:
+# Fields that add bloat without citation/analytical value in overview previews
+_OVERVIEW_DROP_FIELDS = {
+    "location_ref",
+    "origin_location_ref",
+    "asylum_location_ref",
+    "admin1_ref",
+    "admin2_ref",
+    "provider_admin1_name",
+    "provider_admin2_name",
+    "lat",
+    "lon",
+    "admin1_is_unspecified",
+    "admin2_is_unspecified",
+}
+
+
+def _compact_row(row: dict) -> dict:
+    """Return a compact copy of an HDX record preserving numbers, orgs, dates, and IDs."""
+    out = {}
+    for k, v in row.items():
+        if k in _OVERVIEW_DROP_FIELDS or v is None or v == "":
+            continue
+        if isinstance(v, str) and len(v) > 160:
+            v = v[:157] + "..."
+        out[k] = v
+    return out
+
+
+def _latest_period_rows(rows: list[dict]) -> tuple[str, list[dict]]:
+    """Filter rows to the latest reference_period_start (avoiding multi-year double-counting)."""
+    if not rows:
+        return "", []
+    latest = max((str(r.get("reference_period_start") or "") for r in rows), default="")
+    if not latest:
+        return "", rows
+    latest_rows = [r for r in rows if str(r.get("reference_period_start") or "") == latest]
+    return latest[:10], latest_rows or rows
+
+
+def _format_country_overview(
+    country_code: str,
+    overview: dict,
+    max_chars: int = MAX_OVERVIEW_CHARS,
+) -> str:
+    """Serialize a get_country_overview dict into compact, citation-preserving JSON (<8K chars)."""
+    iso3 = (country_code or "").strip().upper()
+    summary: dict = {}
+    categories: dict = {}
+    raw_rows_by_cat: dict[str, list[dict]] = {}
+
+    default_row_caps = {
+        "refugees": 5,
+        "idps": 5,
+        "funding": 5,
+        "conflict": 5,
+        "food_security": 5,
+        "operational_presence": 5,
+        "population": 3,
+        "national_risk": 3,
+    }
+
+    for key, val in overview.items():
+        if not hasattr(val, "success"):
+            categories[key] = val
+            continue
+        if not val.success:
+            categories[key] = {"success": False, "error": str(val.error or "unknown error")[:200]}
+            continue
+
+        rows = val.data or []
+        if key == "availability":
+            by_cat: dict[str, list[str]] = {}
+            for item in rows:
+                cat = str(item.get("category") or "unknown")
+                sub = str(item.get("subcategory") or "unknown")
+                bucket = by_cat.setdefault(cat, [])
+                if sub not in bucket:
+                    bucket.append(sub)
+            summary["available_categories"] = sorted(by_cat.keys())
+            categories[key] = {
+                "success": True,
+                "record_count": val.count,
+                "by_category": by_cat,
+            }
+            continue
+
+        selected = rows
+        if key == "refugees" and rows:
+            period, latest_rows = _latest_period_rows(rows)
+            summary["refugees_total"] = sum(r.get("population") or 0 for r in latest_rows)
+            if period:
+                summary["refugees_period"] = period
+            selected = sorted(latest_rows, key=lambda r: r.get("population") or 0, reverse=True)
+        elif key == "idps" and rows:
+            period, latest_rows = _latest_period_rows(rows)
+            summary["idps_total"] = sum(r.get("population") or 0 for r in latest_rows)
+            if period:
+                summary["idps_period"] = period
+            selected = sorted(latest_rows, key=lambda r: r.get("population") or 0, reverse=True)
+        elif key == "funding" and rows:
+            total_req = sum(r.get("requirements_usd") or 0 for r in rows)
+            total_fun = sum(r.get("funding_usd") or 0 for r in rows)
+            summary["funding_required_usd"] = total_req
+            summary["funding_funded_usd"] = total_fun
+            if total_req > 0:
+                summary["funding_pct"] = round((total_fun / total_req) * 100.0, 1)
+            selected = sorted(rows, key=lambda r: r.get("requirements_usd") or 0, reverse=True)
+        elif key == "conflict" and rows:
+            summary["conflict_events_total"] = sum(r.get("events") or 0 for r in rows)
+            summary["conflict_fatalities_total"] = sum(r.get("fatalities") or 0 for r in rows)
+            selected = sorted(
+                rows,
+                key=lambda r: (r.get("fatalities") or 0, r.get("events") or 0),
+                reverse=True,
+            )
+        elif key == "national_risk" and rows:
+            top_risk = rows[0]
+            summary["risk_class"] = top_risk.get("risk_class")
+            summary["global_rank"] = top_risk.get("global_rank")
+            summary["overall_risk"] = top_risk.get("overall_risk")
+
+        cap = default_row_caps.get(key, 5)
+        compact_rows = [_compact_row(r) for r in selected[:cap] if isinstance(r, dict)]
+        raw_rows_by_cat[key] = compact_rows
+
+        cat_entry: dict = {
+            "success": True,
+            "record_count": val.count,
+            "rows": compact_rows,
+        }
+        if key == "operational_presence" and rows:
+            orgs = sorted(
+                {str(r.get("org_acronym") or r.get("org_name") or "").strip() for r in rows if r.get("org_acronym") or r.get("org_name")}
+            )
+            sectors = sorted({str(r.get("sector_name") or "").strip() for r in rows if r.get("sector_name")})
+            if orgs:
+                cat_entry["orgs"] = orgs[:10]
+            if sectors:
+                cat_entry["sectors"] = sectors[:10]
+        categories[key] = cat_entry
+
+    payload: dict = {
+        "source": "HDX HAPI (Humanitarian Data Exchange)",
+        "source_url": f"https://hapi.humdata.org/api/v2/metadata/data-availability?location_code={iso3}",
+        "country_code": iso3,
+        "summary": summary,
+        "categories": categories,
+    }
+
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    if len(encoded) <= max_chars:
+        return encoded
+
+    # Progressively trim preview rows to stay strictly under max_chars while keeping valid JSON + summary/citations
+    for row_limit in (3, 2, 1, 0):
+        for key, compact_rows in raw_rows_by_cat.items():
+            if key in categories and isinstance(categories[key], dict):
+                categories[key]["rows"] = compact_rows[:row_limit]
+        payload["truncated"] = True
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+        if len(encoded) <= max_chars:
+            return encoded
+
+    # Final fallback: drop availability subcategory detail if still above ceiling
+    if "availability" in categories and isinstance(categories["availability"], dict):
+        categories["availability"].pop("by_category", None)
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _hdx_result_to_json(result, country_code: str = "") -> str:
     """Convert HDXResult to JSON string for agent tool response.
 
-    If the result is a dict (from get_country_overview), convert each value.
+    If the result is a dict (from get_country_overview), serialize a compact,
+    citation-preserving summary instead of raw indented records.
     Otherwise, convert the single HDXResult.
     """
     if result is None:
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
 
     if isinstance(result, dict):
-        # Country overview returns dict of category → HDXResult
-        out = {}
-        for key, val in result.items():
-            if hasattr(val, "to_dict"):
-                out[key] = val.to_dict()
-            else:
-                out[key] = val
-        return format_response(out)
+        return _format_country_overview(country_code, result)
 
     if hasattr(result, "to_dict"):
         return format_response(result.to_dict())
@@ -117,8 +281,9 @@ def hdx_get_country_overview(country_code: str) -> str:
     if not hdx:
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
     try:
-        result = hdx.get_country_overview_sync(country_code.upper())
-        return _hdx_result_to_json(result)
+        iso3 = country_code.upper()
+        result = hdx.get_country_overview_sync(iso3)
+        return _hdx_result_to_json(result, country_code=iso3)
     except Exception as e:
         logger.error(f"HDX country overview error for {country_code}: {e}")
         return format_error("HDXError", f"Failed to get country overview for {country_code}: {str(e)}")

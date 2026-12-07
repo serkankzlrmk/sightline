@@ -3,6 +3,7 @@ Sightline Humanitarian AI Agent - LangGraph based agentic system.
 Supports OpenRouter, Google, and Ollama LLM backends with humanitarian data tools.
 """
 
+import json
 import logging
 import os
 import sys
@@ -754,6 +755,158 @@ fact with your tools before stating it, and never cite memory as a source.
 # ============================================================================
 
 
+DEFAULT_MAX_TOOL_OUTPUT_CHARS = 16_000
+_PLAIN_SYNTHESIS_PER_TOOL_CHARS = 4_000
+_PLAIN_SYNTHESIS_TOTAL_CHARS = 24_000
+_BUDGET_EXHAUSTED_FALLBACK = (
+    "I gathered the available evidence but could not complete a reliable "
+    "answer within the tool budget. Please narrow the question."
+)
+
+
+def _extract_text_content(content) -> str:
+    """Extract plain text from a LangChain message content (str or content-block list)."""
+    if not content:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict):
+                text = part.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return str(content)
+
+
+def _strip_tool_calls(msg: AIMessage) -> AIMessage:
+    """Return a clean AIMessage containing only text content and no tool_calls."""
+    text = _extract_text_content(getattr(msg, "content", ""))
+    kwargs = {}
+    if getattr(msg, "usage_metadata", None):
+        kwargs["usage_metadata"] = msg.usage_metadata
+    if getattr(msg, "response_metadata", None):
+        kwargs["response_metadata"] = msg.response_metadata
+    return AIMessage(content=text, **kwargs)
+
+
+def _canonical_args(args) -> str:
+    """Serialize tool arguments canonically for deduplication."""
+    if not args:
+        return "{}"
+    try:
+        return json.dumps(args, sort_keys=True, separators=(",", ":"), default=str)
+    except Exception:
+        return str(args)
+
+
+def _truncate_tool_output(text: str, max_chars: int = DEFAULT_MAX_TOOL_OUTPUT_CHARS) -> str:
+    """Truncate oversized tool output with a clean notice so one call cannot blow context."""
+    if not text or max_chars <= 0 or len(text) <= max_chars:
+        return text
+    notice_template = (
+        "\n\n[Output truncated: {omitted:,} characters omitted to stay within context limits. "
+        "Use narrower filters if more detail is needed.]"
+    )
+    sample_notice = notice_template.format(omitted=len(text))
+    keep = max(0, max_chars - len(sample_notice))
+    omitted = len(text) - keep
+    notice = notice_template.format(omitted=omitted)
+    return text[:keep] + notice
+
+
+def _current_turn_messages(messages: list) -> list:
+    """Return messages belonging to the current user turn (after the last HumanMessage)."""
+    last_human_idx = -1
+    for i, m in enumerate(messages):
+        if isinstance(m, HumanMessage) or getattr(m, "type", "") == "human":
+            last_human_idx = i
+    if last_human_idx == -1:
+        return list(messages)
+    return list(messages[last_human_idx + 1 :])
+
+
+def _count_used_tools(messages: list) -> int:
+    """Count executed tool calls (excluding deduped and budget-skipped placeholders)."""
+    count = 0
+    for m in messages:
+        if isinstance(m, ToolMessage) or getattr(m, "type", "") == "tool":
+            ak = getattr(m, "additional_kwargs", None) or {}
+            if ak.get("deduped") or ak.get("budget_skipped"):
+                continue
+            count += 1
+    return count
+
+
+def _collect_prior_tool_calls(turn_messages: list) -> dict[tuple[str, str], str]:
+    """Map (tool_name, canonical_args) -> output for tool calls already executed in this turn."""
+    id_to_key: dict[str, tuple[str, str]] = {}
+    for m in turn_messages:
+        for tc in getattr(m, "tool_calls", None) or []:
+            tc_id = tc.get("id", "") if isinstance(tc, dict) else getattr(tc, "id", "")
+            tc_name = tc.get("name", "") if isinstance(tc, dict) else getattr(tc, "name", "")
+            tc_args = (tc.get("args") if isinstance(tc, dict) else getattr(tc, "args", None)) or {}
+            if tc_id and tc_name:
+                id_to_key[tc_id] = (tc_name, _canonical_args(tc_args))
+
+    seen: dict[tuple[str, str], str] = {}
+    for m in turn_messages:
+        if isinstance(m, ToolMessage) or getattr(m, "type", "") == "tool":
+            ak = getattr(m, "additional_kwargs", None) or {}
+            if ak.get("budget_skipped") or ak.get("deduped"):
+                continue
+            tc_id = getattr(m, "tool_call_id", "")
+            key = id_to_key.get(tc_id)
+            if key is not None:
+                seen[key] = _extract_text_content(getattr(m, "content", ""))
+    return seen
+
+
+def _build_plain_synthesis_messages(messages: list, system_prompt: str) -> list:
+    """Build a clean [SystemMessage, HumanMessage] synthesis prompt with zero tool-call history."""
+    question = ""
+    for m in reversed(messages):
+        if isinstance(m, HumanMessage) or getattr(m, "type", "") == "human":
+            question = _extract_text_content(getattr(m, "content", "")).strip()
+            if question:
+                break
+
+    evidence_blocks = []
+    total_chars = 0
+    for m in _current_turn_messages(messages):
+        if not (isinstance(m, ToolMessage) or getattr(m, "type", "") == "tool"):
+            continue
+        ak = getattr(m, "additional_kwargs", None) or {}
+        if ak.get("budget_skipped") or ak.get("deduped"):
+            continue
+        text = _extract_text_content(getattr(m, "content", "")).strip()
+        if not text:
+            continue
+        name = getattr(m, "name", "") or "tool"
+        remaining_chars = _PLAIN_SYNTHESIS_TOTAL_CHARS - total_chars
+        if remaining_chars <= 0:
+            break
+        snippet = text[: min(_PLAIN_SYNTHESIS_PER_TOOL_CHARS, remaining_chars)]
+        if len(snippet) < len(text):
+            snippet += " [...]"
+        evidence_blocks.append(f"[{len(evidence_blocks) + 1}] ({name}):\n{snippet}")
+        total_chars += len(snippet)
+
+    evidence_text = "\n\n".join(evidence_blocks) if evidence_blocks else "(No tool output text available.)"
+    user_prompt = (
+        f"User question:\n{question or '(See evidence below)'}\n\n"
+        f"Gathered tool evidence:\n{evidence_text}\n\n"
+        "Synthesize a clear, well-structured final answer strictly from the evidence above, "
+        "including source citations where available. Do not call or request any tools. "
+        "If any part of the question cannot be answered from this evidence, state that explicitly."
+    )
+    return [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
+
+
 def build_agent(
     model,
     mode: str = "analyst",
@@ -764,6 +917,7 @@ def build_agent(
     memory_context: str = "",
     guest: bool = False,
     max_tool_calls: int | None = None,
+    max_tool_output_chars: int | None = None,
 ):
     """Build a LangGraph agent for the given model / mode / role.
 
@@ -776,11 +930,14 @@ def build_agent(
     """
     user_tools = get_tools_for_mode(mode=mode, role=role)
     llm_with_tools = model.bind_tools(user_tools)
-    llm_no_tools = model.bind_tools([])
     system_prompt = _build_system_prompt(
         use_sequential=use_sequential, mode=mode, memory_context=memory_context, guest=guest
     )
     tool_budget = max(1, int(max_tool_calls or getattr(config, "MAX_TOOL_CALLS_PER_TURN", 8)))
+    max_output_chars = max(
+        500,
+        int(max_tool_output_chars or getattr(config, "MAX_TOOL_OUTPUT_CHARS", DEFAULT_MAX_TOOL_OUTPUT_CHARS)),
+    )
 
     def _llm_call(state: MessagesState):
         messages = state["messages"]
@@ -800,50 +957,110 @@ def build_agent(
                         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{img}"}},
                     ]
                 )
-        used_tools = sum(1 for m in messages if isinstance(m, ToolMessage) or getattr(m, "type", "") == "tool")
+        used_tools = _count_used_tools(_current_turn_messages(messages))
         logger.debug("tool budget: used=%s/%s messages=%s", used_tools, tool_budget, len(messages))
         if used_tools >= tool_budget:
-            # Hard stop for runaway tool loops: answer from evidence already gathered.
-            messages = messages + [
-                SystemMessage(
+            # Hard stop for runaway tool loops: synthesize strictly from gathered evidence
+            # using the unbound model (no tool schemas) and a trailing HumanMessage.
+            synthesis_messages = messages + [
+                HumanMessage(
                     content=(
-                        "Tool budget exhausted. Do not call any more tools. "
-                        "Answer now using only the evidence already gathered. "
-                        "If the evidence is insufficient, say so explicitly."
+                        "You have reached the tool call budget for this turn. "
+                        "Do not call any more tools. Synthesize your final answer now strictly "
+                        "from the evidence already gathered above, with source citations. "
+                        "If the evidence is insufficient for any part of the question, say so explicitly."
                     )
                 )
             ]
-            final = llm_no_tools.invoke(messages)
-            if getattr(final, "tool_calls", None):
-                final = AIMessage(
-                    content=(
-                        "I gathered the available evidence but could not complete a reliable "
-                        "answer within the tool budget. Please narrow the question."
-                    )
-                )
-            return {"messages": final}
+            final = None
+            try:
+                final = model.invoke(synthesis_messages)
+            except Exception as exc:
+                logger.warning("Forced synthesis with tool history failed (%s); retrying plain text", exc)
+
+            if final is not None and _extract_text_content(getattr(final, "content", "")).strip():
+                if getattr(final, "tool_calls", None):
+                    final = _strip_tool_calls(final)
+                return {"messages": final}
+
+            # Clean plain-text retry with zero tool-call history.
+            plain_messages = _build_plain_synthesis_messages(messages, system_prompt)
+            retry = None
+            try:
+                retry = model.invoke(plain_messages)
+            except Exception as exc:
+                logger.warning("Plain-text synthesis retry failed: %s", exc)
+
+            if retry is not None and _extract_text_content(getattr(retry, "content", "")).strip():
+                if getattr(retry, "tool_calls", None):
+                    retry = _strip_tool_calls(retry)
+                return {"messages": retry}
+
+            return {"messages": AIMessage(content=_BUDGET_EXHAUSTED_FALLBACK)}
         return {"messages": llm_with_tools.invoke(messages)}
 
     tool_map = {t.name: t for t in user_tools}
 
     def _tool_node(state: MessagesState):
         results = []
+        turn_messages = _current_turn_messages(state["messages"])
+        used_tools = _count_used_tools(turn_messages)
+        remaining = max(0, tool_budget - used_tools)
+        seen_calls = _collect_prior_tool_calls(turn_messages)
+
         for call in state["messages"][-1].tool_calls:
             name = call.get("name", "")
+            call_id = call.get("id", "")
+            args = call.get("args") or {}
+            key = (name, _canonical_args(args))
+
+            if key in seen_calls:
+                results.append(
+                    ToolMessage(
+                        content=(
+                            f"Note: duplicate call to '{name}' with identical arguments skipped; "
+                            f"refer to the earlier '{name}' output in this turn."
+                        ),
+                        tool_call_id=call_id,
+                        name=name,
+                        additional_kwargs={"deduped": True},
+                    )
+                )
+                continue
+
+            if remaining <= 0:
+                results.append(
+                    ToolMessage(
+                        content=(
+                            f"Note: tool budget ({tool_budget}) reached; skipped '{name}'. "
+                            "Synthesize your answer from the evidence already gathered."
+                        ),
+                        tool_call_id=call_id,
+                        name=name,
+                        additional_kwargs={"budget_skipped": True},
+                    )
+                )
+                continue
+
             fn = tool_map.get(name)
             if fn is None:
+                remaining -= 1
                 results.append(
                     ToolMessage(
                         content=f"Error: Unknown tool '{name}'. This tool is not "
                         f"available in this session. Available tools: "
                         f"{', '.join(sorted(tool_map.keys()))}. Use one of those instead.",
-                        tool_call_id=call.get("id", ""),
+                        tool_call_id=call_id,
                         name=name,
                     )
                 )
                 continue
-            observation = invoke_tool(fn, call.get("args") or {}, name)
-            results.append(ToolMessage(content=str(observation), tool_call_id=call.get("id", ""), name=name))
+
+            observation = invoke_tool(fn, args, name)
+            text = _truncate_tool_output(str(observation), max_output_chars)
+            seen_calls[key] = text
+            remaining -= 1
+            results.append(ToolMessage(content=text, tool_call_id=call_id, name=name))
         return {"messages": results}
 
     builder = StateGraph(MessagesState)

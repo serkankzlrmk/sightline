@@ -578,6 +578,7 @@ def api_agent_chat():
         if is_guest:
             guest_meta = guest_preview.consume(guest_id)
             if not guest_meta.get("allowed"):
+                _user_agent_busy[uid] = False
                 _chat_sem_holders.pop(turn_token, None)
                 _chat_sem.release()
                 resp = jsonify(
@@ -700,6 +701,7 @@ def api_agent_chat():
 
             prev_node = None
             current_iteration = 0
+            seen_tool_call_keys: set = set()
             evidence_urls: set[str] = set()
             evidence_text_parts: list[str] = []
             for chunk, metadata in agent.stream(
@@ -716,6 +718,8 @@ def api_agent_chat():
                     # New LLM iteration — the agent is reasoning again
                     if prev_node != "llm_call":
                         current_iteration += 1
+                        iterations = current_iteration
+                        seen_tool_call_keys.clear()
                         yield f"data: {json.dumps({'type': 'llm', 'iteration': current_iteration})}\n\n"
 
                     chunk_text = _content_to_text(getattr(chunk, "content", ""))
@@ -739,15 +743,30 @@ def api_agent_chat():
                             usage_in += _in
                             usage_out += _out
                             last_out_tokens = _out
-                            iterations += 1
                         except (TypeError, ValueError):
                             pass
                         yield f"data: {json.dumps({'type': 'llm_done', 'iteration': current_iteration, 'usage': {'in': _in, 'out': _out}})}\n\n"
 
                     if hasattr(chunk, "tool_call_chunks") and chunk.tool_call_chunks:
                         for tcc in chunk.tool_call_chunks:
-                            name = (tcc.get("name", "") if isinstance(tcc, dict) else getattr(tcc, "name", "")) or ""
+                            if isinstance(tcc, dict):
+                                name = tcc.get("name") or ""
+                                call_id = tcc.get("id")
+                                call_idx = tcc.get("index")
+                            else:
+                                name = getattr(tcc, "name", "") or ""
+                                call_id = getattr(tcc, "id", None)
+                                call_idx = getattr(tcc, "index", None)
                             if name:
+                                call_keys = []
+                                if call_id:
+                                    call_keys.append(("id", call_id))
+                                if call_idx is not None:
+                                    call_keys.append(("idx", call_idx))
+                                if call_keys:
+                                    if any(k in seen_tool_call_keys for k in call_keys):
+                                        continue
+                                    seen_tool_call_keys.update(call_keys)
                                 _tool_start_times.append((name, _time.time()))
                                 yield f"data: {json.dumps({'type': 'tool_start', 'name': name})}\n\n"
 
@@ -1001,7 +1020,12 @@ def api_agent_chat():
                 logger.debug("obs: turn record failed (non-fatal)", exc_info=True)
             with _user_agent_busy_lock:
                 _user_agent_busy[uid] = False
-            _chat_sem.release()
+                held = _chat_sem_holders.pop(turn_token, None) is not None
+            if held:
+                try:
+                    _chat_sem.release()
+                except ValueError:
+                    pass
 
     response = Response(
         generate(),
