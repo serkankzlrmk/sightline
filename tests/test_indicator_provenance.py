@@ -212,3 +212,17 @@ def test_business_key_unchanged_by_provenance(store):
     assert store.business_key(_fts_point()) == store.business_key(
         _fts_point(source_url="https://fts.unocha.org/plans/1/summary")
     )
+
+
+def test_migration_survives_malformed_meta(tmp_path, monkeypatch):
+    db = _make_v1_db(tmp_path, meta={}, ingested_at="2026-11-01T06:00:00+00:00", source="fts")
+    raw = sqlite3.connect(db)
+    raw.execute("UPDATE indicator_points SET meta = 'not json'")
+    raw.commit()
+    raw.close()
+    conn = _open(db, monkeypatch)
+    row = conn.execute("SELECT * FROM indicator_points").fetchone()
+    assert (row["reference_period_start"], row["reference_period_end"]) == ("2026-10-31", "2026-10-31")
+    assert row["source_url"] == "https://fts.unocha.org/"
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    conn.close()

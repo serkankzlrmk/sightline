@@ -353,20 +353,24 @@ def backfill_provenance(conn: sqlite3.Connection) -> dict:
     Runs inside the caller's transaction; returns rows updated per field.
     A meta URL is only copied when it passes the source_url rules; otherwise the
     registry citation URL is used. Sources with neither keep '' and are served
-    with provenance_complete=False.
+    with provenance_complete=False. Malformed meta JSON is treated as empty, so
+    one bad row can never block the migration (and with it every connect()).
     """
     fetched = conn.execute("UPDATE indicator_points SET fetched_at = ingested_at WHERE fetched_at = ''").rowcount
     period = conn.execute(
         """
         UPDATE indicator_points SET
-            reference_period_start = COALESCE(NULLIF(json_extract(meta, '$.period_start'), ''), as_of_date),
-            reference_period_end   = COALESCE(NULLIF(json_extract(meta, '$.period_end'), ''), as_of_date)
+            reference_period_start = COALESCE(
+                NULLIF(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.period_start') END, ''), as_of_date),
+            reference_period_end   = COALESCE(
+                NULLIF(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.period_end') END, ''), as_of_date)
         WHERE reference_period_start = '' OR reference_period_end = ''
         """
     ).rowcount
     urls = 0
     rows = conn.execute(
-        "SELECT id, source, json_extract(meta, '$.source_url') AS meta_url FROM indicator_points WHERE source_url = ''"
+        "SELECT id, source, CASE WHEN json_valid(meta) THEN json_extract(meta, '$.source_url') END AS meta_url"
+        " FROM indicator_points WHERE source_url = ''"
     ).fetchall()
     for row in rows:
         row_id, source, meta_url = row[0], row[1], row[2]
