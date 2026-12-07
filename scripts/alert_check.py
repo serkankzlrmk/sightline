@@ -11,6 +11,8 @@ Checks:
 - nightly backup health from the artifact manifest written by
   ``scripts/backup_run.py``: missing/unreadable manifest, run status ``failed``,
   age above ``ALERT_BACKUP_MAX_AGE_HOURS`` (default 26) or a failed offsite copy
+- source freshness: a tier-1 source whose sync clock is past its hard max age
+  (status ``stale`` in ``datasources.freshness``)
 
 The backup rule reads ``BACKUP_MANIFEST_PATH`` (default
 ``/opt/reliefagent/backups/latest.json``). A missing manifest is an alert, not an
@@ -123,6 +125,28 @@ def _failed_store_names(manifest: dict) -> list[str]:
 
 def _backup_alert(severity: str, title: str, detail: str) -> dict:
     return {"key": "backup", "severity": severity, "title": title, "detail": detail}
+
+
+def check_source_freshness(snapshot: dict) -> dict | None:
+    """Return an alert when a tier-1 source is ``stale`` in a freshness snapshot.
+
+    ``snapshot`` is the output of ``datasources.freshness.source_freshness``.
+    Only ``tier_1_core`` entries alert; the detail lists them as
+    ``<source> <age>d (max <hard max>d)``, sorted by source.
+    """
+    stale = [e for e in snapshot.get("sources", []) if e.get("tier") == "tier_1_core" and e.get("status") == "stale"]
+    if not stale:
+        return None
+    parts = [
+        f"{e['source']} {e['age_s'] / 86400:.1f}d (max {e['hard_max_age_s'] / 86400:.1f}d)"
+        for e in sorted(stale, key=lambda e: e["source"])
+    ]
+    return {
+        "key": "source_freshness",
+        "severity": "warning",
+        "title": "Tier-1 source past hard max age",
+        "detail": ", ".join(parts),
+    }
 
 
 def check_backup(manifest_path: str, max_age_hours: float) -> dict | None:
@@ -374,6 +398,19 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
         )
     if backup_alert:
         alerts.append(backup_alert)
+    try:
+        from datasources import freshness
+
+        freshness_alert = check_source_freshness(freshness.source_freshness())
+    except Exception:  # the freshness rule must never take the other alerts down
+        freshness_alert = {
+            "key": "source_freshness",
+            "severity": "warning",
+            "title": "Source freshness check error",
+            "detail": "the freshness snapshot could not be evaluated — inspect the alert_check output",
+        }
+    if freshness_alert:
+        alerts.append(freshness_alert)
     fired = []
     for alert in alerts:
         allowed = dry_run or error_tracking.alert_allowed(alert["key"], cooldown_seconds=config.ALERT_COOLDOWN_MIN * 60)
@@ -386,6 +423,7 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
         "metrics": metrics,
         "health": health,
         "backup": backup_alert,
+        "freshness": freshness_alert,
         "alerts": fired,
         "suppressed": len(alerts) - len(fired),
         "delivery": delivery,

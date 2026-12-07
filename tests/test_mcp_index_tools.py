@@ -209,6 +209,34 @@ def test_index_status_tool(app_with_corpus):
     assert "search_index" in payload and "tier_note" in json.dumps(payload["indicators"])
 
 
+def test_index_status_reports_freshness(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+    from datasources.indicators import IndicatorPoint
+
+    ind_store.configure(str(tmp_path / "indicators_fresh.db"))
+    try:
+        ind_store.store_points(
+            [IndicatorPoint(source="fts", indicator="x", country_iso3="SDN", value=1.0, as_of_date="2026-11-30")]
+        )
+        payload = _call(app_with_corpus, "get_index_status", {})
+        fts = next(e for e in payload["freshness"]["sources"] if e["source"] == "fts")
+        assert fts["status"] == "fresh"
+    finally:
+        ind_store.configure("")
+
+
+def test_index_status_freshness_degrades_when_snapshot_raises(app_with_corpus, monkeypatch):
+    from datasources import freshness
+
+    def boom(**kwargs):
+        raise RuntimeError("store exploded")
+
+    monkeypatch.setattr(freshness, "source_freshness", boom)
+    payload = _call(app_with_corpus, "get_index_status", {})
+    assert payload["ok"] is True
+    assert payload["freshness"] == {"generated_at": "", "sources": [], "unavailable_stores": ["freshness"]}
+
+
 def test_sitrep_tools_graceful_without_artifacts(app_with_corpus, tmp_path, monkeypatch):
     monkeypatch.setenv("MCP_OUTPUT_DIR", str(tmp_path / "no-output"))
     listed = _call(app_with_corpus, "list_sitreps", {})

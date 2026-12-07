@@ -134,3 +134,69 @@ def test_test_message(alert_env, monkeypatch):
     report = ac.run(test=True)
     assert report["test"] is True
     assert sent
+
+
+def _snap(*entries):
+    return {"sources": list(entries)}
+
+
+def _e(source, tier, status, age_s=0, hard=259200):
+    return {"source": source, "tier": tier, "status": status, "age_s": age_s, "hard_max_age_s": hard}
+
+
+def test_freshness_alert_only_for_tier1_stale():
+    import scripts.alert_check as ac
+
+    assert ac.check_source_freshness(_snap(_e("gdacs", "tier_2_context", "stale"))) is None
+    assert ac.check_source_freshness(_snap(_e("fts", "tier_1_core", "aging"))) is None
+    alert = ac.check_source_freshness(_snap(_e("fts", "tier_1_core", "stale", 345600)))
+    assert alert == {
+        "key": "source_freshness",
+        "severity": "warning",
+        "title": "Tier-1 source past hard max age",
+        "detail": "fts 4.0d (max 3.0d)",
+    }
+
+
+def test_freshness_alert_lists_stale_tier1_sorted_by_source():
+    import scripts.alert_check as ac
+
+    alert = ac.check_source_freshness(
+        _snap(
+            _e("hdx", "tier_1_core", "stale", 3110400, 2592000),
+            _e("fts", "tier_1_core", "stale", 345600),
+            _e("idmc", "tier_1_core", "fresh", 100, 2592000),
+        )
+    )
+    assert alert["detail"] == "fts 4.0d (max 3.0d), hdx 36.0d (max 30.0d)"
+
+
+def test_freshness_rule_error_does_not_break_run(alert_env, monkeypatch):
+    import datasources.freshness as freshness
+    import scripts.alert_check as ac
+
+    monkeypatch.setattr(
+        ac,
+        "collect_metrics",
+        lambda minutes=15: {
+            "window_minutes": 15,
+            "requests": 0,
+            "errors": 0,
+            "error_rate": 0.0,
+            "tool_calls": 0,
+            "tool_errors": 0,
+            "tool_error_rate": 0.0,
+        },
+    )
+    monkeypatch.setattr(ac, "check_health", lambda url: {"checked": False})
+    monkeypatch.setattr(ac, "check_backup", lambda path, age: None)
+
+    def boom(**kwargs):
+        raise RuntimeError("snapshot exploded")
+
+    monkeypatch.setattr(freshness, "source_freshness", boom)
+    report = ac.run(dry_run=True)
+
+    assert report["freshness"]["title"] == "Source freshness check error"
+    assert report["freshness"]["key"] == "source_freshness"
+    assert "source_freshness" in {alert["key"] for alert in report["alerts"]}

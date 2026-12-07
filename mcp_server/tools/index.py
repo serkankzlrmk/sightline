@@ -680,6 +680,12 @@ def register(app, settings: Settings) -> None:
             from datasources import corpus_stats
 
             stats = corpus_stats(settings.corpus_db_path)
+            try:
+                from datasources import freshness
+
+                snapshot = freshness.source_freshness(corpus_db_path=settings.corpus_db_path)
+            except Exception:  # noqa: BLE001 — freshness must not break the status tool
+                snapshot = {"generated_at": "", "sources": [], "unavailable_stores": ["freshness"]}
             return json.dumps(
                 {
                     "ok": True,
@@ -691,6 +697,7 @@ def register(app, settings: Settings) -> None:
                     },
                     "search_index": status,
                     "indicators": indicators.available(),
+                    "freshness": snapshot,
                 },
                 ensure_ascii=False,
             )
