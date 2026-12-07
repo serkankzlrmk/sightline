@@ -1,0 +1,218 @@
+"""Per-source freshness verdicts (datasources/freshness.py)."""
+
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from datasources import freshness, hazards, indicators, source_runs
+from datasources.registry import SOURCES, get_source
+
+NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+
+
+def _iso(delta: timedelta) -> str:
+    return (NOW - delta).isoformat(timespec="seconds")
+
+
+@pytest.fixture
+def stores(tmp_path):
+    indicators.configure(str(tmp_path / "ind.db"))
+    corpus_path = tmp_path / "corpus.db"
+    conn = sqlite3.connect(corpus_path)
+    conn.execute("CREATE TABLE reports (id INTEGER PRIMARY KEY, date TEXT, ingested_at TEXT)")
+    conn.commit()
+    conn.close()
+    freshness.reset_cache()
+    yield SimpleNamespace(corpus=str(corpus_path))
+    indicators.configure("")
+    freshness.reset_cache()
+
+
+def _entry(snap, key):
+    for e in snap["sources"]:
+        if e["source"] == key:
+            return e
+    pytest.fail(f"{key} missing from snapshot")
+
+
+def _put_point(source, fetched_at, as_of="2026-11-30", indicator="x"):
+    indicators.store_points(
+        [IndicatorPoint(source=source, indicator=indicator, country_iso3="SDN", value=1.0, as_of_date=as_of)]
+    )
+    conn = indicators.connect()
+    try:
+        conn.execute("UPDATE indicator_points SET fetched_at=? WHERE source=?", (fetched_at, source))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _put_hazard(source, fetched_at, key=None):
+    conn = indicators.connect()
+    try:
+        hazards._ensure_hazards_schema(conn)
+        conn.execute(
+            "INSERT INTO live_hazards (event_key, source, hazard_type, severity, title, event_date, fetched_at)"
+            " VALUES (?, ?, 'flood', 'high', 't', '2026-12-06', ?)",
+            (key or f"{source}-1", source, fetched_at),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _put_report(corpus, ingested_at, date="2026-12-06"):
+    conn = sqlite3.connect(corpus)
+    conn.execute("INSERT INTO reports (date, ingested_at) VALUES (?, ?)", (date, ingested_at))
+    conn.commit()
+    conn.close()
+
+
+def _snap(stores):
+    return freshness.source_freshness(now=NOW, corpus_db_path=stores.corpus)
+
+
+IndicatorPoint = indicators.IndicatorPoint
+
+
+def test_registry_ttls_match_plan():
+    assert (get_source("fts").freshness_ttl_s, get_source("fts").hard_max_age_s) == (86400, 259200)
+    assert (get_source("wfp_vam").freshness_ttl_s, get_source("wfp_vam").hard_max_age_s) == (604800, 1814400)
+    assert (get_source("reliefweb").freshness_ttl_s, get_source("gdacs").hard_max_age_s) == (93600, 259200)
+    assert get_source("worldbank").freshness_ttl_s == 0
+    assert all(s.hard_max_age_s >= s.freshness_ttl_s for s in SOURCES)
+
+
+@pytest.mark.parametrize(
+    "age,failing,expected",
+    [
+        (None, False, "never"),
+        (0, False, "fresh"),
+        (99, False, "fresh"),
+        (100, False, "aging"),
+        (299, False, "aging"),
+        (300, False, "stale"),
+        (None, True, "failing"),
+        (5, True, "failing"),
+    ],
+)
+def test_classify(age, failing, expected):
+    assert freshness.classify(age, 100, 300, failing=failing) == expected
+
+
+def test_indicator_source_fresh_and_never(stores):
+    _put_point("fts", _iso(timedelta(hours=1)))
+    snap = _snap(stores)
+    fts = _entry(snap, "fts")
+    assert (fts["status"], fts["age_s"], fts["latest_observation"], fts["records"]) == ("fresh", 3600, "2026-11-30", 1)
+    assert _entry(snap, "hdx")["status"] == "never" and _entry(snap, "hdx")["age_s"] is None
+    assert set(fts) == {
+        "source",
+        "label",
+        "tier",
+        "status",
+        "fetched_at",
+        "age_s",
+        "ttl_s",
+        "hard_max_age_s",
+        "latest_observation",
+        "records",
+        "last_error_class",
+    }
+
+
+def test_status_uses_fetch_clock_not_observation(stores):
+    _put_point("fts", _iso(timedelta(hours=1)), as_of="2020-01-01")
+    fts = _entry(_snap(stores), "fts")
+    assert fts["status"] == "fresh"
+    assert fts["latest_observation"] == "2020-01-01"
+
+
+def test_aging_and_stale(stores):
+    _put_point("hdx", _iso(timedelta(days=8)))
+    _put_point("fts", _iso(timedelta(days=4)))
+    snap = _snap(stores)
+    assert _entry(snap, "hdx")["status"] == "aging"
+    assert _entry(snap, "fts")["status"] == "stale"
+
+
+def test_hazards_aliases(stores):
+    _put_hazard("gdacs", _iso(timedelta(hours=2)))
+    _put_hazard("nasa_eonet", _iso(timedelta(hours=30)))
+    snap = _snap(stores)
+    assert _entry(snap, "gdacs")["status"] == "fresh"
+    assert _entry(snap, "eonet")["status"] == "aging"
+
+
+def test_corpus_reliefweb(stores):
+    _put_report(stores.corpus, _iso(timedelta(hours=2)))
+    rw = _entry(_snap(stores), "reliefweb")
+    assert (rw["status"], rw["latest_observation"], rw["records"]) == ("fresh", "2026-12-06", 1)
+
+
+def test_missing_corpus_is_unavailable_not_fatal(stores, tmp_path):
+    snap = freshness.source_freshness(now=NOW, corpus_db_path=str(tmp_path / "nope.db"))
+    assert "corpus" in snap["unavailable_stores"]
+    assert _entry(snap, "reliefweb")["status"] == "never"
+    assert _entry(snap, "fts")
+
+
+def test_naive_and_garbage_timestamps(stores):
+    _put_report(stores.corpus, "2026-12-07T10:00:00")
+    _put_hazard("gdacs", "not-a-date")
+    snap = _snap(stores)
+    rw = _entry(snap, "reliefweb")
+    assert (rw["age_s"], rw["status"]) == (7200, "fresh")
+    assert _entry(snap, "gdacs")["status"] == "never"
+
+
+def test_future_fetch_clamps_to_zero(stores):
+    _put_point("fts", (NOW + timedelta(seconds=30)).isoformat(timespec="seconds"))
+    fts = _entry(_snap(stores), "fts")
+    assert fts["age_s"] == 0 and fts["status"] == "fresh"
+
+
+def test_ledger_failure_overrides_fresh(stores, monkeypatch):
+    _put_point("fts", _iso(timedelta(hours=1)))
+    monkeypatch.setattr(
+        source_runs,
+        "source_state",
+        lambda s, scope=None: (
+            {"last_attempt_status": "failed", "last_error_class": "rate_limit"} if s == "fts" else None
+        ),
+    )
+    fts = _entry(_snap(stores), "fts")
+    assert (fts["status"], fts["last_error_class"]) == ("failing", "rate_limit")
+
+
+def test_ledger_unavailable_falls_back_to_age(stores, monkeypatch):
+    _put_point("fts", _iso(timedelta(hours=1)))
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("locked")
+
+    monkeypatch.setattr(source_runs, "source_state", boom)
+    assert _entry(_snap(stores), "fts")["status"] == "fresh"
+
+
+def test_entries_sorted_by_tier_then_key(stores):
+    snap = _snap(stores)
+    keys = [(e["tier"], e["source"]) for e in snap["sources"]]
+    assert keys == sorted(keys, key=lambda t: (indicators.TIERS.index(t[0]), t[1]))
+
+
+def test_cached_snapshot_reuses_within_ttl(monkeypatch):
+    calls = []
+    monkeypatch.setattr(freshness, "source_freshness", lambda **k: calls.append(1) or {"sources": []})
+    t = [0.0]
+    freshness.reset_cache()
+    freshness.cached_snapshot(clock=lambda: t[0])
+    t[0] = 59.0
+    freshness.cached_snapshot(clock=lambda: t[0])
+    assert len(calls) == 1
+    t[0] = 61.0
+    freshness.cached_snapshot(clock=lambda: t[0])
+    assert len(calls) == 2
+    freshness.reset_cache()
