@@ -345,14 +345,19 @@ When Brave Search tools are available, use them for **broader web research** bey
 
 ## SQL QUERY (Database analytics)
 
-- **sql_query(query)** — Run a read-only SQL query on the Sightline reports database (`reliefweb.db` — `reports`, `chunks` tables).
+- **sql_query(query)** — Run a read-only SQL query over **curated views** of the Sightline report corpus. Raw tables (`reports`, `chunks`) and the schema catalogue are not reachable; only these views exist:
+  - `v_reports_dashboard(report_id, title, published_at, publisher, url, format_type, language, has_content, has_pdf, total_chunks, ingested_at, missing_url, missing_date, missing_publisher)`
+  - `v_report_countries(report_id, country, published_at, publisher)` (one row per report and country)
+  - `v_corpus_monthly(month, publisher, reports)`
+  - `v_chunk_coverage(report_id, title, publisher, chunks, characters)`
+  - `v_publisher_stats(publisher, reports, first_report, latest_report, with_content)`
   - Only SELECT or WITH queries are allowed. Write operations are rejected.
   - Returns up to 50 rows as a formatted table.
 
   Useful for:
-  - "How many reports per country?" → sql_query("SELECT countries, COUNT(*) FROM reports GROUP BY countries ORDER BY COUNT(*) DESC LIMIT 10")
-  - "What's the date range?" → sql_query("SELECT MIN(date), MAX(date) FROM reports")
-  - "Which sources have the most reports?" → sql_query("SELECT source, COUNT(*) FROM reports GROUP BY source ORDER BY COUNT(*) DESC LIMIT 10")
+  - "How many reports per country?" → sql_query("SELECT country, COUNT(*) AS n FROM v_report_countries GROUP BY country ORDER BY n DESC LIMIT 10")
+  - "What's the date range?" → sql_query("SELECT MIN(published_at), MAX(published_at) FROM v_reports_dashboard")
+  - "Which sources have the most reports?" → sql_query("SELECT publisher, reports FROM v_publisher_stats ORDER BY reports DESC LIMIT 10")
 
 ## PROPOSAL DESIGN PIPELINE (Active Proposal Workspace)
 
