@@ -90,7 +90,11 @@ def _ledger_overlay(key: str) -> tuple[bool, str]:
         return False, ""
     if not state:
         return False, ""
-    failing = state.get("last_attempt_status") in {source_runs.STATUS_FAILED, source_runs.STATUS_PARTIAL}
+    failing = state.get("last_attempt_status") in {
+        source_runs.STATUS_FAILED,
+        source_runs.STATUS_PARTIAL,
+        source_runs.STATUS_INTERRUPTED,
+    }
     return failing, str(state.get("last_error_class") or "")
 
 

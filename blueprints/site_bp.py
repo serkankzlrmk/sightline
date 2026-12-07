@@ -144,7 +144,8 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #e7dcda}}</style>
   <li>Onboarding: <a href="{base}/connect">{base}/connect</a></li>
 </ul>
 {freshness_html}
-<p>Data sources and freshness are published in the quality scorecard; incidents are
+<p>Data quality is published in the quality scorecard; per-source freshness is in the table
+above and at /api/status/sources; incidents are
 recorded in the audit log and reflected in the health payload.</p>
 </body></html>"""
     return Response(body, mimetype="text/html")

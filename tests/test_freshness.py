@@ -187,6 +187,18 @@ def test_ledger_failure_overrides_fresh(stores, monkeypatch):
     assert (fts["status"], fts["last_error_class"]) == ("failing", "rate_limit")
 
 
+def test_ledger_interrupted_overrides_fresh(stores, monkeypatch):
+    _put_point("fts", _iso(timedelta(hours=1)))
+    monkeypatch.setattr(
+        source_runs,
+        "source_state",
+        lambda s, scope=None: (
+            {"last_attempt_status": source_runs.STATUS_INTERRUPTED, "last_error_class": ""} if s == "fts" else None
+        ),
+    )
+    assert _entry(_snap(stores), "fts")["status"] == "failing"
+
+
 def test_ledger_unavailable_falls_back_to_age(stores, monkeypatch):
     _put_point("fts", _iso(timedelta(hours=1)))
 
