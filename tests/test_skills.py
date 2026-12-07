@@ -314,6 +314,10 @@ def test_wfp_food_prices_adapter_and_tool(monkeypatch):
     assert by_ind["wfp_price_sorghum_sdg_kg"].unit == "SDG/KG"
     assert by_ind["wfp_price_sorghum_sdg_kg"].meta["markets_reporting"] == 2
     assert by_ind["wfp_price_sorghum_sdg_kg"].meta["aggregation"] == "median_across_markets"
+    sorghum = by_ind["wfp_price_sorghum_sdg_kg"]
+    assert sorghum.source_url == sorghum.meta["source_url"]
+    assert sorghum.reference_period_start == sorghum.meta["period_start"]
+    assert sorghum.reference_period_end == sorghum.meta["period_end"] == sorghum.as_of_date
 
     assert any(t.name == "hdx_get_wfp_food_prices" for t in hdx_tools.HDX_TOOLS)
     monkeypatch.setattr(hdx_tools, "get_hdx_client", lambda: _FakeHDX())

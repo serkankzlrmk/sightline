@@ -107,6 +107,10 @@ def fts_points_and_rejects(
                     as_of_date=as_of,
                     round=round_value,
                     meta=meta,
+                    # Plan page when the id is known; otherwise the registry citation.
+                    source_url=f"https://fts.unocha.org/plans/{plan_id}/summary" if plan_id else "",
+                    reference_period_start=f"{year}-01-01",
+                    reference_period_end=period_end,
                 )
             )
         if plan_points == 0:
@@ -459,6 +463,9 @@ def unhcr_displacement_points(
                     source_tier="tier_1_core",
                     as_of_date=f"{used_year}-12-31",
                     meta={"note": "UNHCR Refugee Data Finder (public population API)", "year": used_year},
+                    source_url=f"https://api.unhcr.org/population/v1/population/?year={used_year}&coo_iso={code}",
+                    reference_period_start=f"{used_year}-01-01",
+                    reference_period_end=f"{used_year}-12-31",
                 )
             )
     logger.info("UNHCR population: %d points for %d countries", len(points), len(countries))
@@ -519,6 +526,9 @@ def idmc_displacement_points(client=None) -> list[IndicatorPoint]:
                     source_tier="tier_1_core",
                     as_of_date=f"{year}-12-31" if year else "",
                     meta={"note": "IDMC GIDD curated annual figures", "year": year},
+                    # Dataset-level source: the registry citation_url is the citation.
+                    reference_period_start=f"{year}-01-01" if year else "",
+                    reference_period_end=f"{year}-12-31" if year else "",
                 )
             )
     logger.info("IDMC: %d points for %d countries", len(points), len(latest))
@@ -552,7 +562,7 @@ DEFAULT_HDX_COUNTRIES = (
 )
 
 
-def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
+def _hdx_latest_totals(call, code: str) -> tuple[str, float, int, str]:
     """Newest-period total for one country filter from HDX HAPI.
 
     HDX HAPI caps a response at 10,000 rows and — in practice — its `offset`
@@ -562,19 +572,21 @@ def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
 
     Rows are demographic slices; the newest reference period is summed, country
     level only (admin1/admin2 breakdowns would double count).
+
+    Returns (period_end, total, rows, period_start); empty result ("", 0.0, 0, "").
     """
     result = call(code, limit=10000)
     if not getattr(result, "success", False):
-        return ("", 0.0, 0)
+        return ("", 0.0, 0, "")
     data = result.data or []
     rows = data if isinstance(data, list) else data.get("data") or []
     rows = [r for r in rows if isinstance(r, dict)]
     if not rows:
-        return ("", 0.0, 0)
+        return ("", 0.0, 0, "")
 
     latest = max((str(r.get("reference_period_end") or "")[:10] for r in rows), default="")
     if not latest:
-        return ("", 0.0, 0)
+        return ("", 0.0, 0, "")
     # Country level only (admin1/admin2 breakdowns would double count). There
     # is no fallback to sub-national rows: a fallback that drops the
     # admin_level=0 filter silently switches to a different (incompatible)
@@ -586,7 +598,7 @@ def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
         and str(r.get("admin_level", "0")) in ("0", "", "None")
     ]
     if not scoped:
-        return ("", 0.0, 0)
+        return ("", 0.0, 0, "")
     # One resource per (country, newest period): two resources covering the
     # same caseload would otherwise both be summed. Deterministically pick the
     # resource with the most rows; ties break on the resource id.
@@ -615,7 +627,10 @@ def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
         except (TypeError, ValueError):
             continue
     logger.debug("HDX %s: resource %s contributes %d rows", latest, resource_id, count)
-    return (latest, total, count)
+    # Period start of the chosen resource's rows (falls back to the period end).
+    starts = [str(r.get("reference_period_start") or "")[:10] for r in chosen if r.get("reference_period_start")]
+    period_start = min(starts) if starts else latest
+    return (latest, total, count, period_start)
 
 
 def hdx_displacement_points(client=None, countries: tuple[str, ...] | None = None) -> list[IndicatorPoint]:
@@ -644,31 +659,42 @@ def hdx_displacement_points(client=None, countries: tuple[str, ...] | None = Non
         countries = tuple(c.strip().upper() for c in raw.split(",") if c.strip())
 
     points: list[IndicatorPoint] = []
+    # (indicator, call, note, HAPI endpoint path, country filter parameter).
+    # The citation URL names the public endpoint + country filter only — never
+    # the app identifier (datasources/provenance.py rejects credential params).
     jobs = (
         (
             "hdx_idps_total",
             lambda c, **kw: client.get_idps_sync(location_code=c, **kw),
             "IDPs present",
+            "idps",
+            "location_code",
         ),
         (
             "hdx_refugees_hosted",
             lambda c, **kw: client.get_refugees_sync(asylum_location_code=c, **kw),
             "refugees/persons of concern hosted",
+            "refugees-persons-of-concern",
+            "asylum_location_code",
         ),
         (
             "hdx_refugees_origin",
             lambda c, **kw: client.get_refugees_sync(origin_location_code=c, **kw),
             "persons of concern originating from the country",
+            "refugees-persons-of-concern",
+            "origin_location_code",
         ),
         (
             "hdx_returnees_total",
             lambda c, **kw: client.get_returnees_sync(origin_location_code=c, **kw),
             "returnees whose origin is the country",
+            "returnees",
+            "origin_location_code",
         ),
     )
     for code in countries:
-        for indicator, call, note in jobs:
-            latest, total, rows = _hdx_latest_totals(call, code)
+        for indicator, call, note, endpoint, param in jobs:
+            latest, total, rows, period_start = _hdx_latest_totals(call, code)
             if not latest or total <= 0 or rows == 0:
                 continue
             points.append(
@@ -686,6 +712,9 @@ def hdx_displacement_points(client=None, countries: tuple[str, ...] | None = Non
                         "confidence": "reported",
                         "rows": rows,
                     },
+                    source_url=f"https://hapi.humdata.org/api/v2/affected-people/{endpoint}?{param}={code}",
+                    reference_period_start=period_start,
+                    reference_period_end=latest,
                 )
             )
     logger.info("HDX displacement: %d points for %d countries", len(points), len(countries))
@@ -886,6 +915,9 @@ def _wfp_period_points(code: str, rows: list[dict], max_commodities: int) -> lis
                     "source_url": source_url,
                     "note": "WFP VAM Market Monitor median price via HDX HAPI",
                 },
+                source_url=source_url,
+                reference_period_start=starts[0] if starts else latest,
+                reference_period_end=latest,
             )
         )
     return points
@@ -1134,6 +1166,9 @@ def dtm_caseload_points(call_tool, iso3s: list[str], as_of_date: str) -> list[In
                 as_of_date=as_of,
                 round=str(round_id or ""),
                 meta={"tool": "get_current_caseload"},
+                # Remote-MCP source without a record URL: registry citation_url applies.
+                reference_period_start=as_of,
+                reference_period_end=as_of,
             )
         )
     logger.info("DTM: %d caseload points", len(points))

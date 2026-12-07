@@ -508,3 +508,113 @@ def test_unhcr_displacement_points_use_newest_year(monkeypatch):
     assert by_key[("unhcr_refugees_origin", "UKR")].source == "unhcr_population"
     assert by_key[("unhcr_refugees_origin", "UKR")].source_tier == "tier_1_core"
     assert not any(p.country_iso3 == "SDN" for p in points)
+
+
+# ── Provenance per adapter (Faz 1 / PR 1.1) ────────────────────────────────
+
+
+def test_fts_points_carry_plan_url_and_year_period():
+    from datasources.ingest import fts_points_and_rejects
+
+    pts, _ = fts_points_and_rejects([_plan(id=1234)], 2026, anchor_date="2026-12-07")
+    assert pts
+    assert {p.source_url for p in pts} == {"https://fts.unocha.org/plans/1234/summary"}
+    assert {(p.reference_period_start, p.reference_period_end) for p in pts} == {("2026-01-01", "2026-12-31")}
+
+
+def test_fts_plan_without_id_leaves_url_to_registry_fallback():
+    from datasources.ingest import fts_points_and_rejects
+
+    pts, _ = fts_points_and_rejects([_plan(id=None)], 2026, anchor_date="2026-12-07")
+    assert pts and {p.source_url for p in pts} == {""}
+
+
+def test_hdx_points_carry_endpoint_url_without_credentials():
+    from datasources.ingest import hdx_displacement_points
+
+    pts = hdx_displacement_points(client=_FakeHDXClient(), countries=("UKR",))
+    urls = {p.indicator: p.source_url for p in pts}
+    base = "https://hapi.humdata.org/api/v2/affected-people/"
+    assert urls == {
+        "hdx_idps_total": base + "idps?location_code=UKR",
+        "hdx_refugees_hosted": base + "refugees-persons-of-concern?asylum_location_code=UKR",
+        "hdx_refugees_origin": base + "refugees-persons-of-concern?origin_location_code=UKR",
+        "hdx_returnees_total": base + "returnees?origin_location_code=UKR",
+    }
+    for p in pts:
+        assert "app_identifier" not in p.source_url.lower()
+        assert p.reference_period_start <= p.reference_period_end == p.as_of_date
+
+
+def test_hdx_period_start_comes_from_chosen_rows():
+    from datasources.ingest import hdx_displacement_points
+
+    class _Client:
+        def get_idps_sync(self, limit=10000, offset=0, **kw):  # noqa: ARG002
+            return _HDXResult(
+                [
+                    {
+                        "resource_hdx_id": "r",
+                        "population": 10,
+                        "reference_period_start": "2026-01-01T00:00:00",
+                        "reference_period_end": "2026-06-30T00:00:00",
+                    },
+                    {
+                        "resource_hdx_id": "r",
+                        "population": 20,
+                        "reference_period_start": "2026-03-01T00:00:00",
+                        "reference_period_end": "2026-06-30T00:00:00",
+                    },
+                ]
+            )
+
+        def get_refugees_sync(self, limit=10000, offset=0, **kw):  # noqa: ARG002
+            return _HDXResult([])
+
+        def get_returnees_sync(self, limit=10000, offset=0, **kw):  # noqa: ARG002
+            return _HDXResult([])
+
+    (point,) = hdx_displacement_points(client=_Client(), countries=("UKR",))
+    assert (point.reference_period_start, point.reference_period_end) == ("2026-01-01", "2026-06-30")
+
+
+def test_unhcr_points_carry_api_url_and_year_period(monkeypatch):
+    from datetime import UTC, datetime
+
+    from datasources.ingest import unhcr_displacement_points
+
+    monkeypatch.setattr(
+        "datasources.ingest.datetime",
+        type("D", (), {"now": staticmethod(lambda tz=None: datetime(2026, 12, 2, tzinfo=UTC))}),
+    )
+    points = unhcr_displacement_points(countries=("UKR",), client=_FakeUNHCR())
+    assert points
+    for p in points:
+        assert p.source_url == "https://api.unhcr.org/population/v1/population/?year=2025&coo_iso=UKR"
+        assert (p.reference_period_start, p.reference_period_end) == ("2025-01-01", "2025-12-31")
+
+
+def test_dtm_points_period_is_as_of_and_url_left_to_registry():
+    (point,) = dtm_caseload_points(lambda *_a: {"total": 5, "round": 2}, ["SDN"], "2026-11-30")
+    assert point.source_url == ""
+    assert (point.reference_period_start, point.reference_period_end) == (point.as_of_date, point.as_of_date)
+
+
+def test_adapter_points_store_with_complete_provenance(tmp_path, monkeypatch):
+    from datasources import indicators
+    from datasources.ingest import hdx_displacement_points
+
+    db = tmp_path / "indicators.db"
+    monkeypatch.setattr(indicators, "db_path", lambda: str(db), raising=False)
+    indicators.reset_schema_cache()
+    try:
+        points = fts_plan_points(2026, client=_FakeFTSClient([_plan()]))
+        points += dtm_caseload_points(lambda *_a: {"total": 5, "round": 2}, ["SDN"], "2026-11-30")
+        points += hdx_displacement_points(client=_FakeHDXClient(), countries=("UKR",))
+        res = indicators.store_points(points)
+        assert res["skipped"] == 0 and res["stored"] == len(points)
+        for row in indicators.latest(limit=500):
+            assert row["source_url"].startswith("https://")
+            assert row["reference_period_start"] and row["reference_period_end"] and row["fetched_at"]
+    finally:
+        indicators.reset_schema_cache()
