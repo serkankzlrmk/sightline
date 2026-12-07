@@ -204,7 +204,11 @@ def _format_country_overview(
         }
         if key == "operational_presence" and rows:
             orgs = sorted(
-                {str(r.get("org_acronym") or r.get("org_name") or "").strip() for r in rows if r.get("org_acronym") or r.get("org_name")}
+                {
+                    str(r.get("org_acronym") or r.get("org_name") or "").strip()
+                    for r in rows
+                    if r.get("org_acronym") or r.get("org_name")
+                }
             )
             sectors = sorted({str(r.get("sector_name") or "").strip() for r in rows if r.get("sector_name")})
             if orgs:

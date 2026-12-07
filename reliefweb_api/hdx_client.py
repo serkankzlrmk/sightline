@@ -367,9 +367,8 @@ class HDXClient:
             return scoped
 
         running_loop = asyncio.get_running_loop()
-        loop_changed = (
-            self._client_loop is not running_loop
-            or (self._client_loop is not None and self._client_loop.is_closed())
+        loop_changed = self._client_loop is not running_loop or (
+            self._client_loop is not None and self._client_loop.is_closed()
         )
         if self._client is None or self._client.is_closed or loop_changed:
             # Never reuse an AsyncClient bound to a different/closed event loop.
