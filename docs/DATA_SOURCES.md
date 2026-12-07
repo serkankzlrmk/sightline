@@ -36,6 +36,8 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | `who_gho` | WHO Global Health Observatory | statistics | keyless | — (24 h cache) | Life expectancy, under-5 mortality, physicians |
 | `ifrc_go` | IFRC GO | statistics | keyless | — (30 min cache) | Emergency appeals, requested/funded amounts, beneficiaries |
 | `idmc` | IDMC GIDD | statistics | keyless | — (1 week cache) | IDPs and new displacements (conflict/disaster), official reference dataset |
+| `iom_dtm` | IOM DTM Data (MCP) | statistics | keyless (remote MCP) | — | Admin-2 IDP baseline (`dtm_idp_caseload`, tier_1 stock); rounds are never summed |
+| `ipc_hapi` | IPC (via HDX HAPI) | statistics | `HDX_APP_IDENTIFIER` | 10 req/min (HDX HAPI) | IPC food-insecurity phase populations (tier_1 stock) from HDX HAPI; the direct `ipc` API stays declared |
 | `frankfurter` | Frankfurter FX | statistics | keyless | — (1 h cache) | ECB reference FX for MPCA/procurement; aggregated keyless fallback for currencies the ECB does not cover (SDG, SOS, AFN…), labelled tier_2 |
 | `eonet` | NASA EONET | context | keyless | — (15 min cache) | Satellite natural events — tier_3 early warning only |
 | `imf_datamapper` | IMF DataMapper | statistics | keyless | — (24 h cache) | GDP growth, GDP, inflation, population (projections separated); IMF's WAF requires a contact-URL bot user agent |
@@ -47,16 +49,12 @@ Declared in the registry so the admin view and docs show the target shape; each 
 
 | Key | Tier | Transport | Access |
 |---|---|---|---|
-| `iom_dtm` | tier_1_core | mcp | keyless (remote MCP) |
 | `unhcr_refugees_mcp` | tier_1_core | mcp | keyless (open-source MCP) |
 | `ipc` | tier_1_core | rest | `IPC_API_KEY` (application) |
 | `ucdp` | tier_1_core | rest | `UCDP_API_TOKEN` |
 | `copernicus_ems` | tier_1_core | rest | keyless |
-| `ifrc_go` | tier_1_core | rest | keyless |
-| `idmc` | tier_1_core | rest | keyless (HDX CSV) |
 | `acaps` | tier_2_context | rest | `ACAPS_API_KEY` |
 | `imf_portwatch` | tier_2_context | rest | keyless (ArcGIS) |
-| `who_gho` | tier_2_context | mcp | keyless (OData) |
 | `iati` | tier_2_context | rest | `IATI_API_KEY` |
 | `fewsnet` | tier_2_context | rest | `FEWSNET_TOKEN` |
 | `cloudflare_radar` | tier_3_telemetry | mcp | `CLOUDFLARE_RADAR_TOKEN` (CC BY-NC) |

@@ -129,3 +129,13 @@ def test_indicator_tools_registered_in_agent():
     assert "indicator_availability" in ra.tools_by_name
     assert ra.TOOL_GROUP_MAP["query_indicators"] == "Indicators"
     assert any(t.name == "query_indicators" for t in ra.all_tools)
+
+
+def test_query_indicators_returns_provenance(store):
+    from reliefweb_api.indicator_tools import query_indicators
+
+    payload = json.loads(query_indicators.invoke({"country_iso3": "SDN"}))
+    assert payload["points"]
+    for item in payload["points"]:
+        assert {"source_url", "reference_period", "fetched_at", "provenance_complete"} <= set(item)
+        assert item["source_url"].startswith("https://")

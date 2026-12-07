@@ -56,58 +56,81 @@ from datasources import provenance as pv
 from datasources.registry import SOURCES, get_source
 import pytest
 
+
 def test_https_url_accepted():
-    assert pv.validate_source_url(" https://fts.unocha.org/plans/1/summary ") == "https://fts.unocha.org/plans/1/summary"
+    assert (
+        pv.validate_source_url(" https://fts.unocha.org/plans/1/summary ") == "https://fts.unocha.org/plans/1/summary"
+    )
+
 
 @pytest.mark.parametrize("url", ["", "http://x.org/a", "ftp://x.org", "https:///nohost", "https://x.org/" + "a" * 2050])
 def test_invalid_url_rejected(url):
     with pytest.raises(ValueError):
         pv.validate_source_url(url)
 
+
 @pytest.mark.parametrize("q", ["app_identifier=abc", "APPNAME=sightline", "api_key=1", "token=t", "Key=k"])
 def test_credential_query_param_rejected(q):
     with pytest.raises(ValueError, match="credential"):
         pv.validate_source_url(f"https://hapi.humdata.org/api/v2/x?location_code=SDN&{q}")
 
+
 def test_registry_citation_is_fallback():
     assert pv.resolve_source_url("fts", "") == get_source("fts").citation_url
+
 
 def test_unknown_source_without_url_rejected():
     with pytest.raises(ValueError):
         pv.resolve_source_url("not_a_source", "")
 
+
 def test_reference_period_defaults_to_as_of():
     assert pv.resolve_reference_period("2026-11-30", "", "") == ("2026-11-30", "2026-11-30")
+
 
 def test_reference_period_start_after_end_rejected():
     with pytest.raises(ValueError):
         pv.resolve_reference_period("2026-11-30", "2026-12-01", "2026-11-01")
 
+
 def test_future_reference_period_end_accepted():
     assert pv.resolve_reference_period("2026-12-07", "2027-01-01", "2027-12-31") == ("2027-01-01", "2027-12-31")
+
 
 def test_fetched_at_defaults_to_now():
     assert pv.resolve_fetched_at("", "2026-12-07T10:00:00+00:00") == "2026-12-07T10:00:00+00:00"
 
+
 def test_fetched_at_naive_is_utc():
     assert pv.resolve_fetched_at("2026-12-01T00:00:00", "2026-12-07T10:00:00+00:00") == "2026-12-01T00:00:00+00:00"
+
 
 def test_fetched_at_future_rejected():
     with pytest.raises(ValueError):
         pv.resolve_fetched_at("2026-12-07T10:06:00+00:00", "2026-12-07T10:00:00+00:00")
+
 
 def test_every_source_has_https_citation_url():
     for spec in SOURCES:
         assert spec.citation_url.startswith("https://"), spec.key
         pv.validate_source_url(spec.citation_url)
 
+
 def test_ipc_hapi_registered_as_integrated_tier1():
     spec = get_source("ipc_hapi")
     assert spec and spec.integrated and spec.tier == "tier_1_core" and spec.measure_type == "stock"
 
+
 def test_provenance_block_legacy_row_falls_back():
-    row = {"source": "fts", "source_url": "", "reference_period_start": "", "reference_period_end": "",
-           "fetched_at": "", "as_of_date": "2026-12-31", "ingested_at": "2026-12-06T06:00:00+00:00"}
+    row = {
+        "source": "fts",
+        "source_url": "",
+        "reference_period_start": "",
+        "reference_period_end": "",
+        "fetched_at": "",
+        "as_of_date": "2026-12-31",
+        "ingested_at": "2026-12-06T06:00:00+00:00",
+    }
     block = pv.provenance_block(row)
     assert block["source_url"] == get_source("fts").citation_url
     assert block["reference_period"] == {"start": "2026-12-31", "end": "2026-12-31"}
@@ -172,27 +195,39 @@ git commit -m "feat(datasources): provenance rules and registry citation URLs (+
 
 ```python
 def test_store_fills_registry_citation_and_defaults(store):
-    res = store.store_points([_fts_point()])            # no provenance fields set
+    res = store.store_points([_fts_point()])  # no provenance fields set
     row = store.latest(source="fts")[0]
     assert res == {"stored": 1, "skipped": 0}
     assert row["source_url"] == "https://fts.unocha.org/"
     assert (row["reference_period_start"], row["reference_period_end"]) == (row["as_of_date"], row["as_of_date"])
     assert row["fetched_at"].endswith("+00:00")
 
+
 def test_store_rejects_credential_url(store):
     p = _fts_point(source_url="https://api.hpc.tools/v2/public/plan?token=x")
     assert store.store_points([p]) == {"stored": 0, "skipped": 1}
 
+
 def test_ledger_write_counts_provenance_reject(store):
     conn = store.connect()
-    out = store.store_points_with_ledger(conn, [_fts_point(reference_period_start="2026-12-31", reference_period_end="2026-01-01")])
+    out = store.store_points_with_ledger(
+        conn, [_fts_point(reference_period_start="2026-12-31", reference_period_end="2026-01-01")]
+    )
     assert out["rejected"] == 1 and out["stored"] == 0
 
+
 def test_migration_v2_adds_columns_and_backfills(tmp_path, monkeypatch):
-    db = _make_v1_db(tmp_path, meta={"source_url": "https://hapi.humdata.org/x?location_code=SDN",
-                                     "period_start": "2026-10-01", "period_end": "2026-10-31"},
-                     ingested_at="2026-11-01T06:00:00+00:00", source="wfp_vam")
-    conn = _open(db, monkeypatch)                        # triggers _ensure_schema
+    db = _make_v1_db(
+        tmp_path,
+        meta={
+            "source_url": "https://hapi.humdata.org/x?location_code=SDN",
+            "period_start": "2026-10-01",
+            "period_end": "2026-10-31",
+        },
+        ingested_at="2026-11-01T06:00:00+00:00",
+        source="wfp_vam",
+    )
+    conn = _open(db, monkeypatch)  # triggers _ensure_schema
     row = conn.execute("SELECT * FROM indicator_points").fetchone()
     assert row["fetched_at"] == "2026-11-01T06:00:00+00:00"
     assert (row["reference_period_start"], row["reference_period_end"]) == ("2026-10-01", "2026-10-31")
@@ -200,21 +235,26 @@ def test_migration_v2_adds_columns_and_backfills(tmp_path, monkeypatch):
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
     assert conn.execute("SELECT name FROM schema_migrations WHERE version=2").fetchone()[0] == "indicator_provenance"
 
+
 def test_migration_backfills_registry_citation_when_meta_has_none(tmp_path, monkeypatch):
     db = _make_v1_db(tmp_path, meta={}, ingested_at="2026-11-01T06:00:00+00:00", source="fts")
     row = _open(db, monkeypatch).execute("SELECT source_url FROM indicator_points").fetchone()
     assert row["source_url"] == "https://fts.unocha.org/"
 
+
 def test_migration_tolerates_existing_columns(tmp_path, monkeypatch):
-    db = _make_v1_db(tmp_path, meta={}, ingested_at="2026-11-01T06:00:00+00:00", source="fts",
-                     pre_add_columns=True)               # columns exist, user_version still 1
+    db = _make_v1_db(
+        tmp_path, meta={}, ingested_at="2026-11-01T06:00:00+00:00", source="fts", pre_add_columns=True
+    )  # columns exist, user_version still 1
     conn = _open(db, monkeypatch)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+
 
 def test_backfill_is_idempotent(store):
     store.store_points([_fts_point()])
     conn = store.connect()
     assert store.backfill_provenance(conn) == {"fetched_at": 0, "reference_period": 0, "source_url": 0}
+
 
 def test_latest_view_exposes_provenance_columns(store):
     store.store_points([_fts_point(source_url="https://fts.unocha.org/plans/1/summary")])
@@ -350,16 +390,19 @@ def test_series_points_carry_provenance(indicator_store):
     assert set(pt["reference_period"]) == {"start", "end"}
     assert pt["fetched_at"] and pt["provenance_complete"] is True
 
+
 def test_series_falls_back_for_legacy_rows(indicator_store):
     # blank the 4 columns with a direct UPDATE (simulates a rollback-era write)
     pt = series(SeriesQuery(country_iso3="SDN"))["points"][0]
     assert pt["provenance_complete"] is False and pt["source_url"].startswith("https://")
+
 
 # tests/test_indicator_tools.py
 def test_query_indicators_returns_provenance(store):
     payload = json.loads(query_indicators.invoke({"country_iso3": "SDN"}))
     for item in payload["points"]:
         assert {"source_url", "reference_period", "fetched_at", "provenance_complete"} <= set(item)
+
 
 # tests/test_mcp_index_tools.py (existing app_with_corpus fixture + _call helper)
 def test_funding_and_displacement_points_carry_source_url(app_with_corpus):

@@ -302,11 +302,15 @@ servis edilmez (ACLED, Cloudflare Radar NC).
 
 ```python
 class SourceAdapter(Protocol):
-    key: str                                    # == registry key
-    def scopes(self) -> Iterable[str]: ...      # "country=SDN", "year=2026", "global"
-    def fetch_page(self, scope: str, cursor: str, http: HttpClient) -> FetchedPage: ...
+    key: str  # == registry key
+
+    def scopes(self) -> Iterable[str]: ...  # "country=SDN", "year=2026", "global"
+    def fetch_page(self, scope: str, cursor: str, http: HttpClient) -> FetchedPage:
+        ...
         # raw payload, next_cursor, fetched_at, source_url; ağ erişimi YALNIZCA burada
-    def normalize(self, page: FetchedPage) -> NormalizeResult: ...
+
+    def normalize(self, page: FetchedPage) -> NormalizeResult:
+        ...
         # saf fonksiyon: points + rejects; fixture ile test edilir
 ```
 

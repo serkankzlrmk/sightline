@@ -464,3 +464,31 @@ def test_list_indicators_includes_coverage_transparency_for_country(app_with_cor
         assert "coverage_note" not in unfiltered
     finally:
         ind_store.configure("")
+
+
+def test_funding_and_displacement_points_carry_source_url(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_provenance.db"))
+    try:
+        ind_store.store_points(
+            [
+                ind_store.IndicatorPoint(
+                    source="fts",
+                    indicator="fts_requirements_revised",
+                    country_iso3="SDN",
+                    value=2_700_000_000,
+                    unit="USD",
+                    measure_type="flow",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-11-01",
+                ),
+            ]
+        )
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
+        assert payload["data"]
+        for item in payload["data"]:
+            assert item["source_url"].startswith("https://") and item["fetched_at"]
+            assert item["reference_period"]["end"] == "2026-11-01"
+    finally:
+        ind_store.configure("")

@@ -31,7 +31,33 @@ country_iso3  ISO3 (SDN, UKR…; WLD/GLOBAL/REG for aggregates)     (required)
 admin_pcode   Admin-1/2 p-code when the source provides it       (optional)
 round         survey round / report period identity              (optional)
 unit          individuals | cases | USD | % | km | ha …          (required for numbers)
+source_url    https citation URL, record- or dataset-level       (required)
+reference_period_start / _end  YYYY-MM-DD validity window        (required)
+fetched_at    ISO 8601 UTC, when the upstream last confirmed it  (required)
 ```
+
+Provenance rules (`datasources/provenance.py`, enforced on every write; a
+violating point is rejected, never coerced):
+
+- `source_url` must be `https`, at most 2048 characters, and must not carry a
+  credential query parameter (`app_identifier`, `appname`, `api_key`,
+  `apikey`, `key`, `token`, `access_token`, `password`, `secret`,
+  `client_secret`). When a point has none, the registry's `citation_url`
+  for the source is used; a source with neither is rejected.
+- `reference_period` defaults to `as_of_date` on both ends; start must not
+  be after end. Ends in the future are allowed (annual plans, projections).
+- `fetched_at` defaults to the write time; naive timestamps are read as UTC;
+  values more than 300 s ahead of the write clock are rejected.
+- `fetched_at` drives sync and freshness TTLs; the reference period and
+  `as_of_date` drive the "this data is old" warning. The two clocks are never
+  mixed.
+
+Read paths (`series()`, `query_indicators`, MCP
+`get_funding_and_displacement`) return `source_url`,
+`reference_period: {start, end}`, `fetched_at` and `provenance_complete`.
+Rows written before migration v2 or by an older image are filled from the
+registry citation URL, `as_of_date` and `ingested_at`, and flagged
+`provenance_complete: false`.
 
 Identity = `(source, indicator, country_iso3, admin_pcode, round, as_of_date)`;
 writes are idempotent updates, so re-ingesting a feed never duplicates rows.
