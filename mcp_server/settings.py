@@ -52,7 +52,9 @@ class Settings:
     static_redirect_hosts: tuple[str, ...] = field(
         default_factory=lambda: tuple(
             h.strip().lower()
-            for h in os.getenv("MCP_OAUTH_STATIC_REDIRECT_HOSTS", "googleusercontent.com,google.com,azure-apim.net").split(",")
+            for h in os.getenv(
+                "MCP_OAUTH_STATIC_REDIRECT_HOSTS", "googleusercontent.com,google.com,azure-apim.net"
+            ).split(",")
             if h.strip()
         )
     )
