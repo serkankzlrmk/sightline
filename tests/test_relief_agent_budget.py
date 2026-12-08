@@ -340,3 +340,68 @@ class TestToolNodeHardening:
         assert len(tool_msgs[0].content) <= 16_000
         assert "output truncated" in tool_msgs[0].content.lower()
         assert "characters omitted" in tool_msgs[0].content.lower()
+
+    def test_repeated_identical_tool_calls_trigger_forced_synthesis_instead_of_looping(self, monkeypatch):
+        tools, tool_calls = _make_fake_tools()
+        # Model keeps repeating the exact same tool call well below max_tool_calls=8
+        repeated_responses = [
+            AIMessage(
+                content="",
+                tool_calls=[{"id": f"c{i}", "name": "alpha_tool", "args": {"country": "SDN"}}],
+            )
+            for i in range(1, 12)
+        ]
+        fake_model = _FakeModel(
+            bound_responses=repeated_responses,
+            unbound_responses=[AIMessage(content="Forced synthesis after duplicate loop: Sudan is 42% funded.")],
+        )
+
+        graph = _build_with_fake_tools(monkeypatch, fake_model, tools, max_tool_calls=8)
+        result = graph.invoke(
+            {"messages": [HumanMessage(content="Sudan funding?")]},
+            config={"recursion_limit": 25},
+        )
+
+        # Underlying tool ran only once; forced synthesis broke the loop after 2 deduped rounds
+        assert len(tool_calls) == 1
+        assert len(fake_model.bound_invocations) == 3
+        assert len(fake_model.unbound_invocations) == 1
+        final_msg = result["messages"][-1]
+        assert isinstance(final_msg, AIMessage)
+        assert not final_msg.tool_calls
+        assert "42% funded" in final_msg.content
+
+    def test_all_deduped_multi_call_batch_triggers_forced_synthesis_immediately(self, monkeypatch):
+        tools, tool_calls = _make_fake_tools()
+        fake_model = _FakeModel(
+            bound_responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": "c1", "name": "alpha_tool", "args": {"country": "SDN"}}],
+                ),
+                # Second round emits two duplicate calls and zero new calls
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "c2", "name": "alpha_tool", "args": {"country": "SDN"}},
+                        {"id": "c3", "name": "alpha_tool", "args": {"country": "SDN"}},
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": "c4", "name": "alpha_tool", "args": {"country": "SDN"}}],
+                ),
+            ],
+            unbound_responses=[AIMessage(content="Synthesized immediately after duplicate batch.")],
+        )
+
+        graph = _build_with_fake_tools(monkeypatch, fake_model, tools, max_tool_calls=8)
+        result = graph.invoke(
+            {"messages": [HumanMessage(content="Sudan funding?")]},
+            config={"recursion_limit": 25},
+        )
+
+        assert len(tool_calls) == 1
+        assert len(fake_model.bound_invocations) == 2
+        assert len(fake_model.unbound_invocations) == 1
+        assert "Synthesized immediately" in result["messages"][-1].content

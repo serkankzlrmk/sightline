@@ -8,6 +8,8 @@ Covers fixes in:
 import json
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +23,7 @@ except ImportError:
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CHAT_CORE_JS = REPO_ROOT / "static" / "chat" / "chat-core.js"
+CHAT_OBS_JS = REPO_ROOT / "static" / "chat" / "chat-obs.js"
 
 
 def _parse_sse(raw_bytes: bytes) -> list[dict]:
@@ -272,6 +275,7 @@ class FakeElement {
     this.scrollTop = 0;
     this.scrollHeight = 0;
     this.attributes = {};
+    this.open = false;
   }
   get className() { return this._classList.toString(); }
   set className(val) { this._classList = new ClassList(String(val || '')); }
@@ -302,6 +306,16 @@ class FakeElement {
     this.children.push(el);
     return el;
   }
+  insertBefore(el, ref) {
+    el.parentNode = this;
+    const idx = this.children.indexOf(ref);
+    if (idx === -1) {
+      this.children.push(el);
+    } else {
+      this.children.splice(idx, 0, el);
+    }
+    return el;
+  }
   remove() {
     if (!this.parentNode) return;
     this.parentNode.children = this.parentNode.children.filter(c => c !== this);
@@ -319,8 +333,9 @@ class FakeElement {
     return null;
   }
   _matches(sel) {
-    const parts = sel.split('.').filter(Boolean);
-    return parts.every(p => this._classList.contains(p));
+    const [tagPart, ...clsParts] = sel.split('.');
+    if (tagPart && this.tagName !== tagPart.toUpperCase()) return false;
+    return clsParts.filter(Boolean).every(p => this._classList.contains(p));
   }
   querySelectorAll(sel) {
     const out = [];
@@ -530,3 +545,352 @@ def test_js_send_message_flushes_trailing_buffer_without_newline():
     assert "Stream interrupted" not in res["html"]
     assert res["obsErrors"] == []
     assert res["obsFootersCount"] == 1
+
+
+def test_js_tool_trace_created_on_tool_start_and_collapses_on_done():
+    res = _run_node_chat_core(
+        """
+        const enc = new TextEncoder();
+        const chunks = [
+          enc.encode('data: {"type":"tool_start","name":"hdx_get_country_overview"}\\n\\n'),
+          enc.encode('data: {"type":"tool_start","name":"search_reports"}\\n\\n'),
+          enc.encode('data: {"type":"tool_done","name":"hdx_get_country_overview","status":"ok","summary":"Sudan","duration_ms":420}\\n\\n'),
+          enc.encode('data: {"type":"tool_done","name":"search_reports","status":"ok","summary":"3 reports","duration_ms":1200}\\n\\n'),
+          enc.encode('data: {"type":"token","text":"Here is the answer."}\\n\\n'),
+          enc.encode('data: {"type":"done","iterations":2}\\n\\n'),
+        ];
+        let idx = 0;
+        let midState = null;
+        api = async () => ({
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: async () => {
+                if (idx === 2) {
+                  const t = chatDiv.querySelector('details.tool-trace');
+                  midState = t ? {
+                    open: t.open,
+                    isRunning: t.classList.contains('is-running'),
+                    label: t.querySelector('.tool-trace-label').textContent,
+                    pendingCount: t.querySelectorAll('.tool-ind.pending').length,
+                  } : null;
+                }
+                return idx < chunks.length
+                  ? { done: false, value: chunks[idx++] }
+                  : { done: true, value: undefined };
+              },
+            }),
+          },
+        });
+        chatInput.value = 'Sudan update';
+        await sendMessage();
+        const trace = chatDiv.querySelector('details.tool-trace');
+        const msgWrap = trace ? trace.parentNode : null;
+        const bodyIdx = msgWrap ? msgWrap.children.findIndex(c => c.classList.contains('msg-body')) : -1;
+        const traceIdx = msgWrap ? msgWrap.children.indexOf(trace) : -1;
+        const rows = trace ? trace.querySelectorAll('.tool-ind.done') : [];
+        return {
+          midState,
+          traceExists: !!trace,
+          traceBeforeBody: traceIdx !== -1 && bodyIdx !== -1 && traceIdx < bodyIdx,
+          traceOpen: trace ? trace.open : null,
+          isRunning: trace ? trace.classList.contains('is-running') : null,
+          isDone: trace ? trace.classList.contains('is-done') : null,
+          summaryLabel: trace ? trace.querySelector('.tool-trace-label').textContent : '',
+          doneRowCount: rows.length,
+          pendingRowCount: chatDiv.querySelectorAll('.tool-ind.pending').length,
+          firstRowHtml: rows[0] ? rows[0].querySelector('.tool-ind-label').innerHTML : '',
+          secondRowHtml: rows[1] ? rows[1].querySelector('.tool-ind-label').innerHTML : '',
+        };
+        """
+    )
+    assert res["midState"] is not None
+    assert res["midState"]["open"] is True
+    assert res["midState"]["isRunning"] is True
+    assert "Running 2 tools" in res["midState"]["label"]
+    assert res["midState"]["pendingCount"] == 2
+
+    assert res["traceExists"] is True
+    assert res["traceBeforeBody"] is True
+    assert res["traceOpen"] is False
+    assert res["isRunning"] is False
+    assert res["isDone"] is True
+    assert res["summaryLabel"] == "Used 2 tools · 1.6s"
+    assert res["doneRowCount"] == 2
+    assert res["pendingRowCount"] == 0
+    assert "HDX · Country overview" in res["firstRowHtml"]
+    assert "420ms" in res["firstRowHtml"]
+    assert "Search reports" in res["secondRowHtml"]
+    assert "1.2s" in res["secondRowHtml"]
+
+
+def test_js_tool_trace_premature_eof_clears_pending_and_collapses_completed():
+    res = _run_node_chat_core(
+        """
+        const enc = new TextEncoder();
+        const chunks = [
+          enc.encode('data: {"type":"tool_start","name":"search_reports"}\\n\\n'),
+          enc.encode('data: {"type":"tool_done","name":"search_reports","status":"ok","summary":"2 hits","duration_ms":600}\\n\\n'),
+          enc.encode('data: {"type":"tool_start","name":"hdx_get_country_overview"}\\n\\n'),
+        ];
+        let idx = 0;
+        api = async () => ({
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: async () => idx < chunks.length
+                ? { done: false, value: chunks[idx++] }
+                : { done: true, value: undefined },
+            }),
+          },
+        });
+        chatInput.value = 'check';
+        await sendMessage();
+        const trace = chatDiv.querySelector('details.tool-trace');
+        return {
+          traceExists: !!trace,
+          traceOpen: trace ? trace.open : null,
+          isRunning: trace ? trace.classList.contains('is-running') : null,
+          isDone: trace ? trace.classList.contains('is-done') : null,
+          summaryLabel: trace ? trace.querySelector('.tool-trace-label').textContent : '',
+          pendingRows: chatDiv.querySelectorAll('.tool-ind.pending').length,
+          doneRows: trace ? trace.querySelectorAll('.tool-ind.done').length : 0,
+        };
+        """
+    )
+    assert res["traceExists"] is True
+    assert res["traceOpen"] is False
+    assert res["isRunning"] is False
+    assert res["isDone"] is True
+    assert res["summaryLabel"] == "Checked 1 source · 600ms"
+    assert res["pendingRows"] == 0
+    assert res["doneRows"] == 1
+
+
+def test_tool_start_parallel_calls_with_repeated_index_zero(isolated_chat_env, monkeypatch):
+    """Providers like Gemini may emit distinct call IDs all with index=0."""
+    app, _agent_bp, _helpers = isolated_chat_env
+
+    stream_items = [
+        (
+            SimpleNamespace(
+                content="",
+                tool_call_chunks=[{"id": "call_a", "index": 0, "name": "hdx_get_country_overview"}],
+            ),
+            {"langgraph_node": "llm_call"},
+        ),
+        # Duplicate chunk for call_a must still be suppressed
+        (
+            SimpleNamespace(
+                content="",
+                tool_call_chunks=[{"id": "call_a", "index": 0, "name": "hdx_get_country_overview"}],
+            ),
+            {"langgraph_node": "llm_call"},
+        ),
+        # Second parallel tool call with distinct id but index=0 must NOT be dropped
+        (
+            SimpleNamespace(
+                content="",
+                tool_call_chunks=[{"id": "call_b", "index": 0, "name": "hdx_get_country_overview"}],
+            ),
+            {"langgraph_node": "llm_call"},
+        ),
+        (SimpleNamespace(name="hdx_get_country_overview", content="Sudan."), {"langgraph_node": "tool_node"}),
+        (SimpleNamespace(name="hdx_get_country_overview", content="Syria."), {"langgraph_node": "tool_node"}),
+        (SimpleNamespace(content="Done."), {"langgraph_node": "llm_call"}),
+    ]
+    _patch_fake_agent(monkeypatch, stream_items)
+
+    client = app.test_client()
+    resp = client.post("/api/agent/chat", json={"message": "Compare Sudan and Syria"})
+    assert resp.status_code == 200
+
+    events = _parse_sse(resp.data)
+    tool_starts = [e for e in events if e.get("type") == "tool_start"]
+    assert len(tool_starts) == 2
+    assert [e["name"] for e in tool_starts] == ["hdx_get_country_overview", "hdx_get_country_overview"]
+
+
+def test_stuck_reset_recovers_only_leaked_slot_not_current_turn(isolated_chat_env, monkeypatch):
+    """Auto-resetting a stuck turn must not release the new turn's own semaphore slot."""
+    import agent.model as agent_model
+    import agent.relief_agent as relief_agent
+
+    app, agent_bp, helpers = isolated_chat_env
+
+    sem = threading.BoundedSemaphore(2)
+    monkeypatch.setattr(agent_bp, "_chat_sem", sem)
+
+    # Simulate a leaked prior turn for dev-local: 1 slot held, busy & silent past timeout
+    assert sem.acquire(blocking=False) is True
+    with helpers._user_agent_busy_lock:
+        helpers._user_agent_busy["dev-local"] = True
+        helpers._user_agent_busy_since["dev-local"] = time.time() - (helpers._AGENT_BUSY_TIMEOUT + 60)
+        agent_bp._chat_sem_holders["leaked-tok"] = "dev-local"
+
+    observed_during_stream = {}
+
+    class _InspectingAgent:
+        def stream(self, *args, **kwargs):
+            with helpers._user_agent_busy_lock:
+                observed_during_stream["holders"] = dict(agent_bp._chat_sem_holders)
+                observed_during_stream["sem_value"] = sem._value
+            yield (SimpleNamespace(content="Recovered."), {"langgraph_node": "llm_call"})
+
+    monkeypatch.setattr(agent_model, "build_chat_model", lambda *a, **kw: object())
+    monkeypatch.setattr(relief_agent, "build_agent", lambda *a, **kw: _InspectingAgent())
+
+    client = app.test_client()
+    resp = client.post("/api/agent/chat", json={"message": "After stuck turn"})
+    assert resp.status_code == 200
+    events = _parse_sse(resp.data)
+    assert any(e.get("type") == "done" for e in events)
+
+    # During streaming: leaked-tok was removed, new turn's token was still tracked,
+    # and exactly 1 slot was held (value == 1 out of 2).
+    assert "leaked-tok" not in observed_during_stream["holders"]
+    assert list(observed_during_stream["holders"].values()) == ["dev-local"]
+    assert observed_during_stream["sem_value"] == 1
+
+    # After streaming finishes: holder popped and semaphore back to full capacity (2).
+    assert agent_bp._chat_sem_holders == {}
+    assert sem._value == 2
+
+
+def test_generate_chat_title_failure_does_not_abort_done_event(isolated_chat_env, monkeypatch):
+    app, agent_bp, _helpers = isolated_chat_env
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("title llm timeout")
+
+    monkeypatch.setattr(agent_bp, "_generate_chat_title", _boom)
+    _patch_fake_agent(
+        monkeypatch,
+        [(SimpleNamespace(content="Valid answer."), {"langgraph_node": "llm_call"})],
+    )
+
+    client = app.test_client()
+    resp = client.post("/api/agent/chat", json={"message": "First message"})
+    assert resp.status_code == 200
+
+    events = _parse_sse(resp.data)
+    assert any(e.get("type") == "done" for e in events)
+    assert not any(e.get("type") == "error" for e in events)
+
+
+def test_js_render_obs_footer_clears_leftover_pending_spinners():
+    harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+class ClassList {
+  constructor(str = '') { this._set = new Set(str.split(/\s+/).filter(Boolean)); }
+  add(...cls) { cls.forEach(c => this._set.add(c)); }
+  remove(...cls) { cls.forEach(c => this._set.delete(c)); }
+  contains(c) { return this._set.has(c); }
+  toString() { return Array.from(this._set).join(' '); }
+}
+
+class FakeElement {
+  constructor(tag = 'div') {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.dataset = {};
+    this._classList = new ClassList();
+    this._innerHTML = '';
+    this.scrollTop = 0;
+    this.scrollHeight = 0;
+  }
+  get className() { return this._classList.toString(); }
+  set className(val) { this._classList = new ClassList(String(val || '')); }
+  get classList() { return this._classList; }
+  get innerHTML() { return this._innerHTML; }
+  set innerHTML(val) {
+    this._innerHTML = String(val || '');
+    this.children = [];
+    if (this._innerHTML.includes('class="spin"')) {
+      const sp = new FakeElement('div');
+      sp.className = 'spin';
+      this.appendChild(sp);
+    }
+    if (this._innerHTML.includes('class="obs-llm-tools"')) {
+      const tc = new FakeElement('div');
+      tc.className = 'obs-llm-tools';
+      this.appendChild(tc);
+    }
+  }
+  appendChild(el) { el.parentNode = this; this.children.push(el); return el; }
+  remove() {
+    if (!this.parentNode) return;
+    this.parentNode.children = this.parentNode.children.filter(c => c !== this);
+    this.parentNode = null;
+  }
+  _matches(sel) {
+    const [tagPart, ...clsParts] = sel.split('.');
+    if (tagPart && this.tagName !== tagPart.toUpperCase()) return false;
+    return clsParts.filter(Boolean).every(p => this._classList.contains(p));
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (ch._matches(sel)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const trace = new FakeElement('div');
+const footer = new FakeElement('div');
+const byId = { 'obs-trace': trace, 'obs-footer': footer };
+
+const sandbox = {
+  console,
+  document: {
+    createElement: (tag) => new FakeElement(tag),
+    getElementById: (id) => byId[id] || null,
+    querySelector: () => null,
+  },
+  esc: (s) => String(s ?? ''),
+  fmtTokens: (n) => String(n),
+};
+sandbox.globalThis = sandbox;
+
+const code = fs.readFileSync(process.argv[1], 'utf8');
+vm.createContext(sandbox);
+vm.runInContext(code, sandbox, { filename: 'chat-obs.js' });
+
+vm.runInContext(`
+  addObsLlm(1);
+  addObsStep('hdx_get_country_overview');
+  renderObsFooter({ tools: [{ tool: 'hdx_get_country_overview' }], latency_ms: 500 });
+`, sandbox);
+
+const result = {
+  pendingLlm: trace.querySelectorAll('.obs-llm.pending').length,
+  pendingStep: trace.querySelectorAll('.obs-step.pending').length,
+  spinsLeft: trace.querySelectorAll('.spin').length,
+  doneLlm: trace.querySelectorAll('.obs-llm.done').length,
+  doneStep: trace.querySelectorAll('.obs-step.done').length,
+};
+process.stdout.write(JSON.stringify(result));
+"""
+    proc = subprocess.run(
+        ["node", "-e", harness, str(CHAT_OBS_JS)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    res = json.loads(proc.stdout)
+    assert res["pendingLlm"] == 0
+    assert res["pendingStep"] == 0
+    assert res["spinsLeft"] == 0
+    assert res["doneLlm"] == 1
+    assert res["doneStep"] == 1

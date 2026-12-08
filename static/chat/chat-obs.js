@@ -177,6 +177,21 @@ function obsTraceError(text) {
 }
 
 function renderObsFooter(meta) {
+  const trace = obsEl('obs-trace');
+  if (trace) {
+    trace.querySelectorAll('.obs-llm.pending').forEach((el) => {
+      el.classList.remove('pending');
+      el.classList.add('done');
+      const spin = el.querySelector('.spin');
+      if (spin) spin.remove();
+    });
+    trace.querySelectorAll('.obs-step.pending').forEach((el) => {
+      el.classList.remove('pending');
+      el.classList.add('done');
+      const spin = el.querySelector('.spin');
+      if (spin) spin.remove();
+    });
+  }
   const footer = obsEl('obs-footer');
   if (!footer) return;
   const parts = [];

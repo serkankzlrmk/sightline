@@ -53,6 +53,7 @@ from blueprints.helpers import (
 from config import (
     CHAT_MAX_CONCURRENT,
     CHAT_MODELS,
+    CONTACT_EMAIL,
     CUSTOM_MODELS,
     GUEST_MAX_TOKENS,
     GUEST_MAX_TOOL_CALLS,
@@ -522,7 +523,6 @@ def api_agent_chat():
             resp = guest_preview.set_guest_cookie(resp, guest_id)
         return resp, 503
     with _user_agent_busy_lock:
-        _chat_sem_holders[turn_token] = uid
         # Auto-unlock if the turn went silent beyond the deadline (client
         # disconnected without running generate()'s finally). Recover BOTH the
         # busy flag AND its semaphore slot — an unrecovered slot is a leak
@@ -533,7 +533,7 @@ def api_agent_chat():
             if idle > _AGENT_BUSY_TIMEOUT:
                 logger.warning("Agent busy flag stuck for uid=%s (silent %ds), auto-resetting", uid, int(idle))
                 _user_agent_busy[uid] = False
-                leaked = [t for t, u in _chat_sem_holders.items() if u == uid]
+                leaked = [t for t, u in _chat_sem_holders.items() if u == uid and t != turn_token]
                 for tok in leaked:
                     del _chat_sem_holders[tok]
                 for _ in leaked:
@@ -543,6 +543,8 @@ def api_agent_chat():
                         pass
                 if leaked:
                     logger.warning("Recovered %d leaked chat-semaphore slot(s) for uid=%s", len(leaked), uid)
+
+        _chat_sem_holders[turn_token] = uid
 
         if _user_agent_busy.get(uid, False):
             _log_event(uid, "rate_limit_hit", {"reason": "agent_busy"})
@@ -562,9 +564,21 @@ def api_agent_chat():
                 _log_event(uid, "rate_limit_hit", {"reason": "daily_limit", "limit": rate["limit"]})
                 _chat_sem_holders.pop(turn_token, None)
                 _chat_sem.release()
+                if role == "premium":
+                    limit_msg = (
+                        "You've reached today's daily limit — we'd love to help if you need higher capacity! "
+                        f"Email us at {CONTACT_EMAIL} and share your feedback."
+                    )
+                else:
+                    limit_msg = (
+                        "You've reached today's free limit — we'd love to see you use Sightline even more! "
+                        f"Email us at {CONTACT_EMAIL} to request free premium access and share your feedback."
+                    )
                 return jsonify(
                     {
-                        "error": "Daily message limit reached",
+                        "error": limit_msg,
+                        "code": "daily_limit_reached",
+                        "contact_email": CONTACT_EMAIL,
                         "limit": rate["limit"],
                         "used": rate["used"],
                         "remaining": 0,
@@ -758,15 +772,18 @@ def api_agent_chat():
                                 call_id = getattr(tcc, "id", None)
                                 call_idx = getattr(tcc, "index", None)
                             if name:
-                                call_keys = []
                                 if call_id:
-                                    call_keys.append(("id", call_id))
-                                if call_idx is not None:
-                                    call_keys.append(("idx", call_idx))
-                                if call_keys:
-                                    if any(k in seen_tool_call_keys for k in call_keys):
+                                    id_key = ("id", call_id)
+                                    if id_key in seen_tool_call_keys:
                                         continue
-                                    seen_tool_call_keys.update(call_keys)
+                                    seen_tool_call_keys.add(id_key)
+                                    if call_idx is not None:
+                                        seen_tool_call_keys.add(("idx", call_idx))
+                                elif call_idx is not None:
+                                    idx_key = ("idx", call_idx)
+                                    if idx_key in seen_tool_call_keys:
+                                        continue
+                                    seen_tool_call_keys.add(idx_key)
                                 _tool_start_times.append((name, _time.time()))
                                 yield f"data: {json.dumps({'type': 'tool_start', 'name': name})}\n\n"
 
@@ -888,19 +905,26 @@ def api_agent_chat():
                     except Exception:
                         pass
 
-                # Auto-generate title with LLM after first exchange
-                conn = _chats_db()
-                row = conn.execute("SELECT title FROM chats WHERE id = ?", (chat_id,)).fetchone()
-                conn.close()
-                if row and row["title"] == "New Chat" and not is_guest:
-                    # Title gen follows the BYOK credential when the user's
-                    # provider can serve the model (same policy as memory).
-                    _generate_chat_title(
-                        chat_id,
-                        user_message,
-                        full_response,
-                        credential=secondary_credential(credential),
-                    )
+                # Auto-generate title with LLM after first exchange (best-effort —
+                # never delay or abort the `done` SSE event on title-gen failure).
+                if not is_guest:
+                    try:
+                        conn = _chats_db()
+                        try:
+                            row = conn.execute("SELECT title FROM chats WHERE id = ?", (chat_id,)).fetchone()
+                        finally:
+                            conn.close()
+                        if row and row["title"] == "New Chat":
+                            # Title gen follows the BYOK credential when the user's
+                            # provider can serve the model (same policy as memory).
+                            _generate_chat_title(
+                                chat_id,
+                                user_message,
+                                full_response,
+                                credential=secondary_credential(credential),
+                            )
+                    except Exception:
+                        logger.warning("Auto-title generation failed for chat_id=%s", chat_id, exc_info=True)
             else:
                 turn_status = "empty"
                 # Zero tokens streamed: tell the client instead of a silent

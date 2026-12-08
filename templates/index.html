@@ -546,7 +546,7 @@
         <div class="sitrep-topbar-left">
           <h2 class="sitrep-topbar-title">SITREP</h2>
         </div>
-        <div class="sitrep-topbar-form" id="sitrep-form-bar">
+        <div class="sitrep-topbar-form" id="sitrep-form-bar" style="display:none">
           <select id="inp-country" class="fi">
             <option value="">Select country…</option>
           </select>
@@ -565,6 +565,13 @@
             <input type="checkbox" id="chk-skip-cache">
             Skip cache
           </label>
+        </div>
+        <div class="sitrep-premium-notice" id="sitrep-premium-notice">
+          <span class="sitrep-premium-notice-text">
+            SITREP generation is available for premium &amp; verified humanitarian teams. We&rsquo;d love to enable it for you &mdash; email us at
+            <a href="mailto:{{ contact_email }}?subject=Sightline%20SITREP%20%26%20Premium%20Access">{{ contact_email }}</a>
+            and share your feedback.
+          </span>
         </div>
         <div id="date-range-hint" class="date-range-hint"></div>
         <div id="chunk-preview" class="chunk-preview hidden"></div>

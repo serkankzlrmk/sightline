@@ -133,12 +133,17 @@ def _format_country_overview(
         "national_risk": 3,
     }
 
+    total_checked = 0
+    failed_count = 0
+
     for key, val in overview.items():
         if not hasattr(val, "success"):
             categories[key] = val
             continue
+        total_checked += 1
         if not val.success:
-            categories[key] = {"success": False, "error": str(val.error or "unknown error")[:200]}
+            failed_count += 1
+            categories[key] = {"status": "error", "error": str(val.error or "unknown error")[:200]}
             continue
 
         rows = val.data or []
@@ -224,6 +229,9 @@ def _format_country_overview(
         "summary": summary,
         "categories": categories,
     }
+    if total_checked > 0 and failed_count == total_checked:
+        payload["success"] = False
+        payload["error"] = f"All {total_checked} HDX overview categories failed for {iso3}"
 
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
     if len(encoded) <= max_chars:

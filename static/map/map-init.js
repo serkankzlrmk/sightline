@@ -288,11 +288,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Prevent sidebar clicks from collapsing
-  const sidebarEl = document.getElementById('sidebar-nav');
-  if (sidebarEl) {
-    sidebarEl.addEventListener('click', (e) => e.stopPropagation());
-  }
+  // Note: #sidebar-nav is a DOM sibling of .main (not a descendant), so clicks
+  // inside the sidebar do not trigger mainEl's outside-click collapse and must
+  // keep bubbling to document for delegated handlers (e.g. [data-action="google-signin"]).
 
   // Tab buttons — double-click any tab to toggle sidebar
   let lastTabClickTime = 0;
@@ -690,7 +688,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const role = window.__userRole || 'free';
       const isPremium = role === 'premium' || role === 'admin';
       const sitrepFormBar = document.getElementById('sitrep-form-bar');
+      const sitrepPremiumNotice = document.getElementById('sitrep-premium-notice');
       if (sitrepFormBar) sitrepFormBar.style.display = isPremium ? '' : 'none';
+      if (sitrepPremiumNotice) sitrepPremiumNotice.style.display = isPremium ? 'none' : '';
     }
     updateUploadBtnVisibility();
   }
