@@ -514,31 +514,172 @@ body.guest-mode .chat-main.welcome-mode .chat-topbar {
   box-shadow: none;
 }
 
-/* Tool indicator — pill style */
-.tool-ind {
-  display: inline-flex; align-items: center; gap: 10px;
-  padding: 10px 16px;
-  background: var(--surface);
+/* Collapsible research trace — Claude / ChatGPT-style tool chain */
+.tool-trace {
+  margin: 2px 0 10px;
+  max-width: 72ch;
+  width: fit-content;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-xs);
+  transition: border-color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
+}
+.tool-trace[open] {
+  width: 100%;
+}
+.tool-trace:hover {
+  border-color: rgba(0,0,0,.14);
+  background: var(--surface);
+}
+.tool-trace.is-running {
+  border-color: rgba(var(--primary-rgb), .24);
+  background: linear-gradient(180deg, var(--primary-light), var(--surface));
+}
+.tool-trace-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  border-radius: var(--radius);
+  letter-spacing: -.01em;
+}
+.tool-trace-summary::-webkit-details-marker {
+  display: none;
+}
+.tool-trace-summary:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+.tool-trace-indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-muted);
+}
+.tool-trace.is-running .tool-trace-indicator {
+  background: var(--primary);
+  box-shadow: 0 0 0 0 rgba(var(--primary-rgb), .45);
+  animation: toolTracePulse 1.5s ease-out infinite;
+}
+.tool-trace.is-done .tool-trace-indicator {
+  background: var(--green);
+}
+.tool-trace.is-done.has-errors .tool-trace-indicator {
+  background: var(--amber);
+}
+@keyframes toolTracePulse {
+  0% { box-shadow: 0 0 0 0 rgba(var(--primary-rgb), .45); }
+  70% { box-shadow: 0 0 0 6px rgba(var(--primary-rgb), 0); }
+  100% { box-shadow: 0 0 0 0 rgba(var(--primary-rgb), 0); }
+}
+.tool-trace-label {
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+.tool-trace.is-running .tool-trace-label {
+  color: var(--text);
+}
+.tool-trace-chevron {
+  margin-left: auto;
+  padding-left: 6px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--transition-fast), color var(--transition-fast);
+}
+.tool-trace[open] .tool-trace-chevron {
+  transform: rotate(90deg);
+  color: var(--text-secondary);
+}
+.tool-trace-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 10px 8px;
+  border-top: 1px solid var(--border-light);
+}
+
+/* Tool indicator — compact row inside .tool-trace-body (and standalone fallback) */
+.tool-ind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: var(--radius-xs);
   font-size: 12px;
   color: var(--text-secondary);
   font-weight: 500;
-  box-shadow: var(--shadow-xs);
-  margin: 4px 0;
-  width: fit-content;
+  width: 100%;
+  background: transparent;
+  transition: background var(--transition-fast);
+}
+.tool-ind:hover {
+  background: var(--hover-bg);
 }
 .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--blue); border-radius: 50%; animation: spin .7s linear infinite; }
+.tool-ind .spin { width: 12px; height: 12px; border-width: 1.75px; flex-shrink: 0; }
 .spin-lg { width: 16px; height: 16px; border-width: 2px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* Tool indicator — completed / error states */
-.tool-ind.done { border-color: var(--border); }
-.tool-ind.done .tool-status { color: var(--green); font-weight: 700; }
-.tool-ind.error { border-color: var(--red-light); background: var(--red-light); }
-.tool-ind.error .tool-status { color: var(--red); font-weight: 700; }
-.tool-ind .tool-summary { color: var(--text-muted); font-weight: 400; }
-.tool-ind .tool-ind-label { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tool-ind .tool-ind-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.tool-ind .tool-ind-name {
+  font-weight: 500;
+  color: var(--text);
+}
+.tool-ind .tool-ind-state {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+.tool-ind .tool-status {
+  font-size: 11px;
+  font-weight: 700;
+  width: 14px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.tool-ind.done .tool-status { color: var(--green-dark); }
+.tool-ind.error { background: var(--red-light); }
+.tool-ind.error .tool-status { color: var(--red-dark); }
+.tool-ind .tool-summary {
+  color: var(--text-muted);
+  font-weight: 400;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 36ch;
+}
+.tool-ind .tool-dur {
+  margin-left: auto;
+  font-family: 'JetBrains Mono', 'SF Mono', monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-trace.is-running .tool-trace-indicator { animation: none; }
+  .tool-trace-chevron { transition: none; }
+}
 
 /* Telemetry footer — token / cost / latency summary under assistant reply */
 .tele-footer {
@@ -644,17 +785,20 @@ body.guest-mode .chat-main.welcome-mode .chat-topbar {
 }
 .rate-limit-msg-body {
   font-size: 13px; color: var(--text-secondary);
+  line-height: 1.5;
   margin-bottom: 6px;
+}
+.rate-limit-msg-body a,
+.rate-limit-msg-contact a {
+  color: var(--primary); text-decoration: none;
+  font-weight: 600;
+}
+.rate-limit-msg-body a:hover,
+.rate-limit-msg-contact a:hover {
+  text-decoration: underline;
 }
 .rate-limit-msg-contact {
   font-size: 13px; color: var(--text-muted);
-}
-.rate-limit-msg-contact a {
-  color: var(--blue); text-decoration: none;
-  font-weight: 500;
-}
-.rate-limit-msg-contact a:hover {
-  text-decoration: underline;
 }
 
 body.auth-locked .chat-input-wrap {

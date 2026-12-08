@@ -275,6 +275,7 @@ class FakeElement {
     this.scrollTop = 0;
     this.scrollHeight = 0;
     this.attributes = {};
+    this.open = false;
   }
   get className() { return this._classList.toString(); }
   set className(val) { this._classList = new ClassList(String(val || '')); }
@@ -305,6 +306,16 @@ class FakeElement {
     this.children.push(el);
     return el;
   }
+  insertBefore(el, ref) {
+    el.parentNode = this;
+    const idx = this.children.indexOf(ref);
+    if (idx === -1) {
+      this.children.push(el);
+    } else {
+      this.children.splice(idx, 0, el);
+    }
+    return el;
+  }
   remove() {
     if (!this.parentNode) return;
     this.parentNode.children = this.parentNode.children.filter(c => c !== this);
@@ -322,8 +333,9 @@ class FakeElement {
     return null;
   }
   _matches(sel) {
-    const parts = sel.split('.').filter(Boolean);
-    return parts.every(p => this._classList.contains(p));
+    const [tagPart, ...clsParts] = sel.split('.');
+    if (tagPart && this.tagName !== tagPart.toUpperCase()) return false;
+    return clsParts.filter(Boolean).every(p => this._classList.contains(p));
   }
   querySelectorAll(sel) {
     const out = [];
@@ -535,6 +547,128 @@ def test_js_send_message_flushes_trailing_buffer_without_newline():
     assert res["obsFootersCount"] == 1
 
 
+def test_js_tool_trace_created_on_tool_start_and_collapses_on_done():
+    res = _run_node_chat_core(
+        """
+        const enc = new TextEncoder();
+        const chunks = [
+          enc.encode('data: {"type":"tool_start","name":"hdx_get_country_overview"}\\n\\n'),
+          enc.encode('data: {"type":"tool_start","name":"search_reports"}\\n\\n'),
+          enc.encode('data: {"type":"tool_done","name":"hdx_get_country_overview","status":"ok","summary":"Sudan","duration_ms":420}\\n\\n'),
+          enc.encode('data: {"type":"tool_done","name":"search_reports","status":"ok","summary":"3 reports","duration_ms":1200}\\n\\n'),
+          enc.encode('data: {"type":"token","text":"Here is the answer."}\\n\\n'),
+          enc.encode('data: {"type":"done","iterations":2}\\n\\n'),
+        ];
+        let idx = 0;
+        let midState = null;
+        api = async () => ({
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: async () => {
+                if (idx === 2) {
+                  const t = chatDiv.querySelector('details.tool-trace');
+                  midState = t ? {
+                    open: t.open,
+                    isRunning: t.classList.contains('is-running'),
+                    label: t.querySelector('.tool-trace-label').textContent,
+                    pendingCount: t.querySelectorAll('.tool-ind.pending').length,
+                  } : null;
+                }
+                return idx < chunks.length
+                  ? { done: false, value: chunks[idx++] }
+                  : { done: true, value: undefined };
+              },
+            }),
+          },
+        });
+        chatInput.value = 'Sudan update';
+        await sendMessage();
+        const trace = chatDiv.querySelector('details.tool-trace');
+        const msgWrap = trace ? trace.parentNode : null;
+        const bodyIdx = msgWrap ? msgWrap.children.findIndex(c => c.classList.contains('msg-body')) : -1;
+        const traceIdx = msgWrap ? msgWrap.children.indexOf(trace) : -1;
+        const rows = trace ? trace.querySelectorAll('.tool-ind.done') : [];
+        return {
+          midState,
+          traceExists: !!trace,
+          traceBeforeBody: traceIdx !== -1 && bodyIdx !== -1 && traceIdx < bodyIdx,
+          traceOpen: trace ? trace.open : null,
+          isRunning: trace ? trace.classList.contains('is-running') : null,
+          isDone: trace ? trace.classList.contains('is-done') : null,
+          summaryLabel: trace ? trace.querySelector('.tool-trace-label').textContent : '',
+          doneRowCount: rows.length,
+          pendingRowCount: chatDiv.querySelectorAll('.tool-ind.pending').length,
+          firstRowHtml: rows[0] ? rows[0].querySelector('.tool-ind-label').innerHTML : '',
+          secondRowHtml: rows[1] ? rows[1].querySelector('.tool-ind-label').innerHTML : '',
+        };
+        """
+    )
+    assert res["midState"] is not None
+    assert res["midState"]["open"] is True
+    assert res["midState"]["isRunning"] is True
+    assert "Running 2 tools" in res["midState"]["label"]
+    assert res["midState"]["pendingCount"] == 2
+
+    assert res["traceExists"] is True
+    assert res["traceBeforeBody"] is True
+    assert res["traceOpen"] is False
+    assert res["isRunning"] is False
+    assert res["isDone"] is True
+    assert res["summaryLabel"] == "Used 2 tools · 1.6s"
+    assert res["doneRowCount"] == 2
+    assert res["pendingRowCount"] == 0
+    assert "HDX · Country overview" in res["firstRowHtml"]
+    assert "420ms" in res["firstRowHtml"]
+    assert "Search reports" in res["secondRowHtml"]
+    assert "1.2s" in res["secondRowHtml"]
+
+
+def test_js_tool_trace_premature_eof_clears_pending_and_collapses_completed():
+    res = _run_node_chat_core(
+        """
+        const enc = new TextEncoder();
+        const chunks = [
+          enc.encode('data: {"type":"tool_start","name":"search_reports"}\\n\\n'),
+          enc.encode('data: {"type":"tool_done","name":"search_reports","status":"ok","summary":"2 hits","duration_ms":600}\\n\\n'),
+          enc.encode('data: {"type":"tool_start","name":"hdx_get_country_overview"}\\n\\n'),
+        ];
+        let idx = 0;
+        api = async () => ({
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: async () => idx < chunks.length
+                ? { done: false, value: chunks[idx++] }
+                : { done: true, value: undefined },
+            }),
+          },
+        });
+        chatInput.value = 'check';
+        await sendMessage();
+        const trace = chatDiv.querySelector('details.tool-trace');
+        return {
+          traceExists: !!trace,
+          traceOpen: trace ? trace.open : null,
+          isRunning: trace ? trace.classList.contains('is-running') : null,
+          isDone: trace ? trace.classList.contains('is-done') : null,
+          summaryLabel: trace ? trace.querySelector('.tool-trace-label').textContent : '',
+          pendingRows: chatDiv.querySelectorAll('.tool-ind.pending').length,
+          doneRows: trace ? trace.querySelectorAll('.tool-ind.done').length : 0,
+        };
+        """
+    )
+    assert res["traceExists"] is True
+    assert res["traceOpen"] is False
+    assert res["isRunning"] is False
+    assert res["isDone"] is True
+    assert res["summaryLabel"] == "Checked 1 source · 600ms"
+    assert res["pendingRows"] == 0
+    assert res["doneRows"] == 1
+
+
 def test_tool_start_parallel_calls_with_repeated_index_zero(isolated_chat_env, monkeypatch):
     """Providers like Gemini may emit distinct call IDs all with index=0."""
     app, _agent_bp, _helpers = isolated_chat_env
@@ -695,8 +829,9 @@ class FakeElement {
     this.parentNode = null;
   }
   _matches(sel) {
-    const parts = sel.split('.').filter(Boolean);
-    return parts.every(p => this._classList.contains(p));
+    const [tagPart, ...clsParts] = sel.split('.');
+    if (tagPart && this.tagName !== tagPart.toUpperCase()) return false;
+    return clsParts.filter(Boolean).every(p => this._classList.contains(p));
   }
   querySelectorAll(sel) {
     const out = [];

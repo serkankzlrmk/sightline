@@ -215,44 +215,242 @@ async function submitChatFeedback(btn) {
 }
 window.submitChatFeedback = submitChatFeedback;
 
-function addToolInd(name) {
-  let center = chatDiv.querySelector('.chat-center');
-  if (!center) {
-    center = document.createElement('div');
-    center.className = 'chat-center';
-    chatDiv.appendChild(center);
+const _TOOL_ACRONYMS = {
+  hdx: 'HDX',
+  who: 'WHO',
+  unhcr: 'UNHCR',
+  acled: 'ACLED',
+  gdacs: 'GDACS',
+  giews: 'GIEWS',
+  ipc: 'IPC',
+  sql: 'SQL',
+  kb: 'KB',
+  mcp: 'MCP',
+  api: 'API',
+  id: 'ID',
+  un: 'UN',
+  reliefweb: 'ReliefWeb',
+  worldbank: 'World Bank',
+};
+
+const _TOOL_SOURCE_PREFIXES = new Set([
+  'hdx', 'reliefweb', 'acled', 'gdacs', 'worldbank', 'giews', 'unhcr', 'ipc', 'weather', 'news',
+]);
+
+function formatToolLabel(name) {
+  const raw = String(name || '').trim();
+  if (!raw) return 'Tool';
+  const parts = raw.split(/[_-]+/).filter(Boolean);
+  if (!parts.length) return raw;
+  const firstLower = parts[0].toLowerCase();
+  if (_TOOL_SOURCE_PREFIXES.has(firstLower) && parts.length > 1) {
+    const prefix = _TOOL_ACRONYMS[firstLower] || (parts[0][0].toUpperCase() + parts[0].slice(1));
+    let rest = parts.slice(1);
+    if (rest.length > 1 && rest[0].toLowerCase() === 'get') {
+      rest = rest.slice(1);
+    }
+    const formattedRest = rest.map((word, idx) => {
+      const lower = word.toLowerCase();
+      if (_TOOL_ACRONYMS[lower]) return _TOOL_ACRONYMS[lower];
+      return idx === 0 ? (lower[0].toUpperCase() + lower.slice(1)) : lower;
+    }).join(' ');
+    return `${prefix} · ${formattedRest}`;
   }
+  return parts.map((word, idx) => {
+    const lower = word.toLowerCase();
+    if (_TOOL_ACRONYMS[lower]) return _TOOL_ACRONYMS[lower];
+    return idx === 0 ? (lower[0].toUpperCase() + lower.slice(1)) : lower;
+  }).join(' ');
+}
+
+function formatToolDuration(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1000) return `${Math.round(n)}ms`;
+  return `${(n / 1000).toFixed(1)}s`;
+}
+
+function ensureToolTrace() {
+  let trace = chatState.currentToolTrace;
+  if (trace && trace.parentNode) return trace;
+
+  // Fallback for standalone calls outside sendMessage()
+  if (!chatState.currentAiEl) {
+    const existing = chatDiv.querySelector('.tool-trace.is-running');
+    if (existing) {
+      chatState.currentToolTrace = existing;
+      return existing;
+    }
+  }
+
+  trace = document.createElement('details');
+  trace.className = 'tool-trace is-running';
+  trace.open = true;
+  trace.dataset.startedAt = String(Date.now());
+
+  const summary = document.createElement('summary');
+  summary.className = 'tool-trace-summary';
+
+  const indicator = document.createElement('span');
+  indicator.className = 'tool-trace-indicator';
+  indicator.setAttribute('aria-hidden', 'true');
+
+  const label = document.createElement('span');
+  label.className = 'tool-trace-label';
+  label.textContent = 'Gathering evidence…';
+
+  const chevron = document.createElement('span');
+  chevron.className = 'tool-trace-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.textContent = '▸';
+
+  summary.appendChild(indicator);
+  summary.appendChild(label);
+  summary.appendChild(chevron);
+
+  const body = document.createElement('div');
+  body.className = 'tool-trace-body';
+
+  trace.appendChild(summary);
+  trace.appendChild(body);
+
+  if (chatState.currentAiEl && chatState.currentAiEl.parentNode) {
+    const msgWrap = chatState.currentAiEl.parentNode;
+    if (typeof msgWrap.insertBefore === 'function') {
+      msgWrap.insertBefore(trace, chatState.currentAiEl);
+    } else {
+      msgWrap.appendChild(trace);
+    }
+  } else {
+    let center = chatDiv.querySelector('.chat-center');
+    if (!center) {
+      center = document.createElement('div');
+      center.className = 'chat-center';
+      chatDiv.appendChild(center);
+    }
+    center.appendChild(trace);
+  }
+
+  chatState.currentToolTrace = trace;
+  return trace;
+}
+
+function updateToolTraceSummary(trace, isFinal) {
+  if (!trace) return;
+  const label = trace.querySelector('.tool-trace-label');
+  if (!label) return;
+  const pendingRows = trace.querySelectorAll('.tool-ind.pending');
+  const doneRows = trace.querySelectorAll('.tool-ind.done');
+  const errorRows = trace.querySelectorAll('.tool-ind.error');
+  const pendingCount = pendingRows.length;
+  const doneCount = doneRows.length;
+  const totalCount = pendingCount + doneCount;
+
+  if (!isFinal) {
+    if (pendingCount > 1) {
+      label.textContent = `Running ${pendingCount} tools…`;
+    } else if (pendingCount === 1 && doneCount === 0) {
+      label.textContent = 'Gathering evidence…';
+    } else if (pendingCount === 1) {
+      label.textContent = `Gathering evidence (${totalCount} tools)…`;
+    } else if (doneCount > 0) {
+      label.textContent = 'Synthesizing answer…';
+    } else {
+      label.textContent = 'Gathering evidence…';
+    }
+    return;
+  }
+
+  let totalMs = 0;
+  for (const row of doneRows) {
+    const d = Number(row.dataset.durationMs);
+    if (Number.isFinite(d) && d > 0) totalMs += d;
+  }
+  if (totalMs <= 0 && trace.dataset.startedAt) {
+    const elapsed = Date.now() - Number(trace.dataset.startedAt);
+    if (Number.isFinite(elapsed) && elapsed > 0) totalMs = elapsed;
+  }
+
+  const dur = formatToolDuration(totalMs);
+  const countText = doneCount === 1 ? 'Checked 1 source' : `Used ${doneCount} tools`;
+  const errText = errorRows.length > 0 ? ` · ${errorRows.length} failed` : '';
+  const durText = dur ? ` · ${dur}` : '';
+  label.textContent = `${countText}${errText}${durText}`;
+  trace.classList.toggle('has-errors', errorRows.length > 0);
+}
+
+function finalizeToolTrace(trace) {
+  const target = trace || chatState.currentToolTrace;
+  if (!target) return;
+  const hadPending = target.querySelectorAll('.tool-ind.pending').length > 0;
+  target.querySelectorAll('.tool-ind.pending').forEach(e => e.remove());
+  const remaining = target.querySelectorAll('.tool-ind.done');
+  if (!remaining.length) {
+    target.remove();
+    if (chatState.currentToolTrace === target) chatState.currentToolTrace = null;
+    return;
+  }
+  const alreadyDone = target.classList.contains('is-done') && !target.classList.contains('is-running');
+  target.classList.remove('is-running');
+  target.classList.add('is-done');
+  if (!alreadyDone || hadPending) {
+    target.open = false;
+  }
+  updateToolTraceSummary(target, true);
+}
+
+function addToolInd(name) {
+  const trace = ensureToolTrace();
+  if (trace.classList.contains('is-done')) {
+    trace.classList.remove('is-done');
+    trace.classList.add('is-running');
+    trace.open = true;
+  }
+  const body = trace.querySelector('.tool-trace-body') || trace;
   const el = document.createElement('div');
   el.className = 'tool-ind pending';
   el.dataset.toolName = name;
-  el.innerHTML = `<div class="spin"></div><span class="tool-ind-label"><strong>${esc(name)}</strong> running...</span>`;
-  center.appendChild(el);
+  el.innerHTML = `<div class="spin"></div><span class="tool-ind-label"><strong class="tool-ind-name">${esc(formatToolLabel(name))}</strong><span class="tool-ind-state">running…</span></span>`;
+  body.appendChild(el);
+  updateToolTraceSummary(trace, false);
   chatDiv.scrollTop = chatDiv.scrollHeight;
   return el;
 }
 
 function finalizeToolInd(name, data) {
-  const inds = chatDiv.querySelectorAll('.tool-ind.pending');
+  const scope = chatState.currentToolTrace || chatDiv;
+  const inds = scope.querySelectorAll('.tool-ind.pending');
   for (const ind of inds) {
     if (ind.dataset.toolName !== name) continue;
     ind.classList.remove('pending');
     ind.classList.add('done');
-    if (data && data.status === 'error') ind.classList.add('error');
+    const isErr = !!(data && data.status === 'error');
+    if (isErr) ind.classList.add('error');
+    if (data && data.duration_ms != null) {
+      ind.dataset.durationMs = String(data.duration_ms);
+    }
     const label = ind.querySelector('.tool-ind-label');
     const spin = ind.querySelector('.spin');
     if (spin) spin.remove();
     const summary = (data && data.summary) || '';
-    const dur = (data && data.duration_ms) ? ` · ${(data.duration_ms / 1000).toFixed(1)}s` : '';
-    const mark = (data && data.status === 'error') ? '✗' : '✓';
+    const dur = formatToolDuration(data && data.duration_ms);
+    const mark = isErr ? '✗' : '✓';
     if (label) {
-      label.innerHTML = `<strong>${esc(name)}</strong> <span class="tool-status">${mark}</span>${summary ? ` <span class="tool-summary">${esc(summary)}</span>` : ''}${dur}`;
+      label.innerHTML = `<span class="tool-status" aria-hidden="true">${mark}</span><strong class="tool-ind-name">${esc(formatToolLabel(name))}</strong>${summary ? `<span class="tool-summary">${esc(summary)}</span>` : ''}${dur ? `<span class="tool-dur">${esc(dur)}</span>` : ''}`;
     }
+    const trace = ind.closest('.tool-trace') || chatState.currentToolTrace;
+    if (trace) updateToolTraceSummary(trace, false);
     return;
   }
 }
 
 function clearToolInds() {
-  chatDiv.querySelectorAll('.tool-ind').forEach(e => e.remove());
+  chatDiv.querySelectorAll('.tool-ind.pending').forEach(e => e.remove());
+  if (chatState.currentToolTrace) {
+    finalizeToolTrace(chatState.currentToolTrace);
+  } else {
+    chatDiv.querySelectorAll('.tool-trace.is-running').forEach(t => finalizeToolTrace(t));
+  }
 }
 
 function fmtTokens(n) {
@@ -309,7 +507,7 @@ function sendQuickPrompt(text) {
   const rl = window.__rateLimit;
   const role = window.__userRole || 'free';
   if (rl && rl.remaining <= 0 && role !== 'admin') {
-    toast('Daily message limit reached. Upgrade to Premium for unlimited access.', 'warning');
+    toast(`You've reached today's free limit — email us at ${ADMIN_EMAIL} to request free premium access and share your feedback.`, 'warning');
     return;
   }
   chatInput.value = text;
@@ -357,6 +555,7 @@ async function sendMessage() {
   chatState.currentAiEl = addMsg('assistant',
     '<div class="typing-dots"><span></span><span></span><span></span></div>');
   chatState.currentAiText = '';
+  chatState.currentToolTrace = null;
 
   try {
     const body = { message: text, model: chatState.selectedModel, mode: chatState.mode };
@@ -388,10 +587,27 @@ async function sendMessage() {
     }
 
     if (resp.status === 429) {
+      let isDailyLimit = false;
       try {
         const errData = await resp.json();
         if (errData.remaining === 0) {
-          chatState.currentAiEl.innerHTML = `<div class="rate-limit-msg"><div class="rate-limit-msg-title">Daily message limit reached (${errData.used}/${errData.limit})</div><div class="rate-limit-msg-body">Upgrade to Premium for unlimited access.</div><div class="rate-limit-msg-contact">Contact: <a href="mailto:${ADMIN_EMAIL}">${ADMIN_EMAIL}</a></div></div>`;
+          isDailyLimit = true;
+          const rawEmail = String(errData.contact_email || ADMIN_EMAIL || 'support@sightlinehumanitarian.com').trim();
+          const contactEmail = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(rawEmail)
+            ? rawEmail
+            : 'support@sightlinehumanitarian.com';
+          const mailtoHref = `mailto:${contactEmail}?subject=Sightline%20Premium%20Access%20%26%20Feedback`;
+          const usedNum = Number.isFinite(Number(errData.used)) ? Number(errData.used) : 0;
+          const limitNum = Number.isFinite(Number(errData.limit)) ? Number(errData.limit) : 0;
+          const countSuffix = limitNum > 0 ? ` (${usedNum}/${limitNum})` : '';
+          chatState.currentAiEl.innerHTML =
+            `<div class="rate-limit-msg">` +
+              `<div class="rate-limit-msg-title">You\u2019ve reached today\u2019s free limit${esc(countSuffix)}</div>` +
+              `<div class="rate-limit-msg-body">We\u2019d love to see you use Sightline even more! Email us at ` +
+                `<a href="${esc(mailtoHref)}">${esc(contactEmail)}</a> ` +
+                `to request free premium access and share your feedback.` +
+              `</div>` +
+            `</div>`;
           updateChatRateUI(errData);
         } else {
           chatState.currentAiEl.innerHTML = '<span class="msg-warn">Agent is busy, please wait.</span>';
@@ -400,8 +616,8 @@ async function sendMessage() {
       } catch {
         chatState.currentAiEl.innerHTML = '<span class="msg-warn">Agent is busy, please wait.</span>';
       }
-      // Show a retry button so the user can re-send the message
-      if (text) {
+      // Show a retry button only for transient busy 429s, not exhausted daily quota
+      if (text && !isDailyLimit) {
         const retryEl = document.createElement('button');
         retryEl.className = 'btn btn-sm btn-retry';
         retryEl.textContent = 'Retry';
@@ -453,7 +669,13 @@ async function sendMessage() {
       try { evt = JSON.parse(line.slice(6)); } catch { return; }
 
       if (evt.type === 'token') {
-        if (!chatState.currentAiText) chatState.currentAiEl.innerHTML = '';
+        if (!chatState.currentAiText) {
+          chatState.currentAiEl.innerHTML = '';
+          if (chatState.currentToolTrace && chatState.currentToolTrace.classList.contains('is-running') &&
+              chatState.currentToolTrace.querySelectorAll('.tool-ind.pending').length === 0) {
+            finalizeToolTrace(chatState.currentToolTrace);
+          }
+        }
         chatState.currentAiText += evt.text;
         chatState.currentAiEl.innerHTML = sanitizeHtml(md(chatState.currentAiText));
         chatDiv.scrollTop = chatDiv.scrollHeight;
@@ -485,8 +707,11 @@ async function sendMessage() {
         if (typeof obsTraceError === 'function') obsTraceError(evt.text);
       } else if (evt.type === 'done') {
         receivedTerminal = true;
-        // Drop any tool indicator that never got a matching tool_done
+        // Drop any tool indicator that never got a matching tool_done and collapse the trace
         chatDiv.querySelectorAll('.tool-ind.pending').forEach(e => e.remove());
+        if (chatState.currentToolTrace) {
+          finalizeToolTrace(chatState.currentToolTrace);
+        }
         if (!chatState.currentAiText) chatState.currentAiEl.innerHTML = '<span class="msg-placeholder">…</span>';
         const footer = renderTeleFooter(evt);
         if (footer) chatState.currentAiEl.insertAdjacentHTML('beforeend', footer);
@@ -532,7 +757,7 @@ async function sendMessage() {
     }
 
     if (!receivedTerminal) {
-      chatDiv.querySelectorAll('.tool-ind.pending').forEach(e => e.remove());
+      clearToolInds();
       const interruptedMsg = 'Stream interrupted before the answer finished. Please try again.';
       if (typeof obsTraceError === 'function') obsTraceError(interruptedMsg);
       if (!chatState.currentAiText && chatState.currentAiEl) {
@@ -557,12 +782,13 @@ async function sendMessage() {
     clearToolInds();
     if (typeof obsTraceError === 'function') obsTraceError(err.message);
   } finally {
-    chatDiv.querySelectorAll('.tool-ind.pending').forEach(e => e.remove());
+    clearToolInds();
     chatState.isStreaming = false;
     sendBtn.disabled = false;
     sendBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 2L11 13"/><path d="M22 2L15 22 11 13 2 9l20-7z"/></svg>';
     busyDot.classList.remove('visible');
     chatState.currentAiEl = null;
+    chatState.currentToolTrace = null;
     chatDiv.scrollTop = chatDiv.scrollHeight;
     if (typeof getIdToken === 'function' && getIdToken()) {
       // Only update sidebar for signed-in users — guests have no server chat list.
@@ -590,7 +816,7 @@ function lockChatInput() {
   }
   // Rate limit exhausted — lock input
   chatInput.disabled = true;
-  chatInput.placeholder = 'Daily limit reached';
+  chatInput.placeholder = `Daily limit reached — email ${ADMIN_EMAIL} for free premium access`;
   document.querySelectorAll('.quick-prompt-btn').forEach(b => b.disabled = true);
 }
 

@@ -690,7 +690,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const role = window.__userRole || 'free';
       const isPremium = role === 'premium' || role === 'admin';
       const sitrepFormBar = document.getElementById('sitrep-form-bar');
+      const sitrepPremiumNotice = document.getElementById('sitrep-premium-notice');
       if (sitrepFormBar) sitrepFormBar.style.display = isPremium ? '' : 'none';
+      if (sitrepPremiumNotice) sitrepPremiumNotice.style.display = isPremium ? 'none' : '';
     }
     updateUploadBtnVisibility();
   }

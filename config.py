@@ -600,7 +600,7 @@ R2_BACKUP_RETENTION_DAYS: int = int(os.getenv("R2_BACKUP_RETENTION_DAYS", "30"))
 DESKTOP_MODE: bool = os.getenv("DESKTOP_MODE", "false").lower() == "true"
 
 # Public contact email shown in the frontend (rate-limit messages, etc.)
-CONTACT_EMAIL: str = os.getenv("CONTACT_EMAIL", "support@sightline.ai")
+CONTACT_EMAIL: str = os.getenv("CONTACT_EMAIL", "support@sightlinehumanitarian.com")
 
 # Connect page: marketplace listing state per assistant ("none" | "review" | "live")
 CONNECT_CHATGPT_LISTING: str = os.getenv("CONNECT_CHATGPT_LISTING", "review").strip().lower()

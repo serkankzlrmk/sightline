@@ -53,6 +53,7 @@ from blueprints.helpers import (
 from config import (
     CHAT_MAX_CONCURRENT,
     CHAT_MODELS,
+    CONTACT_EMAIL,
     CUSTOM_MODELS,
     GUEST_MAX_TOKENS,
     GUEST_MAX_TOOL_CALLS,
@@ -563,9 +564,21 @@ def api_agent_chat():
                 _log_event(uid, "rate_limit_hit", {"reason": "daily_limit", "limit": rate["limit"]})
                 _chat_sem_holders.pop(turn_token, None)
                 _chat_sem.release()
+                if role == "premium":
+                    limit_msg = (
+                        "You've reached today's daily limit — we'd love to help if you need higher capacity! "
+                        f"Email us at {CONTACT_EMAIL} and share your feedback."
+                    )
+                else:
+                    limit_msg = (
+                        "You've reached today's free limit — we'd love to see you use Sightline even more! "
+                        f"Email us at {CONTACT_EMAIL} to request free premium access and share your feedback."
+                    )
                 return jsonify(
                     {
-                        "error": "Daily message limit reached",
+                        "error": limit_msg,
+                        "code": "daily_limit_reached",
+                        "contact_email": CONTACT_EMAIL,
                         "limit": rate["limit"],
                         "used": rate["used"],
                         "remaining": 0,

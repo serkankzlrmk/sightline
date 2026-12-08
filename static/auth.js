@@ -319,9 +319,11 @@ function updateVisibility() {
   const isAdmin = role === "admin";
   const isPremium = role === "premium" || isAdmin;
 
-  // SITREP run form: visible for premium + admin
+  // SITREP run form: visible for premium + admin; warm email notice for non-premium
   const sitrepFormBar = document.getElementById("sitrep-form-bar");
+  const sitrepPremiumNotice = document.getElementById("sitrep-premium-notice");
   if (sitrepFormBar) sitrepFormBar.style.display = isPremium ? "" : "none";
+  if (sitrepPremiumNotice) sitrepPremiumNotice.style.display = isPremium ? "none" : "";
 
   // PDF upload button: admin only
   const uploadBtn = document.getElementById("btn-upload-pdf");

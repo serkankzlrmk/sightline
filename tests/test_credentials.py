@@ -347,7 +347,11 @@ def test_chat_quota_enforced_without_credential(chat_env, client, monkeypatch):
     monkeypatch.setattr(agent_bp, "resolve_credential", lambda uid: None)
     resp = client.post("/api/agent/chat", json={"message": "hi", "model": "flash"})
     assert resp.status_code == 429
-    assert resp.get_json()["error"] == "Daily message limit reached"
+    body = resp.get_json()
+    assert body["code"] == "daily_limit_reached"
+    assert body["remaining"] == 0
+    assert "support@sightlinehumanitarian.com" in body["error"]
+    assert "free limit" in body["error"].lower()
 
 
 def test_chat_byok_model_fallback(chat_env, client, monkeypatch):

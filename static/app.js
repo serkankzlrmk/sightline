@@ -7,7 +7,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 // ── Constants ──────────────────────────────────────────────────────────────
-const ADMIN_EMAIL = document.querySelector('meta[name="contact-email"]')?.content || 'support@sightline.ai';
+const ADMIN_EMAIL = document.querySelector('meta[name="contact-email"]')?.content || 'support@sightlinehumanitarian.com';
 const TAB_NAMES = ['crisis-map', 'agent', 'sitrep', 'bulletin', 'db', 'admin'];
 const DEFAULT_MODEL = 'flash';
 const CHAT_MODELS = {
@@ -206,15 +206,20 @@ function switchTab(name) {
   const main = document.querySelector('.main');
   const hamburger = document.getElementById('hamburger-btn');
 
-  // Freemium: anonymous visitors can BROWSE SITREP reports but the
-  // generation form (country/event/themes + Generate button) is premium —
-  // hide the control desk so the "create" affordance is not shown at all.
+  // SITREP generation is premium/admin only; free users and guests browse
+  // published SITREPs and see a warm email-to-enable notice instead of the form.
+  const role = window.__userRole || 'free';
+  const isPremium = role === 'premium' || role === 'admin';
   const sitrepFormBar = document.getElementById('sitrep-form-bar');
+  const sitrepPremiumNotice = document.getElementById('sitrep-premium-notice');
   if (sitrepFormBar) {
-    sitrepFormBar.style.display = (!isAuthed && name === 'sitrep') ? 'none' : '';
+    sitrepFormBar.style.display = isPremium ? '' : 'none';
+  }
+  if (sitrepPremiumNotice) {
+    sitrepPremiumNotice.style.display = isPremium ? 'none' : '';
   }
   const sitrepRangeHint = document.getElementById('date-range-hint');
-  if (sitrepRangeHint && !isAuthed && name === 'sitrep') sitrepRangeHint.style.display = 'none';
+  if (sitrepRangeHint && !isPremium && name === 'sitrep') sitrepRangeHint.style.display = 'none';
 
   allTabs.forEach(t => {
     const panel = document.getElementById('panel-' + t);
