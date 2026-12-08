@@ -18,7 +18,7 @@ def store(tmp_path):
     indicators.configure("")
 
 
-def _seed(indicator, age, *, source="hdx", country="SDN", value=1000.0):
+def _seed(indicator, age, *, source="hdx", country="SDN", value=1000.0, as_of="2026-11-30", round_=""):
     indicators.store_points(
         [
             indicators.IndicatorPoint(
@@ -27,15 +27,16 @@ def _seed(indicator, age, *, source="hdx", country="SDN", value=1000.0):
                 country_iso3=country,
                 value=value,
                 unit="persons",
-                as_of_date="2026-11-30",
+                as_of_date=as_of,
+                round=round_,
             )
         ]
     )
     conn = indicators.connect()
     try:
         conn.execute(
-            "UPDATE indicator_points SET fetched_at=? WHERE indicator=? AND country_iso3=?",
-            ((NOW - age).isoformat(timespec="seconds"), indicator, country),
+            "UPDATE indicator_points SET fetched_at=? WHERE indicator=? AND country_iso3=? AND as_of_date=?",
+            ((NOW - age).isoformat(timespec="seconds"), indicator, country, as_of),
         )
         conn.commit()
     finally:
@@ -135,3 +136,39 @@ def test_local_payload_shape(store):
         local_first.resolve("hdx.idps", "SDN", now=NOW), tool="hdx_get_idps", detail_hint=False
     )
     assert "detail=true" not in no_hint
+
+
+def test_superseded_rounds_collapse_to_newest_as_of(store):
+    _seed("ipc_phase3_plus_population", timedelta(days=1), source="ipc_hapi", value=1.0, as_of="2024-06-30", round_="a")
+    _seed("ipc_phase3_plus_population", timedelta(days=2), source="ipc_hapi", value=2.0, as_of="2026-02-28", round_="b")
+    r = local_first.resolve("ipc.phase3plus", "SDN", now=NOW)
+    (p,) = r["points"]
+    assert p["value"] == 2.0 and p["as_of_date"] == "2026-02-28"
+    assert r["freshness"]["age_s"] == 2 * 86400
+
+
+def test_unknown_point_source_is_none(store, monkeypatch):
+    _seed("hdx_idps_total", timedelta(days=1))
+    real = local_first.get_source
+    calls = []
+
+    def fake(key):
+        calls.append(key)
+        return real(key) if len(calls) == 1 else None  # first call: dataset fallback; then the point source
+
+    monkeypatch.setattr(local_first, "get_source", fake)
+    r = local_first.resolve("hdx.idps", "SDN", now=NOW)
+    assert r["served_from"] == "none" and r["points"] == []
+
+
+def test_naive_now_is_utc(store):
+    _seed("hdx_idps_total", timedelta(days=1))
+    r = local_first.resolve("hdx.idps", "SDN", now=NOW.replace(tzinfo=None))
+    assert r["freshness"]["age_s"] == 86400
+
+
+def test_resolve_idmc_dataset(store):
+    _seed("idmc_idps_conflict", timedelta(days=1), source="idmc")
+    _seed("idmc_idps_disaster", timedelta(days=1), source="idmc")
+    r = local_first.resolve("idmc.displacement", "SDN", now=NOW)
+    assert r["served_from"] == "local" and len(r["points"]) == 2

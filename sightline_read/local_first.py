@@ -78,19 +78,27 @@ def _point(row: dict) -> dict:
     }
 
 
+def _recency(row: dict) -> tuple:
+    return (row.get("as_of_date") or "", row.get("fetched_at") or "", row.get("id") or 0)
+
+
 def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None) -> dict:
     """Resolve one dataset for one country from the local store (never touches the network)."""
     if dataset not in DATASETS:
         raise ValueError(f"unknown local-first dataset {dataset!r}")
     code = (country_iso3 or "").strip().upper()
-    spec = get_source(_DATASET_SOURCES[dataset])
-    ttl_s, hard_s = spec.freshness_ttl_s, spec.hard_max_age_s
+    fallback = get_source(_DATASET_SOURCES[dataset])
     result = {
         "served_from": "none",
         "dataset": dataset,
         "country_iso3": code,
         "points": [],
-        "freshness": {"fetched_at": "", "age_s": None, "ttl_s": ttl_s, "hard_max_age_s": hard_s},
+        "freshness": {
+            "fetched_at": "",
+            "age_s": None,
+            "ttl_s": fallback.freshness_ttl_s,
+            "hard_max_age_s": fallback.hard_max_age_s,
+        },
         "warnings": [],
     }
     if not _ISO3.match(code):
@@ -98,15 +106,23 @@ def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None) -> 
 
     points = []
     for name in DATASETS[dataset]:
-        points.extend(_point(row) for row in indicators.latest(indicator=name, country_iso3=code))
-    points.sort(key=lambda p: p["indicator"])
+        rows = indicators.latest(indicator=name, country_iso3=code)
+        if rows:  # one point per indicator: newest observation, not superseded rounds
+            points.append(max(rows, key=_recency))
+    points = [_point(row) for row in sorted(points, key=lambda r: r["indicator"])]
     if not points:
         return result
 
-    newest = max(points, key=lambda p: _parse_utc(p["fetched_at"]))["fetched_at"]
+    newest = max(points, key=lambda p: _parse_utc(p["fetched_at"]))
+    spec = get_source(newest["source"])
+    if spec is None:
+        return result
+    ttl_s, hard_s = spec.freshness_ttl_s, spec.hard_max_age_s
     now = now or datetime.now(UTC)
-    age_s = max(0, int((now - _parse_utc(newest)).total_seconds()))
-    result["freshness"].update(fetched_at=newest, age_s=age_s)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    age_s = max(0, int((now - _parse_utc(newest["fetched_at"])).total_seconds()))
+    result["freshness"].update(fetched_at=newest["fetched_at"], age_s=age_s, ttl_s=ttl_s, hard_max_age_s=hard_s)
     if age_s >= hard_s:
         return result
 
@@ -116,7 +132,7 @@ def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None) -> 
     else:
         result["served_from"] = "local_stale"
         result["warnings"].append(
-            f"Local data is older than its {ttl_s // 3600} h freshness target (fetched {newest}); "
+            f"Local data is older than its {ttl_s // 3600} h freshness target (fetched {newest['fetched_at']}); "
             "a refresh is pending in the next scheduled sync."
         )
     return result
