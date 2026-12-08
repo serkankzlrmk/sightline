@@ -1,0 +1,138 @@
+"""Local-first resolver: answer chat indicator questions from the indicator store.
+
+Read-only. Freshness is judged on the sync clock (`fetched_at`), never on the
+observation date: age = now - newest fetched_at over the returned points,
+compared with the TTL / hard max of the points' registry source.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from datetime import UTC, datetime
+
+from datasources import indicators
+from datasources.provenance import _parse_utc, provenance_block
+from datasources.registry import get_source
+
+DATASETS: dict[str, tuple[str, ...]] = {
+    "hdx.idps": ("hdx_idps_total", "hdx_returnees_total"),
+    "hdx.refugees": ("hdx_refugees_hosted", "hdx_refugees_origin"),
+    "ipc.phase3plus": ("ipc_phase3_plus_population",),
+    "unhcr.population": (
+        "unhcr_refugees_origin",
+        "unhcr_asylum_seekers_origin",
+        "unhcr_idps",
+        "unhcr_returned_refugees",
+        "unhcr_returned_idps",
+        "unhcr_stateless",
+        "unhcr_ooc",
+    ),
+    "idmc.displacement": (
+        "idmc_idps_conflict",
+        "idmc_idps_disaster",
+        "idmc_new_displacements_conflict",
+        "idmc_new_displacements_disaster",
+    ),
+}
+
+# Registry source that owns each dataset's points.
+_DATASET_SOURCES = {
+    "hdx.idps": "hdx",
+    "hdx.refugees": "hdx",
+    "ipc.phase3plus": "ipc_hapi",
+    "unhcr.population": "unhcr_population",
+    "idmc.displacement": "idmc",
+}
+
+TOOL_NAMES = ("hdx_get_idps", "hdx_get_refugees", "hdx_get_ipc_phases", "unhcr_population", "idmc_displacement")
+
+_ISO3 = re.compile(r"^[A-Z]{3}$")
+_NOTE = "Country totals from Sightline's local indicator store (tier and provenance per point)."
+_DETAIL_HINT = " For breakdowns (admin areas, demographics, per-phase rows) call this tool again with detail=true."
+
+
+def enabled(tool_name: str) -> bool:
+    """LOCAL_FIRST_TOOLS: empty/0/off disabled; 1/all/on every tool; else a comma list."""
+    raw = os.environ.get("LOCAL_FIRST_TOOLS", "").strip().lower()
+    if raw in ("", "0", "off"):
+        return False
+    if raw in ("1", "all", "on"):
+        return tool_name in TOOL_NAMES
+    return tool_name in {part.strip() for part in raw.split(",")}
+
+
+def _point(row: dict) -> dict:
+    prov = provenance_block(row)
+    return {
+        "indicator": row["indicator"],
+        "value": row["value"],
+        "unit": row.get("unit"),
+        "as_of_date": row.get("as_of_date"),
+        "tier": row.get("source_tier"),
+        "source": prov["source"],
+        "source_url": prov["source_url"],
+        "reference_period": prov["reference_period"],
+        "fetched_at": prov["fetched_at"],
+    }
+
+
+def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None) -> dict:
+    """Resolve one dataset for one country from the local store (never touches the network)."""
+    if dataset not in DATASETS:
+        raise ValueError(f"unknown local-first dataset {dataset!r}")
+    code = (country_iso3 or "").strip().upper()
+    spec = get_source(_DATASET_SOURCES[dataset])
+    ttl_s, hard_s = spec.freshness_ttl_s, spec.hard_max_age_s
+    result = {
+        "served_from": "none",
+        "dataset": dataset,
+        "country_iso3": code,
+        "points": [],
+        "freshness": {"fetched_at": "", "age_s": None, "ttl_s": ttl_s, "hard_max_age_s": hard_s},
+        "warnings": [],
+    }
+    if not _ISO3.match(code):
+        return result
+
+    points = []
+    for name in DATASETS[dataset]:
+        points.extend(_point(row) for row in indicators.latest(indicator=name, country_iso3=code))
+    points.sort(key=lambda p: p["indicator"])
+    if not points:
+        return result
+
+    newest = max(points, key=lambda p: _parse_utc(p["fetched_at"]))["fetched_at"]
+    now = now or datetime.now(UTC)
+    age_s = max(0, int((now - _parse_utc(newest)).total_seconds()))
+    result["freshness"].update(fetched_at=newest, age_s=age_s)
+    if age_s >= hard_s:
+        return result
+
+    result["points"] = points
+    if age_s < ttl_s:
+        result["served_from"] = "local"
+    else:
+        result["served_from"] = "local_stale"
+        result["warnings"].append(
+            f"Local data is older than its {ttl_s // 3600} h freshness target (fetched {newest}); "
+            "a refresh is pending in the next scheduled sync."
+        )
+    return result
+
+
+def local_payload(resolution: dict, *, tool: str, detail_hint: bool) -> str:
+    """JSON tool payload; `served_from` is deliberately the first key."""
+    body = {
+        "served_from": resolution["served_from"],
+        "tool": tool,
+        "scope": "country_totals",
+        "country_iso3": resolution["country_iso3"],
+        "dataset": resolution["dataset"],
+        "points": resolution["points"],
+        "freshness": resolution["freshness"],
+        "warnings": resolution["warnings"],
+        "note": _NOTE + (_DETAIL_HINT if detail_hint else ""),
+    }
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
