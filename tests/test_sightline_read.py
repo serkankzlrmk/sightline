@@ -562,3 +562,29 @@ def test_cursor_roundtrip_and_garbage():
     assert response.decode_cursor(response.encode_cursor(42)) == 42
     assert response.decode_cursor("not-base64") == 0
     assert response.decode_cursor(None) == 0
+
+
+def test_series_points_carry_provenance(indicator_store):
+    for pt in indicators.series(indicators.SeriesQuery(country_iso3="SDN"))["points"]:
+        assert pt["source_url"].startswith("https://")
+        assert set(pt["reference_period"]) == {"start", "end"}
+        assert pt["fetched_at"] and pt["provenance_complete"] is True
+
+
+def test_series_falls_back_for_legacy_rows(indicator_store):
+    conn = indicator_store.connect()
+    try:
+        # Simulates a row written by an older (pre-provenance) image after the migration.
+        conn.execute(
+            "UPDATE indicator_points SET source_url='', reference_period_start='', "
+            "reference_period_end='', fetched_at='' WHERE source='fts'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    pts = indicators.series(indicators.SeriesQuery(country_iso3="SDN", indicators=("fts_requirements_revised",)))
+    (pt,) = pts["points"]
+    assert pt["provenance_complete"] is False
+    assert pt["source_url"] == "https://fts.unocha.org/"
+    assert pt["reference_period"] == {"start": "2026-12-31", "end": "2026-12-31"}
+    assert pt["fetched_at"]  # falls back to ingested_at

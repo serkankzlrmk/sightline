@@ -26,6 +26,7 @@ from langchain.tools import tool
 from reliefweb_api import wfp_prices
 from reliefweb_api.hdx_client import HDXClient
 from reliefweb_api.reliefweb_utils import format_error, format_response
+from sightline_read.local_first import try_local
 
 logger = logging.getLogger(__name__)
 
@@ -324,7 +325,7 @@ def hdx_get_data_availability(country_code: str) -> str:
 
 
 @tool
-def hdx_get_refugees(country_code: str, limit: int = 10) -> str:
+def hdx_get_refugees(country_code: str, limit: int = 10, detail: bool = False) -> str:
     """Get refugee and persons of concern data from HDX for a specific country.
 
     Returns refugee counts, demographics, and origin/destination breakdowns
@@ -334,7 +335,12 @@ def hdx_get_refugees(country_code: str, limit: int = 10) -> str:
     Args:
         country_code: ISO 3166-1 alpha-3 country code (e.g., 'SYR', 'TUR', 'AFG')
         limit: Maximum number of records to return (default 10, max 50)
+        detail: Set detail=true for breakdowns (admin areas, demographics, per-phase rows); by default country totals may be served from Sightline's local store.
     """
+    if not detail:
+        local = try_local("hdx_get_refugees", "hdx.refugees", country_code, detail_hint=True)
+        if local is not None:
+            return local
     hdx = get_hdx_client()
     if not hdx:
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
@@ -347,7 +353,7 @@ def hdx_get_refugees(country_code: str, limit: int = 10) -> str:
 
 
 @tool
-def hdx_get_idps(country_code: str, limit: int = 10) -> str:
+def hdx_get_idps(country_code: str, limit: int = 10, detail: bool = False) -> str:
     """Get internally displaced persons (IDP) data from HDX for a specific country.
 
     Returns IDP counts, locations, and displacement patterns. Use for questions
@@ -356,7 +362,12 @@ def hdx_get_idps(country_code: str, limit: int = 10) -> str:
     Args:
         country_code: ISO 3166-1 alpha-3 country code (e.g., 'SYR', 'UKR', 'SDN')
         limit: Maximum number of records to return (default 10, max 50)
+        detail: Set detail=true for breakdowns (admin areas, demographics, per-phase rows); by default country totals may be served from Sightline's local store.
     """
+    if not detail:
+        local = try_local("hdx_get_idps", "hdx.idps", country_code, detail_hint=True)
+        if local is not None:
+            return local
     hdx = get_hdx_client()
     if not hdx:
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
@@ -369,7 +380,7 @@ def hdx_get_idps(country_code: str, limit: int = 10) -> str:
 
 
 @tool
-def hdx_get_ipc_phases(country_code: str, limit: int = 10) -> str:
+def hdx_get_ipc_phases(country_code: str, limit: int = 10, detail: bool = False) -> str:
     """Get food security IPC phases data from HDX for a specific country.
 
     Returns IPC phase classifications (1=Minimal, 2=Stress, 3=Crisis,
@@ -380,7 +391,12 @@ def hdx_get_ipc_phases(country_code: str, limit: int = 10) -> str:
     Args:
         country_code: ISO 3166-1 alpha-3 country code (e.g., 'SDN', 'SOM', 'YEM')
         limit: Maximum number of records to return (default 10, max 50)
+        detail: Set detail=true for breakdowns (admin areas, demographics, per-phase rows); by default country totals may be served from Sightline's local store.
     """
+    if not detail:
+        local = try_local("hdx_get_ipc_phases", "ipc.phase3plus", country_code, detail_hint=True)
+        if local is not None:
+            return local
     hdx = get_hdx_client()
     if not hdx:
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")

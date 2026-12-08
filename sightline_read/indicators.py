@@ -28,9 +28,15 @@ _PREFERRED = (
 )
 
 
+def _provenance_fields(block: dict) -> dict:
+    """The provenance block minus `source` (already on the point)."""
+    return {k: v for k, v in block.items() if k != "source"}
+
+
 def series(query: SeriesQuery) -> dict:
     """Latest reading per indicator for a country (tier-labelled)."""
     from datasources import latest_indicators
+    from datasources.provenance import provenance_block
 
     rows = latest_indicators(
         country_iso3=query.country_iso3 or None,
@@ -54,6 +60,7 @@ def series(query: SeriesQuery) -> dict:
                 "as_of_date": row["as_of_date"],
                 "round": row["round"] or None,
                 "source": row["source"],
+                **_provenance_fields(provenance_block(row)),
             }
         )
     points.sort(key=lambda p: (p["tier"], p["indicator"]))

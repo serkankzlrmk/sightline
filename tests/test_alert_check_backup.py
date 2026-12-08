@@ -239,6 +239,17 @@ def test_evaluate_thresholds_unchanged_by_backup_rule():
     assert {a["key"] for a in alerts} == {"5xx_rate", "tool_error_rate"}
 
 
+@pytest.fixture(autouse=True)
+def _stub_source_freshness(monkeypatch):
+    import datasources.freshness as freshness
+
+    monkeypatch.setattr(
+        freshness,
+        "source_freshness",
+        lambda **kw: {"generated_at": "", "sources": [], "unavailable_stores": []},
+    )
+
+
 @pytest.fixture()
 def alert_env(tmp_path, monkeypatch):
     import config

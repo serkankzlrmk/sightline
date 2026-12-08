@@ -16,6 +16,7 @@ drop them cleanly instead of retrying 404s.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from html import escape
 
 from flask import Blueprint, Response, current_app, request
 
@@ -81,16 +82,56 @@ def security_txt() -> Response:
     return Response(body, mimetype="text/plain", headers={"Cache-Control": "public, max-age=86400"})
 
 
+def _format_age(age_s: int | None) -> str:
+    if age_s is None:
+        return "—"
+    if age_s < 3600:
+        return "<1 h"
+    if age_s < 172800:
+        return f"{age_s / 3600:.1f} h"
+    return f"{age_s // 86400} d"
+
+
+def _freshness_section(base: str) -> str:
+    """'Data freshness' table from the cached snapshot; degrades to a notice, never raises."""
+    from datasources import freshness
+
+    intro = f'<p>JSON: <a href="{base}/api/status/sources">{base}/api/status/sources</a></p>'
+    try:
+        snapshot = freshness.cached_snapshot()
+    except Exception:  # noqa: BLE001 — the status page must always render
+        return f"<h2>Data freshness</h2>\n{intro}\n<p>Freshness unavailable.</p>"
+    rows = []
+    for entry in snapshot.get("sources", []):
+        age = "—" if not entry.get("fetched_at") else _format_age(entry.get("age_s"))
+        cells = (
+            entry.get("label", ""),
+            entry.get("tier", ""),
+            entry.get("status", ""),
+            age,
+            entry.get("latest_observation") or "—",
+        )
+        rows.append("<tr>" + "".join(f"<td>{escape(str(c))}</td>" for c in cells) + "</tr>")
+    table = (
+        "<table>\n<thead><tr><th>Source</th><th>Tier</th><th>Status</th>"
+        "<th>Last fetched</th><th>Latest observation</th></tr></thead>\n"
+        "<tbody>" + "".join(rows) + "</tbody>\n</table>"
+    )
+    return f"<h2>Data freshness</h2>\n{intro}\n{table}"
+
+
 @site_bp.route("/status", methods=["GET"])
 def status_page() -> Response:
     """Small human status page: what the platform is, how to check liveness."""
     base = SITE_URL.rstrip("/")
+    freshness_html = _freshness_section(base)
     body = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Sightline status</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>body{{font:15px/1.6 system-ui,sans-serif;max-width:640px;margin:10vh auto;padding:0 20px;color:#17141a;background:#fcf9f8}}
 h1{{font-size:22px}} code{{background:#f6f1f0;border:1px solid #e7dcda;border-radius:6px;padding:2px 6px}}
-a{{color:#e8364e}}</style></head>
+a{{color:#e8364e}} table{{border-collapse:collapse;width:100%;font-size:14px}}
+th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #e7dcda}}</style></head>
 <body>
 <h1>Sightline status</h1>
 <p>Humanitarian evidence service for AI assistants. MCP endpoint:
@@ -102,7 +143,9 @@ a{{color:#e8364e}}</style></head>
   <li>Security contact: <a href="{base}/.well-known/security.txt">{base}/.well-known/security.txt</a></li>
   <li>Onboarding: <a href="{base}/connect">{base}/connect</a></li>
 </ul>
-<p>Data sources and freshness are published in the quality scorecard; incidents are
+{freshness_html}
+<p>Data quality is published in the quality scorecard; per-source freshness is in the table
+above and at /api/status/sources; incidents are
 recorded in the audit log and reflected in the health payload.</p>
 </body></html>"""
     return Response(body, mimetype="text/html")

@@ -209,6 +209,34 @@ def test_index_status_tool(app_with_corpus):
     assert "search_index" in payload and "tier_note" in json.dumps(payload["indicators"])
 
 
+def test_index_status_reports_freshness(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+    from datasources.indicators import IndicatorPoint
+
+    ind_store.configure(str(tmp_path / "indicators_fresh.db"))
+    try:
+        ind_store.store_points(
+            [IndicatorPoint(source="fts", indicator="x", country_iso3="SDN", value=1.0, as_of_date="2026-11-30")]
+        )
+        payload = _call(app_with_corpus, "get_index_status", {})
+        fts = next(e for e in payload["freshness"]["sources"] if e["source"] == "fts")
+        assert fts["status"] == "fresh"
+    finally:
+        ind_store.configure("")
+
+
+def test_index_status_freshness_degrades_when_snapshot_raises(app_with_corpus, monkeypatch):
+    from datasources import freshness
+
+    def boom(**kwargs):
+        raise RuntimeError("store exploded")
+
+    monkeypatch.setattr(freshness, "source_freshness", boom)
+    payload = _call(app_with_corpus, "get_index_status", {})
+    assert payload["ok"] is True
+    assert payload["freshness"] == {"generated_at": "", "sources": [], "unavailable_stores": ["freshness"]}
+
+
 def test_sitrep_tools_graceful_without_artifacts(app_with_corpus, tmp_path, monkeypatch):
     monkeypatch.setenv("MCP_OUTPUT_DIR", str(tmp_path / "no-output"))
     listed = _call(app_with_corpus, "list_sitreps", {})
@@ -462,5 +490,61 @@ def test_list_indicators_includes_coverage_transparency_for_country(app_with_cor
         assert "sources_present" not in unfiltered
         assert "sources_without_data" not in unfiltered
         assert "coverage_note" not in unfiltered
+    finally:
+        ind_store.configure("")
+
+
+def test_funding_and_displacement_points_carry_source_url(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_provenance.db"))
+    try:
+        ind_store.store_points(
+            [
+                ind_store.IndicatorPoint(
+                    source="fts",
+                    indicator="fts_requirements_revised",
+                    country_iso3="SDN",
+                    value=2_700_000_000,
+                    unit="USD",
+                    measure_type="flow",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-11-01",
+                ),
+            ]
+        )
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
+        assert payload["data"]
+        for item in payload["data"]:
+            assert item["source_url"].startswith("https://") and item["fetched_at"]
+            assert item["reference_period"]["end"] == "2026-11-01"
+    finally:
+        ind_store.configure("")
+
+
+def test_list_indicators_rows_carry_provenance(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_list_prov.db"))
+    try:
+        ind_store.store_points(
+            [
+                ind_store.IndicatorPoint(
+                    source="fts",
+                    indicator="fts_requirements_revised",
+                    country_iso3="SDN",
+                    value=1.0,
+                    unit="USD",
+                    measure_type="flow",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-11-01",
+                ),
+            ]
+        )
+        payload = _call(app_with_corpus, "list_indicators", {"country_iso3": "SDN"})
+        (item,) = payload["data"]
+        assert item["source_url"] == "https://fts.unocha.org/"
+        assert item["reference_period"] == {"start": "2026-11-01", "end": "2026-11-01"}
+        assert item["fetched_at"] and item["provenance_complete"] is True
     finally:
         ind_store.configure("")

@@ -31,6 +31,33 @@ Observability > Tool Usage.
 | sequential-thinking | 1 | `npx` installed | Structured reasoning for Deep Think mode |
 | Brave Search | 8 | `MCP_BRAVE_ENABLED=true` + `BRAVE_API_KEY` | Web/news/image/video/local search, summarizer |
 
+## Local-first tools
+
+Five chat tools can answer country totals from the local indicator store instead of calling
+the live API. Enable them with the `LOCAL_FIRST_TOOLS` environment variable (default: off, so
+every tool behaves as before):
+
+| Value | Effect |
+|---|---|
+| unset, empty, `0`, `off` | Disabled (default) |
+| `1`, `all`, `on` | All five tools |
+| comma-separated tool names | Only the listed tools, e.g. `hdx_get_idps,unhcr_population` |
+
+The covered tools are `hdx_get_idps`, `hdx_get_refugees`, `hdx_get_ipc_phases`,
+`unhcr_population` and `idmc_displacement`.
+
+- The three HDX tools accept `detail=true` to force the live path when you need the
+  per-location breakdown. Local answers carry country totals only.
+- `unhcr_population` serves locally only when `year` is `0` or matches the stored year. The
+  global table (`iso3=""`) and `idmc_displacement` with `iso3=""` (global ranking) stay live.
+- Local payloads are JSON whose first key is `served_from`: `local` (fresh) or `local_stale`
+  (served with a warning because the source is past its freshness TTL). Local payloads also
+  carry `scope: "country_totals"`, a `note`, and per-point `source_url`, `reference_period`
+  and `fetched_at`.
+- Measure the effect with `python scripts/tool_usage_report.py --days 7 [--tools a,b] [--json]`.
+  It reads `obs.db` read-only and prints calls, error rate, p50/p95 latency and local share
+  per tool.
+
 ## Enabling optional sources
 
 Add keys to `.env` and restart the app container:

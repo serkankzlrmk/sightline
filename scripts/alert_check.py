@@ -11,6 +11,8 @@ Checks:
 - nightly backup health from the artifact manifest written by
   ``scripts/backup_run.py``: missing/unreadable manifest, run status ``failed``,
   age above ``ALERT_BACKUP_MAX_AGE_HOURS`` (default 26) or a failed offsite copy
+- source freshness: a tier-1 source whose sync clock is past its hard max age
+  (age-based, any status, in ``datasources.freshness``)
 
 The backup rule reads ``BACKUP_MANIFEST_PATH`` (default
 ``/opt/reliefagent/backups/latest.json``). A missing manifest is an alert, not an
@@ -123,6 +125,54 @@ def _failed_store_names(manifest: dict) -> list[str]:
 
 def _backup_alert(severity: str, title: str, detail: str) -> dict:
     return {"key": "backup", "severity": severity, "title": title, "detail": detail}
+
+
+def check_source_freshness(snapshot: dict) -> list[dict]:
+    """Return freshness alerts for a ``source_freshness`` snapshot (empty list = none).
+
+    Age-based: a ``tier_1_core`` source whose sync clock is at or past its hard
+    max alerts regardless of status (a ``failing`` source must not hide an old
+    one). The detail lists ``<source> <age>d (max <hard max>d)``, sorted by
+    source. A second ``source_freshness_blind`` alert fires when the check cannot
+    see the data stores (unavailable stores, or every tier-1 source reads ``never``).
+    """
+    alerts: list[dict] = []
+    sources = snapshot.get("sources", []) or []
+    tier1 = [e for e in sources if e.get("tier") == "tier_1_core"]
+    old = [
+        e
+        for e in tier1
+        if e.get("age_s") is not None and e.get("hard_max_age_s") is not None and e["age_s"] >= e["hard_max_age_s"]
+    ]
+    if old:
+        parts = [
+            f"{e['source']} {e['age_s'] / 86400:.1f}d (max {e['hard_max_age_s'] / 86400:.1f}d)"
+            for e in sorted(old, key=lambda e: e["source"])
+        ]
+        alerts.append(
+            {
+                "key": "source_freshness",
+                "severity": "warning",
+                "title": "Tier-1 source past hard max age",
+                "detail": ", ".join(parts),
+            }
+        )
+    blind_detail = ""
+    unavailable = snapshot.get("unavailable_stores") or []
+    if unavailable:
+        blind_detail = "unavailable stores: " + ", ".join(sorted(unavailable))
+    elif tier1 and all(e.get("status") == "never" for e in tier1):
+        blind_detail = "every tier-1 source reads never — check DB_PATH / INDICATORS_DB_PATH for the alert_check cron"
+    if blind_detail:
+        alerts.append(
+            {
+                "key": "source_freshness_blind",
+                "severity": "warning",
+                "title": "Source freshness check cannot see the data stores",
+                "detail": blind_detail,
+            }
+        )
+    return alerts
 
 
 def check_backup(manifest_path: str, max_age_hours: float) -> dict | None:
@@ -374,6 +424,20 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
         )
     if backup_alert:
         alerts.append(backup_alert)
+    try:
+        from datasources import freshness
+
+        freshness_alerts = check_source_freshness(freshness.source_freshness())
+    except Exception:  # the freshness rule must never take the other alerts down
+        freshness_alerts = [
+            {
+                "key": "source_freshness",
+                "severity": "warning",
+                "title": "Source freshness check error",
+                "detail": "the freshness snapshot could not be evaluated — inspect the alert_check output",
+            }
+        ]
+    alerts.extend(freshness_alerts)
     fired = []
     for alert in alerts:
         allowed = dry_run or error_tracking.alert_allowed(alert["key"], cooldown_seconds=config.ALERT_COOLDOWN_MIN * 60)
@@ -386,6 +450,7 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
         "metrics": metrics,
         "health": health,
         "backup": backup_alert,
+        "freshness": freshness_alerts,
         "alerts": fired,
         "suppressed": len(alerts) - len(fired),
         "delivery": delivery,

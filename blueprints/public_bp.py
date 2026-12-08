@@ -209,6 +209,21 @@ def api_public_stats():
     )
 
 
+@public_bp.route("/status/sources", methods=["GET"])
+def api_status_sources():
+    """Public per-source data freshness (sync clock only). Never fails: degrades to an empty list."""
+    from datasources import freshness
+
+    try:
+        snapshot = freshness.cached_snapshot()
+    except Exception:  # noqa: BLE001 — a status probe must not 500
+        logger.exception("freshness snapshot failed")
+        snapshot = {"generated_at": "", "sources": [], "unavailable_stores": ["freshness"]}
+    resp = jsonify(snapshot)
+    resp.headers["Cache-Control"] = "public, max-age=60"
+    return resp
+
+
 @public_bp.route("/public/bulletins")
 def api_public_bulletins():
     """Public bulletin list — metadata only (titles, dates, counts)."""

@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from datasources import provenance as _prov
+
 logger = logging.getLogger(__name__)
 
 TIERS = ("tier_1_core", "tier_2_context", "tier_3_telemetry")
@@ -300,7 +302,92 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             )
             conn.execute("PRAGMA user_version=1")
         conn.commit()
+        if int(conn.execute("PRAGMA user_version").fetchone()[0]) < 2:
+            _migrate_v2_provenance(conn)
         _SCHEMA_READY = True
+
+
+_PROVENANCE_COLUMNS = ("source_url", "reference_period_start", "reference_period_end", "fetched_at")
+
+
+def _migrate_v2_provenance(conn: sqlite3.Connection) -> None:
+    """Additive v2: provenance columns + one-time backfill (docs/LOCAL_FIRST_ROADMAP_TR.md §2.3).
+
+    Web, MCP and ingest may all open the store first after a deploy, so the
+    column check is repeated under BEGIN IMMEDIATE and a concurrently added
+    column ("duplicate column name") counts as already applied. An older image
+    simply ignores the extra columns; rows it writes keep '' and the read path
+    falls back (provenance.provenance_block).
+    """
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if int(conn.execute("PRAGMA user_version").fetchone()[0]) >= 2:
+            conn.rollback()
+            return
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(indicator_points)")}
+        for column in _PROVENANCE_COLUMNS:
+            if column in existing:
+                continue
+            try:
+                conn.execute(f"ALTER TABLE indicator_points ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column name" not in str(exc).lower():
+                    raise
+        backfill_provenance(conn)
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, name, applied_at, checksum) VALUES (?,?,?,?)",
+            (2, "indicator_provenance", _utcnow_iso(), ""),
+        )
+        conn.execute("PRAGMA user_version=2")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def backfill_provenance(conn: sqlite3.Connection) -> dict:
+    """Fill empty provenance columns from meta / as-of / ingested_at / registry (idempotent).
+
+    Runs inside the caller's transaction; returns rows updated per field.
+    A meta URL is only copied when it passes the source_url rules; otherwise the
+    registry citation URL is used. Sources with neither keep '' and are served
+    with provenance_complete=False. Malformed meta JSON is treated as empty, so
+    one bad row can never block the migration (and with it every connect()).
+    """
+    fetched = conn.execute("UPDATE indicator_points SET fetched_at = ingested_at WHERE fetched_at = ''").rowcount
+    period = conn.execute(
+        """
+        UPDATE indicator_points SET
+            reference_period_start = COALESCE(
+                NULLIF(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.period_start') END, ''), as_of_date),
+            reference_period_end   = COALESCE(
+                NULLIF(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.period_end') END, ''), as_of_date)
+        WHERE reference_period_start = '' OR reference_period_end = ''
+        """
+    ).rowcount
+    urls = 0
+    rows = conn.execute(
+        "SELECT id, source, CASE WHEN json_valid(meta) THEN json_extract(meta, '$.source_url') END AS meta_url"
+        " FROM indicator_points WHERE source_url = ''"
+    ).fetchall()
+    for row in rows:
+        row_id, source, meta_url = row[0], row[1], row[2]
+        url = ""
+        if meta_url:
+            try:
+                url = _prov.validate_source_url(str(meta_url))
+            except ValueError:
+                url = ""
+        if not url:
+            try:
+                url = _prov.resolve_source_url(source, "")
+            except ValueError:
+                continue
+        conn.execute("UPDATE indicator_points SET source_url = ? WHERE id = ?", (url, row_id))
+        urls += 1
+    return {"fetched_at": fetched, "reference_period": period, "source_url": urls}
 
 
 def reset_schema_cache() -> None:
@@ -357,12 +444,22 @@ class IndicatorPoint:
     round: str = ""
     value_text: str = ""
     meta: dict = field(default_factory=dict)
+    # Provenance contract (datasources/provenance.py). Empty values resolve to
+    # the registry citation URL, the as-of date and the write time.
+    source_url: str = ""
+    reference_period_start: str = ""
+    reference_period_end: str = ""
+    fetched_at: str = ""
 
 
 # ── Writes ─────────────────────────────────────────────────────────────────
 
 
-def _validated_values(point: IndicatorPoint) -> dict:
+def _utcnow_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _validated_values(point: IndicatorPoint, now: str | None = None) -> dict:
     """Validate one point and return the bound row values (raises on invalid)."""
     if point.source_tier not in TIERS:
         raise IndicatorValidationError(f"unknown source_tier {point.source_tier!r}")
@@ -370,6 +467,15 @@ def _validated_values(point: IndicatorPoint) -> dict:
         raise IndicatorValidationError(f"unknown measure_type {point.measure_type!r}")
     if not point.source or not point.indicator:
         raise IndicatorValidationError("source and indicator are required")
+    as_of = _validate_date(point.as_of_date)
+    try:
+        source_url = _prov.resolve_source_url(point.source, point.source_url)
+        period_start, period_end = _prov.resolve_reference_period(
+            as_of, point.reference_period_start, point.reference_period_end
+        )
+        fetched_at = _prov.resolve_fetched_at(point.fetched_at, now or _utcnow_iso())
+    except ValueError as exc:
+        raise IndicatorValidationError(str(exc)) from exc
     return {
         "source": point.source,
         "indicator": point.indicator,
@@ -377,12 +483,16 @@ def _validated_values(point: IndicatorPoint) -> dict:
         "admin_pcode": _validate_admin_pcode(point.admin_pcode),
         "measure_type": point.measure_type,
         "source_tier": point.source_tier,
-        "as_of_date": _validate_date(point.as_of_date),
+        "as_of_date": as_of,
         "round": str(point.round or ""),
         "unit": point.unit,
         "value": point.value,
         "value_text": point.value_text,
         "meta": json.dumps(point.meta or {}, default=str),
+        "source_url": source_url,
+        "reference_period_start": period_start,
+        "reference_period_end": period_end,
+        "fetched_at": fetched_at,
     }
 
 
@@ -408,8 +518,9 @@ def _upsert_values(conn: sqlite3.Connection, values: dict, now: str) -> None:
         """
         INSERT INTO indicator_points
             (source, indicator, country_iso3, admin_pcode, measure_type,
-             source_tier, as_of_date, round, unit, value, value_text, meta, ingested_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+             source_tier, as_of_date, round, unit, value, value_text, meta, ingested_at,
+             source_url, reference_period_start, reference_period_end, fetched_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(source, indicator, country_iso3, admin_pcode, round, as_of_date)
         DO UPDATE SET
             measure_type = excluded.measure_type,
@@ -418,7 +529,11 @@ def _upsert_values(conn: sqlite3.Connection, values: dict, now: str) -> None:
             value        = excluded.value,
             value_text   = excluded.value_text,
             meta         = excluded.meta,
-            ingested_at  = excluded.ingested_at
+            ingested_at  = excluded.ingested_at,
+            source_url   = excluded.source_url,
+            reference_period_start = excluded.reference_period_start,
+            reference_period_end   = excluded.reference_period_end,
+            fetched_at   = excluded.fetched_at
         """,
         (
             values["source"],
@@ -434,6 +549,10 @@ def _upsert_values(conn: sqlite3.Connection, values: dict, now: str) -> None:
             values["value_text"],
             values["meta"],
             now,
+            values["source_url"],
+            values["reference_period_start"],
+            values["reference_period_end"],
+            values["fetched_at"],
         ),
     )
 
@@ -456,7 +575,7 @@ def store_points(points: list[IndicatorPoint]) -> dict:
         with conn:
             for p in points:
                 try:
-                    values = _validated_values(p)
+                    values = _validated_values(p, now)
                 except IndicatorValidationError as exc:
                     skipped += 1
                     logger.warning("indicator point skipped (%s): %s", p.indicator, exc)
@@ -486,7 +605,7 @@ def store_points_with_ledger(conn: sqlite3.Connection, points: list[IndicatorPoi
     seen: dict[tuple, tuple] = {}
     for p in points:
         try:
-            values = _validated_values(p)
+            values = _validated_values(p, timestamp)
         except IndicatorValidationError as exc:
             rejected += 1
             rejected_details.append(f"{p.indicator}: {exc}")
@@ -600,17 +719,29 @@ def read_points(
         total = conn.execute(f"SELECT COUNT(*) FROM indicator_points{where}", params).fetchone()[0]
         rows = conn.execute(
             f"SELECT source, indicator, country_iso3, admin_pcode, measure_type, value, unit, "
-            f"source_tier, as_of_date, round, meta FROM indicator_points{where} "
+            f"source_tier, as_of_date, round, meta, source_url, reference_period_start, "
+            f"reference_period_end, fetched_at, ingested_at FROM indicator_points{where} "
             "ORDER BY as_of_date DESC, country_iso3 LIMIT ? OFFSET ?",
             [*params, limit, max(0, int(offset or 0))],
         ).fetchall()
         return {
-            "items": [dict(r) for r in rows],
+            "items": [_with_provenance(dict(r)) for r in rows],
             "total": int(total),
             "next_offset": offset + limit if offset + limit < total else None,
         }
     finally:
         conn.close()
+
+
+_RAW_PROVENANCE_KEYS = ("source_url", "reference_period_start", "reference_period_end", "fetched_at", "ingested_at")
+
+
+def _with_provenance(row: dict) -> dict:
+    """Replace the raw provenance columns with the read-side provenance block."""
+    block = _prov.provenance_block(row)
+    item = {k: v for k, v in row.items() if k not in _RAW_PROVENANCE_KEYS}
+    item.update({k: v for k, v in block.items() if k != "source"})
+    return item
 
 
 def summary() -> dict:

@@ -70,6 +70,8 @@ def test_latest_reference_period_wins_and_point_is_valid():
     assert "IPC Phase 3+ current" in point.meta["note"]
     assert "21.3% of analysed population" in point.meta["note"]
     assert point.meta["source_url"].startswith("https://hapi.humdata.org/")
+    assert point.source_url == point.meta["source_url"]
+    assert (point.reference_period_start, point.reference_period_end) == ("2026-10-01", "2026-10-31")
 
     # The store validates on write; this keeps the adapter's metadata contract checked.
     assert business_key(point)[:3] == ("ipc_hapi", "ipc_phase3_plus_population", "SDN")

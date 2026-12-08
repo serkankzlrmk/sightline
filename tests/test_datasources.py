@@ -323,6 +323,9 @@ def test_indicator_summary_and_quality(ind):
             ),
             _point(
                 source="legacy_src",
+                # Not a registry source, so it needs its own citation URL
+                # (provenance contract, datasources/provenance.py).
+                source_url="https://example.org/legacy",
                 indicator="new_displacements",
                 measure_type="flow",
                 unit="individuals",
