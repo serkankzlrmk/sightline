@@ -172,3 +172,21 @@ def test_resolve_idmc_dataset(store):
     _seed("idmc_idps_disaster", timedelta(days=1), source="idmc")
     r = local_first.resolve("idmc.displacement", "SDN", now=NOW)
     assert r["served_from"] == "local" and len(r["points"]) == 2
+
+
+def test_try_local_serves_and_respects_flag(store, monkeypatch):
+    _seed("hdx_idps_total", timedelta(minutes=1), as_of="2026-12-08")
+    monkeypatch.delenv("LOCAL_FIRST_TOOLS", raising=False)
+    assert local_first.try_local("hdx_get_idps", "hdx.idps", "SDN", detail_hint=True) is None
+    monkeypatch.setenv("LOCAL_FIRST_TOOLS", "hdx_get_idps")
+    out = json.loads(local_first.try_local("hdx_get_idps", "hdx.idps", "sdn", detail_hint=True))
+    assert out["served_from"] == "local" and out["tool"] == "hdx_get_idps"
+    assert local_first.try_local("hdx_get_refugees", "hdx.refugees", "SDN", detail_hint=True) is None
+    assert local_first.try_local("hdx_get_idps", "hdx.idps", "", detail_hint=True) is None
+    assert local_first.try_local("hdx_get_idps", "hdx.idps", "SDN", detail_hint=True, accept=lambda r: False) is None
+
+
+def test_try_local_swallows_errors(store, monkeypatch):
+    monkeypatch.setenv("LOCAL_FIRST_TOOLS", "all")
+    monkeypatch.setattr(local_first, "resolve", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db")))
+    assert local_first.try_local("hdx_get_idps", "hdx.idps", "SDN", detail_hint=True) is None

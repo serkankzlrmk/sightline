@@ -8,8 +8,10 @@ compared with the TTL / hard max of the points' registry source.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from datasources import indicators
@@ -47,6 +49,8 @@ _DATASET_SOURCES = {
 }
 
 TOOL_NAMES = ("hdx_get_idps", "hdx_get_refugees", "hdx_get_ipc_phases", "unhcr_population", "idmc_displacement")
+
+logger = logging.getLogger(__name__)
 
 _ISO3 = re.compile(r"^[A-Z]{3}$")
 _NOTE = "Country totals from Sightline's local indicator store (tier and provenance per point)."
@@ -152,3 +156,29 @@ def local_payload(resolution: dict, *, tool: str, detail_hint: bool) -> str:
         "note": _NOTE + (_DETAIL_HINT if detail_hint else ""),
     }
     return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+
+
+def try_local(
+    tool: str,
+    dataset: str,
+    code: str,
+    *,
+    detail_hint: bool,
+    accept: Callable[[dict], bool] | None = None,
+) -> str | None:
+    """Local payload for a chat tool call, or None when the live path should run.
+
+    Never raises: a resolver (or `accept`) error is logged and treated as "no local answer".
+    """
+    if not enabled(tool) or not isinstance(code, str) or not code.strip():
+        return None
+    try:
+        res = resolve(dataset, code)
+        if res["served_from"] not in ("local", "local_stale"):
+            return None
+        if accept is not None and not accept(res):
+            return None
+        return local_payload(res, tool=tool, detail_hint=detail_hint)
+    except Exception as exc:
+        logger.warning("local-first %s failed for %s (%s); using live path", tool, code, exc)
+        return None
