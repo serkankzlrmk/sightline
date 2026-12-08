@@ -96,10 +96,21 @@ def test_resolve_normalises_and_rejects_bad_codes(store):
 
 def test_age_uses_newest_fetch(store):
     _seed("hdx_idps_total", timedelta(hours=1))
-    _seed("hdx_returnees_total", timedelta(days=40))
+    _seed("hdx_returnees_total", timedelta(days=5))
     r = local_first.resolve("hdx.idps", "SDN", now=NOW)
     assert r["served_from"] == "local" and r["freshness"]["age_s"] == 3600
     assert len({p["fetched_at"] for p in r["points"]}) == 2
+
+
+def test_point_past_its_hard_max_is_dropped_with_warning(store):
+    # An indicator that stopped updating (e.g. zero values skipped at ingest) must not ride along
+    # with a fresh sibling: past the source's hard max (30 d for HDX) it is dropped and named.
+    _seed("hdx_idps_total", timedelta(hours=1))
+    _seed("hdx_returnees_total", timedelta(days=40))
+    r = local_first.resolve("hdx.idps", "SDN", now=NOW)
+    assert r["served_from"] == "local"
+    assert [p["indicator"] for p in r["points"]] == ["hdx_idps_total"]
+    assert any("hdx_returnees_total" in w for w in r["warnings"])
 
 
 def test_other_datasets_and_countries_excluded(store):

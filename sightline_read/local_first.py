@@ -86,6 +86,13 @@ def _recency(row: dict) -> tuple:
     return (row.get("as_of_date") or "", row.get("fetched_at") or "", row.get("id") or 0)
 
 
+def _within_hard_max(point: dict, now: datetime) -> bool:
+    spec = get_source(point["source"])
+    if spec is None:
+        return False
+    return (now - _parse_utc(point["fetched_at"])).total_seconds() < spec.hard_max_age_s
+
+
 def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None) -> dict:
     """Resolve one dataset for one country from the local store (never touches the network)."""
     if dataset not in DATASETS:
@@ -117,20 +124,32 @@ def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None) -> 
     if not points:
         return result
 
+    now = now or datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    # A point past its own source's hard max (an indicator that stopped updating) is dropped, not
+    # carried along by a fresh sibling; the answer names it so the gap is visible.
+    expired = [p["indicator"] for p in points if not _within_hard_max(p, now)]
+    points = [p for p in points if p["indicator"] not in expired]
+    if not points:
+        return result
+
     newest = max(points, key=lambda p: _parse_utc(p["fetched_at"]))
     spec = get_source(newest["source"])
     if spec is None:
         return result
     ttl_s, hard_s = spec.freshness_ttl_s, spec.hard_max_age_s
-    now = now or datetime.now(UTC)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=UTC)
     age_s = max(0, int((now - _parse_utc(newest["fetched_at"])).total_seconds()))
     result["freshness"].update(fetched_at=newest["fetched_at"], age_s=age_s, ttl_s=ttl_s, hard_max_age_s=hard_s)
     if age_s >= hard_s:
         return result
 
     result["points"] = points
+    if expired:
+        result["warnings"].append(
+            f"Omitted {', '.join(expired)}: local values are past their maximum age and the live source "
+            "has not refreshed them."
+        )
     if age_s < ttl_s:
         result["served_from"] = "local"
     else:
