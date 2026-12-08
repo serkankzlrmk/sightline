@@ -15,6 +15,7 @@ State is process-local (one gunicorn worker). After a restart, circuits reset.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -32,13 +33,34 @@ _open_until: dict[str, float] = {}
 
 
 def looks_like_tool_error(text: str) -> bool:
-    """True for both plain 'Error: …' strings and JSON error envelopes.
+    """True for both plain 'Error: …' strings and top-level JSON error envelopes.
 
     Tools like ACLED/GIEWS return structured failures such as
     ``{"error": true, "error_type": "ACLEDError", ...}``; treating those as
     success makes tool health metrics and alerts silently wrong.
+
+    For JSON objects, only top-level ``success is False`` or a truthy top-level
+    ``error`` / ``error_type`` (when no valid ``data`` or ``categories`` payload
+    is present) counts as a tool error — nested per-category failures inside
+    partial multi-category payloads (e.g. 8/9 HDX overview) must NOT trigger
+    full-tool retries.
     """
-    s = (text or "").lstrip().lower()
+    raw = (text or "").lstrip()
+    if not raw:
+        return False
+    if raw.startswith("{"):
+        try:
+            obj = json.loads(raw)
+        except (ValueError, TypeError):
+            obj = None
+        if isinstance(obj, dict):
+            if obj.get("success") is False:
+                return True
+            has_valid_data = bool(obj.get("data")) or bool(obj.get("categories"))
+            if (bool(obj.get("error")) or bool(obj.get("error_type"))) and not has_valid_data:
+                return True
+            return False
+    s = raw.lower()
     if s.startswith("error"):
         return True
     return any(

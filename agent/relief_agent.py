@@ -830,6 +830,9 @@ def _current_turn_messages(messages: list) -> list:
     return list(messages[last_human_idx + 1 :])
 
 
+_MAX_DEDUPED_ROUNDS = 2
+
+
 def _count_used_tools(messages: list) -> int:
     """Count executed tool calls (excluding deduped and budget-skipped placeholders)."""
     count = 0
@@ -840,6 +843,40 @@ def _count_used_tools(messages: list) -> int:
                 continue
             count += 1
     return count
+
+
+def _dedup_loop_stats(turn_messages: list) -> tuple[int, int, bool]:
+    """Return ``(all_deduped_rounds, total_deduped_calls, last_round_all_deduped)`` for the current turn.
+
+    Groups contiguous ToolMessages into tool rounds so repeated identical tool
+    calls cannot bypass ``tool_budget`` and spin until ``recursion_limit``.
+    """
+    all_deduped_rounds = 0
+    total_deduped_calls = 0
+    last_round_all_deduped = False
+
+    i = 0
+    n = len(turn_messages)
+    while i < n:
+        m = turn_messages[i]
+        if not (isinstance(m, ToolMessage) or getattr(m, "type", "") == "tool"):
+            i += 1
+            continue
+        round_total = 0
+        round_deduped = 0
+        while i < n and (isinstance(turn_messages[i], ToolMessage) or getattr(turn_messages[i], "type", "") == "tool"):
+            ak = getattr(turn_messages[i], "additional_kwargs", None) or {}
+            round_total += 1
+            if ak.get("deduped"):
+                round_deduped += 1
+                total_deduped_calls += 1
+            i += 1
+        is_all_deduped = round_total > 0 and round_deduped == round_total
+        last_round_all_deduped = is_all_deduped
+        if is_all_deduped:
+            all_deduped_rounds += 1
+
+    return all_deduped_rounds, total_deduped_calls, last_round_all_deduped
 
 
 def _collect_prior_tool_calls(turn_messages: list) -> dict[tuple[str, str], str]:
@@ -957,21 +994,38 @@ def build_agent(
                         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{img}"}},
                     ]
                 )
-        used_tools = _count_used_tools(_current_turn_messages(messages))
-        logger.debug("tool budget: used=%s/%s messages=%s", used_tools, tool_budget, len(messages))
-        if used_tools >= tool_budget:
-            # Hard stop for runaway tool loops: synthesize strictly from gathered evidence
-            # using the unbound model (no tool schemas) and a trailing HumanMessage.
-            synthesis_messages = messages + [
-                HumanMessage(
-                    content=(
-                        "You have reached the tool call budget for this turn. "
-                        "Do not call any more tools. Synthesize your final answer now strictly "
-                        "from the evidence already gathered above, with source citations. "
-                        "If the evidence is insufficient for any part of the question, say so explicitly."
-                    )
+        turn_messages = _current_turn_messages(messages)
+        used_tools = _count_used_tools(turn_messages)
+        deduped_rounds, deduped_calls, last_round_all_deduped = _dedup_loop_stats(turn_messages)
+        dedup_loop_triggered = deduped_rounds >= _MAX_DEDUPED_ROUNDS or (
+            last_round_all_deduped and deduped_calls >= _MAX_DEDUPED_ROUNDS
+        )
+        logger.debug(
+            "tool budget: used=%s/%s deduped_rounds=%s deduped_calls=%s messages=%s",
+            used_tools,
+            tool_budget,
+            deduped_rounds,
+            deduped_calls,
+            len(messages),
+        )
+        if used_tools >= tool_budget or dedup_loop_triggered:
+            # Hard stop for runaway or duplicate-call tool loops: synthesize strictly from
+            # gathered evidence using the unbound model (no tool schemas) and a trailing HumanMessage.
+            if dedup_loop_triggered and used_tools < tool_budget:
+                synthesis_instruction = (
+                    "You have already gathered this tool output and repeated duplicate tool calls. "
+                    "Do not call any more tools. Synthesize your final answer now strictly "
+                    "from the evidence already gathered above, with source citations. "
+                    "If the evidence is insufficient for any part of the question, say so explicitly."
                 )
-            ]
+            else:
+                synthesis_instruction = (
+                    "You have reached the tool call budget for this turn. "
+                    "Do not call any more tools. Synthesize your final answer now strictly "
+                    "from the evidence already gathered above, with source citations. "
+                    "If the evidence is insufficient for any part of the question, say so explicitly."
+                )
+            synthesis_messages = messages + [HumanMessage(content=synthesis_instruction)]
             final = None
             try:
                 final = model.invoke(synthesis_messages)

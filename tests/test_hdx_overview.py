@@ -435,3 +435,64 @@ class TestCompactOverviewToolOutput:
         assert len(parsed["categories"]["refugees"]["rows"]) <= 5
         assert "ORG0" in parsed["categories"]["operational_presence"]["orgs"]
         assert "Food Security" in parsed["categories"]["operational_presence"]["sectors"]
+
+    def test_partial_category_failure_uses_status_error_and_does_not_trigger_retry(self, monkeypatch):
+        from agent.tool_resilience import invoke_tool, looks_like_tool_error, reset_for_tests
+
+        reset_for_tests()
+        partial_overview = {
+            "refugees": HDXResult(
+                success=True,
+                tool="affected-people_refugees-persons-of-concern",
+                count=1,
+                data=[{"population": 50000, "reference_period_start": "2025-01-01T00:00:00"}],
+            ),
+            "conflict": HDXResult(
+                success=False,
+                tool="coordination-context_conflict-events",
+                error="Rate limit exceeded (429)",
+            ),
+        }
+
+        calls = 0
+
+        class _StubHDX:
+            def get_country_overview_sync(self, code: str):
+                nonlocal calls
+                calls += 1
+                return partial_overview
+
+        monkeypatch.setattr(hdx_tools, "_hdx_client", _StubHDX())
+
+        raw_out = invoke_tool(hdx_tools.hdx_get_country_overview, {"country_code": "sdn"})
+        parsed = json.loads(raw_out)
+
+        assert calls == 1, "Partial 1/2 overview must not trigger 3x retry amplification"
+        assert "success" not in parsed
+        assert parsed["categories"]["conflict"] == {"status": "error", "error": "Rate limit exceeded (429)"}
+        assert "success" not in parsed["categories"]["conflict"]
+        assert parsed["categories"]["refugees"]["success"] is True
+        assert looks_like_tool_error(raw_out) is False
+
+    def test_all_categories_failed_sets_top_level_success_false(self, monkeypatch):
+        from agent.tool_resilience import looks_like_tool_error
+
+        all_failed = {
+            "refugees": HDXResult(success=False, tool="refugees", error="timeout"),
+            "conflict": HDXResult(success=False, tool="conflict", error="rate limit"),
+        }
+
+        class _StubHDX:
+            def get_country_overview_sync(self, code: str):
+                return all_failed
+
+        monkeypatch.setattr(hdx_tools, "_hdx_client", _StubHDX())
+
+        raw_out = hdx_tools.hdx_get_country_overview.invoke({"country_code": "sdn"})
+        parsed = json.loads(raw_out)
+
+        assert parsed["success"] is False
+        assert "All 2 HDX overview categories failed" in parsed["error"]
+        assert parsed["categories"]["refugees"] == {"status": "error", "error": "timeout"}
+        assert parsed["categories"]["conflict"] == {"status": "error", "error": "rate limit"}
+        assert looks_like_tool_error(raw_out) is True

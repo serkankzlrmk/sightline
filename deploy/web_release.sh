@@ -68,6 +68,8 @@ run_web() {
       -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
       -e PROPOSAL_DONORS_DIR=/app/data/proposal_donors \
       -e PROPOSAL_USAGE_LEDGER_PATH=/app/data/proposal_usage.jsonl \
+      -e HDX_RATE_LIMIT_REQUESTS=60 \
+      -e MAX_TOOL_CALLS_PER_TURN=10 \
       -v reliefweb_db:/app/data \
       -v chroma_data:/app/reliefweb_chroma \
       -v output_data:/app/output \
@@ -175,6 +177,8 @@ docker run --rm --network current_default \
   -e MCP_EVENTS_DB_PATH=/app/mcpdata/mcp_events.db \
   -e PROPOSAL_DONORS_DIR=/app/data/proposal_donors \
   -e PROPOSAL_USAGE_LEDGER_PATH=/app/data/proposal_usage.jsonl \
+  -e HDX_RATE_LIMIT_REQUESTS=60 \
+  -e MAX_TOOL_CALLS_PER_TURN=10 \
   -v reliefweb_db:/app/data \
   -v chroma_data:/app/reliefweb_chroma \
   -v output_data:/app/output \

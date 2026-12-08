@@ -79,3 +79,42 @@ def test_auth_json_error_is_not_retried():
     tool = FakeTool("acled", [payload])
     assert tr.invoke_tool(tool, {}, "acled") == payload
     assert tool.calls == 1
+
+
+def test_nested_category_failure_in_partial_json_is_not_tool_error():
+    import json
+
+    import agent.tool_resilience as tr
+
+    partial_overview = json.dumps(
+        {
+            "source": "HDX HAPI",
+            "country_code": "SDN",
+            "categories": {
+                "refugees": {"success": True, "record_count": 10, "rows": [{"population": 1000}]},
+                "conflict": {"success": False, "error": "429 rate limit exceeded"},
+            },
+        },
+        separators=(",", ":"),
+    )
+    assert tr.looks_like_tool_error(partial_overview) is False
+
+    tool = FakeTool("hdx_get_country_overview", [partial_overview])
+    assert tr.invoke_tool(tool, {"country_code": "SDN"}, "hdx_get_country_overview") == partial_overview
+    assert tool.calls == 1
+
+
+def test_top_level_error_semantics_in_json():
+    from agent.tool_resilience import looks_like_tool_error
+
+    # Top-level success=False is always an error, even if categories exist
+    assert looks_like_tool_error('{"success":false,"error":"All failed","categories":{"a":{"status":"error"}}}')
+    # Top-level truthy error with no valid data/categories is an error
+    assert looks_like_tool_error('{"error":"upstream timeout","data":[]}')
+    assert looks_like_tool_error('{"error":"upstream timeout","categories":{}}')
+    # Top-level warning/error alongside valid data or categories is NOT a full tool error
+    assert not looks_like_tool_error('{"error":"partial warning","categories":{"refugees":{"record_count":5}}}')
+    assert not looks_like_tool_error('{"error":"partial warning","data":[{"id":1}]}')
+    # Non-JSON error strings still detected
+    assert looks_like_tool_error("Error: 503 upstream unavailable")
+    assert not looks_like_tool_error("Sudan humanitarian update: 42% funded")
