@@ -288,11 +288,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Prevent sidebar clicks from collapsing
-  const sidebarEl = document.getElementById('sidebar-nav');
-  if (sidebarEl) {
-    sidebarEl.addEventListener('click', (e) => e.stopPropagation());
-  }
+  // Note: #sidebar-nav is a DOM sibling of .main (not a descendant), so clicks
+  // inside the sidebar do not trigger mainEl's outside-click collapse and must
+  // keep bubbling to document for delegated handlers (e.g. [data-action="google-signin"]).
 
   // Tab buttons — double-click any tab to toggle sidebar
   let lastTabClickTime = 0;

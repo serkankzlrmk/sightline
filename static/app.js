@@ -520,6 +520,10 @@ document.addEventListener('click', (event) => {
       window.signInWithGoogle();
     } else if (typeof window.showLoginPanel === 'function') {
       window.showLoginPanel('chat');
+    } else if (typeof window.toast === 'function') {
+      window.toast('Sign-in is still loading or unavailable. Please refresh and try again.', 'warning');
+    } else {
+      console.warn('[auth] Sign-in is still loading or unavailable.');
     }
     return;
   }
@@ -527,7 +531,13 @@ document.addEventListener('click', (event) => {
   if (!signin) return;
   event.preventDefault();
   hideGuestLimitBanner();
-  if (window.showLoginPanel) window.showLoginPanel('chat');
+  if (typeof window.showLoginPanel === 'function') {
+    window.showLoginPanel('chat');
+  } else if (typeof window.toast === 'function') {
+    window.toast('Sign-in is still loading or unavailable. Please refresh and try again.', 'warning');
+  } else {
+    console.warn('[auth] Sign-in is still loading or unavailable.');
+  }
 });
 
 // ═════════════════════════════════════════════════════════════════════════
