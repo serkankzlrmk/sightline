@@ -5,9 +5,9 @@ scripts/post_deploy_verify.py — clean-release verification for production.
 Checks, over public HTTPS only (no server access needed):
 
     release/health        /api/health 200 and a release SHA present
-    surface               /, /app, /connect, /privacy, /terms → 200
+    surface               /, /app, /connect, /connect/<assistant>, /privacy, /terms → 200
     retired surface       /crisis, /countries, /digest, /deep-dive/..., /demo → 410
-    discovery             /sitemap.xml, /robots.txt → 200 (no retired paths advertised)
+    discovery             /sitemap.xml, /robots.txt, /llms.txt → 200 (no retired paths advertised)
     MCP auth              /mcp without a token → 401 + WWW-Authenticate resource_metadata
     MCP metadata          /.well-known/oauth-authorization-server and
                           /.well-known/oauth-protected-resource → 200
@@ -51,7 +51,19 @@ DEFAULT_BACKUP_MANIFEST = "/opt/reliefagent/backups/latest.json"
 DEFAULT_BACKUP_MAX_AGE_HOURS = 26.0
 MIN_CORPUS_ARTIFACT_BYTES = 100 * 1024 * 1024
 
-CORE = ["/", "/app", "/connect", "/privacy", "/terms"]
+# Must stay in step with blueprints/site_bp.py (tests/test_site_surface.py checks
+# both lists against the app, so a page that comes back is caught before deploy).
+CORE = [
+    "/",
+    "/app",
+    "/connect",
+    "/connect/claude",
+    "/connect/chatgpt",
+    "/connect/copilot",
+    "/connect/gemini",
+    "/privacy",
+    "/terms",
+]
 RETIRED = [
     "/crisis",
     "/countries",
@@ -61,7 +73,6 @@ RETIRED = [
     "/demo",
     "/map",
     "/solutions/sitrep",
-    "/llms.txt",
     "/ads.txt",
     "/deep-dive/2026-W47/x",
 ]
@@ -268,6 +279,14 @@ def run(
     )
     status, _h, _b = _request(f"{base}/robots.txt")
     checks.append(check("robots", status == 200, f"/robots.txt → {status}"))
+    status, _h, body = _request(f"{base}/llms.txt")
+    checks.append(
+        check(
+            "llms.txt",
+            status == 200 and body.decode("utf-8", "ignore").startswith("# Sightline"),
+            f"/llms.txt → {status}",
+        )
+    )
 
     if web_only:
         status, _headers, _body = _request(f"{base}/mcp")

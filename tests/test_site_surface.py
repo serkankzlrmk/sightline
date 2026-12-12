@@ -218,3 +218,15 @@ def test_indexnow_payload_points_at_the_key_file():
     assert body["host"] == "sightlinehumanitarian.com"
     assert body["keyLocation"] == f"https://sightlinehumanitarian.com/{body['key']}.txt"
     assert body["urlList"] == ["https://sightlinehumanitarian.com/connect/claude"]
+
+
+def test_post_deploy_verifier_matches_the_app(client):
+    """The deploy gate rolls production back on a mismatch, so its lists must match the app."""
+    from scripts import post_deploy_verify as verify
+
+    for path in verify.CORE:
+        assert client.get(path).status_code == 200, path
+    for path in verify.RETIRED:
+        assert client.get(path).status_code == 410, path
+    assert set(CORE_PAGES) <= set(verify.CORE)
+    assert "/llms.txt" not in verify.RETIRED
