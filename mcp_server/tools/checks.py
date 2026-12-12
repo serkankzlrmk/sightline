@@ -22,6 +22,7 @@ from mcp.types import ToolAnnotations
 from mcp_server import audit, quota
 from mcp_server.identity import context_identity
 from mcp_server.settings import Settings
+from mcp_server.tools._params import describe_params
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +285,7 @@ def register(app, settings: Settings) -> None:
             "Templates are rule-based data, not model output."
         ),
     )
+    @describe_params
     def get_proposal_template(ctx: Context, donor: Donor = "ECHO") -> str:
         """Args:
         donor: ECHO | USAID_BHA | OCHA_CBPF | Generic.
@@ -331,9 +333,12 @@ def register(app, settings: Settings) -> None:
             "harness plus citation discipline (every number needs a source). Returns the combined "
             "score (0-100), both components, the uncited sentences to fix and a pass flag "
             "(>=70 and citations >=80). Pass sources_json with the URLs you used so the citation "
-            "checks can verify them. The tool returns advice only; it does not change any data."
+            "checks can verify them. Use this for the final quality gate on a finished draft; "
+            "for a quick citations-only pass while drafting, use check_sitrep_citations. "
+            "The tool returns advice only; it does not change any data."
         ),
     )
+    @describe_params
     def score_sitrep_draft(ctx: Context, text: str, sources_json: str = "") -> str:
         """Args:
         text: the drafted SITREP (markdown or plain text).
@@ -406,10 +411,12 @@ def register(app, settings: Settings) -> None:
         description=(
             "Check a draft SITREP for citation discipline: every sentence containing a number "
             "must carry a citation ([n] or a URL). Returns the uncited sentences, a citation "
-            "ratio and a pass/fail score (>=80). Run it on the draft before delivering it; fix "
-            "flagged sentences rather than deleting the numbers."
+            "ratio and a pass/fail score (>=80). Fast and citations-only: use it repeatedly "
+            "while drafting; use score_sitrep_draft once for the full structure + citation "
+            "score. Fix flagged sentences rather than deleting the numbers."
         ),
     )
+    @describe_params
     def check_sitrep_citations(ctx: Context, text: str) -> str:
         """Args:
         text: the drafted SITREP text (markdown or plain).
@@ -434,6 +441,7 @@ def register(app, settings: Settings) -> None:
             "If you need judgement on wording, ask the user's model to critique the text."
         ),
     )
+    @describe_params
     def check_smart_indicators(ctx: Context, indicators_json: str) -> str:
         """Args:
         indicators_json: JSON array, e.g.
@@ -470,6 +478,7 @@ def register(app, settings: Settings) -> None:
             "section name -> text. Use it as a last pass before sharing a draft."
         ),
     )
+    @describe_params
     def check_section_consistency(ctx: Context, sections_json: str) -> str:
         """Args:
         sections_json: JSON object, e.g. {"background":"...", "budget":"..."}.
