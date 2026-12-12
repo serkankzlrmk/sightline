@@ -129,3 +129,65 @@ def test_indicator_tools_registered_in_agent():
     assert "indicator_availability" in ra.tools_by_name
     assert ra.TOOL_GROUP_MAP["query_indicators"] == "Indicators"
     assert any(t.name == "query_indicators" for t in ra.all_tools)
+
+
+# ── Cross-source discrepancies: same quantity, different official figures ──
+
+
+def _idp_point(indicators, source, indicator, value, as_of):
+    return indicators.IndicatorPoint(
+        source=source,
+        indicator=indicator,
+        country_iso3="SDN",
+        value=value,
+        unit="individuals",
+        measure_type="stock",
+        source_tier="tier_1_core",
+        as_of_date=as_of,
+    )
+
+
+def test_source_discrepancies_flags_disagreeing_idp_figures(store):
+    indicators = store
+    indicators.store_points(
+        [
+            _idp_point(indicators, "hdx", "hdx_idps_total", 6_794_467, "2026-09-30"),
+            # IDMC publishes conflict and disaster stocks: the comparable figure is the sum.
+            _idp_point(indicators, "idmc", "idmc_idps_conflict", 9_117_000, "2025-12-31"),
+            _idp_point(indicators, "idmc", "idmc_idps_disaster", 50_000, "2025-12-31"),
+        ]
+    )
+    (found,) = indicators.source_discrepancies(country_iso3="SDN")
+    assert found["measure"] == "idps"
+    by_indicator = {r["indicator"]: r for r in found["readings"]}
+    # The fixture's DTM caseload (2.35M) is a third reading.
+    assert set(by_indicator) == {"dtm_idp_caseload", "hdx_idps_total", "idmc_idps_total"}
+    assert by_indicator["idmc_idps_total"]["value"] == 9_167_000
+    assert by_indicator["idmc_idps_total"]["components"] == ["idmc_idps_conflict", "idmc_idps_disaster"]
+    assert by_indicator["hdx_idps_total"]["as_of_date"] == "2026-09-30"
+    assert found["spread_pct"] > 15
+    assert "do not average" in found["guidance"]
+
+
+def test_source_discrepancies_ignores_close_figures(store):
+    indicators = store
+    indicators.store_points([_idp_point(indicators, "hdx", "hdx_idps_total", 2_400_000, "2026-09-30")])
+    # 2.35M (DTM) vs 2.40M (HDX) is a 2% spread: no discrepancy.
+    assert indicators.source_discrepancies(country_iso3="SDN") == []
+    assert indicators.source_discrepancies(country_iso3="SDN", threshold_pct=1.0)
+
+
+def test_quality_report_and_agent_tools_surface_discrepancies(store):
+    from reliefweb_api.indicator_tools import indicator_availability, query_indicators
+
+    indicators = store
+    indicators.store_points([_idp_point(indicators, "hdx", "hdx_idps_total", 6_794_467, "2026-09-30")])
+    report = indicators.quality_report()
+    assert report["source_discrepancy_count"] == 1
+    assert report["source_discrepancies"][0]["country_iso3"] == "SDN"
+
+    assert _run(indicator_availability)["source_discrepancies"] == 1
+    data = _run(query_indicators, country_iso3="SDN")
+    assert data["source_discrepancies"][0]["measure"] == "idps"
+    # A query without a country never pays for the check.
+    assert "source_discrepancies" not in _run(query_indicators, indicator="dtm_idp_caseload")

@@ -278,10 +278,13 @@ def register(app, settings: Settings) -> None:
         annotations=READ_ONLY,
         description=(
             "Read authoritative numbers for a country: displacement (IOM DTM caseload), "
-            "humanitarian funding requirements (OCHA FTS), and other tiered indicators. "
+            "humanitarian funding requirements (OCHA FTS) and, per appeal, funds received, "
+            "funding gap and coverage (HDX HAPI, sourced from FTS), and other tiered indicators. "
             "Use this for ANY quantity instead of estimating from prose. Every value carries "
             "its data-quality tier and as_of_date. tier_1_core values may be quoted as facts; "
-            "tier_3_telemetry values are unverified signals and must be labelled as such."
+            "tier_3_telemetry values are unverified signals and must be labelled as such. "
+            "When source_discrepancies is present, official sources disagree: quote each "
+            "figure with its source and date instead of picking one."
         ),
     )
     @describe_params
@@ -315,6 +318,16 @@ def register(app, settings: Settings) -> None:
                 "tier_note": result["tier_note"],
                 **_tier1_coverage(result["points"]),
             }
+            appeals = indicators.funding_by_appeal(result["points"])
+            if appeals:
+                extra["funding_by_appeal"] = appeals
+                extra["funding_note"] = (
+                    "One row per appeal (round = appeal code); received is funding to date. "
+                    "Appeals can overlap, so never add them into one country total."
+                )
+            found = indicators.discrepancies(extra["country_iso3"])
+            if found:
+                extra["source_discrepancies"] = found
             if not result["points"]:
                 extra["empty_reason"] = (
                     "No stored indicator rows for this country yet. The store is filled by the "

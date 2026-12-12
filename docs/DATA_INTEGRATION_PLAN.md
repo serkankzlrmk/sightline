@@ -20,6 +20,11 @@ Everything is enforced in code, not by convention:
 - `quality_report()` flags tier conflicts: the same indicator/place/date
   reported by different tiers is surfaced for human adjudication instead of
   being silently averaged.
+- `source_discrepancies()` flags different publishers' tier_1 figures for the
+  same quantity (e.g. IDPs from DTM, HDX, UNHCR and IDMC) that disagree by more
+  than `DQ_SOURCE_DISCREPANCY_PCT` (default 15%). Each figure stays tier_1; the
+  MCP funding/displacement tool and the agent's `query_indicators` return the
+  readings side by side so none is quoted as "the" number.
 
 ## 2. Mandatory metadata per data point
 

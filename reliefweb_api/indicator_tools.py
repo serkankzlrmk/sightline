@@ -106,6 +106,16 @@ def query_indicators(
 
     points = _compact(rows)
     payload: dict = {"ok": True, "count": len(points), "points": points}
+    if country_iso3.strip():
+        from datasources.indicators import source_discrepancies
+
+        try:
+            found = source_discrepancies(country_iso3=country_iso3)
+        except Exception as exc:  # noqa: BLE001 — never fail the read for the check
+            logger.debug("source discrepancy check failed: %s", exc)
+            found = []
+        if found:
+            payload["source_discrepancies"] = found
     tiers = {p["tier"] for p in points}
     if len(tiers) > 1:
         payload["warning"] = (
@@ -136,6 +146,7 @@ def indicator_availability() -> str:
             "by_source": summary.get("by_source", []),
             "stale_sources": quality.get("stale_sources", []),
             "tier_conflicts": quality.get("tier_conflict_count", 0),
+            "source_discrepancies": quality.get("source_discrepancy_count", 0),
         }
     )
 

@@ -315,6 +315,9 @@ def register(app, settings: Settings) -> None:
                 "budget_categories": template.get("budget_categories", []),
                 "method": "rule_based",
             }
+            if template.get("status") == "legacy":
+                payload["status"] = "legacy"
+                payload["status_note"] = template.get("status_note", "")
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"ok": False, "error": f"templates unavailable ({type(exc).__name__})"})
         audit.log_event(
