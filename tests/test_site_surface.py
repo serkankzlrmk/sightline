@@ -239,3 +239,10 @@ GLAMA_LISTING = "https://glama.ai/mcp/connectors/io.github.serkankzlrmk/sightlin
 def test_site_links_back_to_the_glama_listing(client, path):
     """awesome-remote-mcp-servers only lists servers whose site links to their Glama page."""
     assert GLAMA_LISTING in client.get(path).get_data(as_text=True)
+
+
+def test_landing_does_not_advertise_usaid_proposals(client):
+    """USAID was wound down in 2025: the landing page must not sell USAID/BHA proposals."""
+    html = client.get("/").get_data(as_text=True)
+    assert "USAID" not in html
+    assert "OCHA CBPF" in html

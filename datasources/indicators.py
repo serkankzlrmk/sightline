@@ -42,6 +42,33 @@ logger = logging.getLogger(__name__)
 TIERS = ("tier_1_core", "tier_2_context", "tier_3_telemetry")
 MEASURE_TYPES = ("stock", "flow", "index", "signal", "rate")
 
+# Returnee series count people who returned DURING the reference period
+# (UNHCR returns are annual). They are flows, never a population present at a
+# date; older stores labelled them `stock`, which `_ensure_schema` corrects.
+FLOW_RETURN_INDICATORS = ("hdx_returnees_total", "unhcr_returned_refugees", "unhcr_returned_idps")
+
+# Indicators that measure the same quantity in a country but come from
+# different publishers. Each publisher's figure stays tier_1 (it is that
+# publisher's official number), but when the newest national readings disagree
+# by more than a threshold the disagreement is reported, so a reader never
+# quotes one figure as "the" number without seeing the others.
+COMPARABLE_MEASURES: dict[str, dict] = {
+    "idps": {
+        "label": "Internally displaced people (stock)",
+        "indicators": ("dtm_idp_caseload", "hdx_idps_total", "unhcr_idps"),
+        # IDMC splits its stock by cause; the comparable figure is their sum at
+        # IDMC's newest reference date.
+        "summed": {"idmc_idps_total": ("idmc_idps_conflict", "idmc_idps_disaster")},
+    },
+}
+DEFAULT_DISCREPANCY_PCT = 15.0
+DISCREPANCY_GUIDANCE = (
+    "Official sources disagree on this quantity. Quote each figure with its source and "
+    "as_of_date; do not average them or silently pick one. Different reference dates and "
+    "definitions (e.g. IDMC adds conflict and disaster IDPs, DTM counts its assessed "
+    "caseload) explain part of the gap."
+)
+
 _ISO3_RE = re.compile(r"^[A-Z]{3}$")
 # Non-country places that legitimately appear as country_iso3.
 _SPECIAL_ISO3 = {"WLD", "GLOBAL", "REG", "XKX"}
@@ -290,6 +317,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                        OR (r2.started_at = r.started_at AND r2.attempt > r.attempt))
             );
             """
+        )
+        # Idempotent data fix: returnee series are flows (see FLOW_RETURN_INDICATORS).
+        placeholders = ",".join("?" for _ in FLOW_RETURN_INDICATORS)
+        conn.execute(
+            f"UPDATE indicator_points SET measure_type = 'flow' "
+            f"WHERE measure_type = 'stock' AND indicator IN ({placeholders})",
+            FLOW_RETURN_INDICATORS,
         )
         # Additive migration marker: one integer version, applied exactly once.
         current_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -676,6 +710,105 @@ def source_stale_thresholds(default_days: int = 30) -> dict[str, int]:
     return merged
 
 
+def discrepancy_threshold_pct() -> float:
+    try:
+        return float(os.getenv("DQ_SOURCE_DISCREPANCY_PCT", str(DEFAULT_DISCREPANCY_PCT)))
+    except ValueError:
+        return DEFAULT_DISCREPANCY_PCT
+
+
+def source_discrepancies(country_iso3: str = "", threshold_pct: float | None = None) -> list[dict]:
+    """Countries where sources disagree on the same quantity (see COMPARABLE_MEASURES).
+
+    Uses the newest national-level reading (admin_pcode == '') per indicator.
+    The spread is (max - min) / max; readings are listed with their dates so the
+    reader can see whether a difference is a timing gap or a definitional one.
+    """
+    threshold = discrepancy_threshold_pct() if threshold_pct is None else float(threshold_pct)
+    wanted: set[str] = set()
+    for spec in COMPARABLE_MEASURES.values():
+        wanted.update(spec["indicators"])
+        for parts in spec.get("summed", {}).values():
+            wanted.update(parts)
+    placeholders = ",".join("?" for _ in wanted)
+    sql = (
+        "SELECT indicator, country_iso3, source, source_tier, value, as_of_date, id "
+        f"FROM v_latest_indicator WHERE admin_pcode = '' AND value IS NOT NULL AND indicator IN ({placeholders})"
+    )
+    params: list = sorted(wanted)
+    if country_iso3:
+        sql += " AND country_iso3 = ?"
+        params.append(country_iso3.strip().upper())
+    conn = _connect()
+    try:
+        rows = [dict(r) for r in conn.execute(sql, params)]
+    finally:
+        conn.close()
+
+    # Newest reading per (country, indicator): several survey rounds can be latest in their own round.
+    newest: dict[tuple[str, str], dict] = {}
+    for r in rows:
+        key = (r["country_iso3"], r["indicator"])
+        prev = newest.get(key)
+        if prev is None or (r["as_of_date"], r["id"]) > (prev["as_of_date"], prev["id"]):
+            newest[key] = r
+
+    found: list[dict] = []
+    countries = sorted({c for c, _ in newest})
+    for measure, spec in COMPARABLE_MEASURES.items():
+        for country in countries:
+            readings = []
+            for ind in spec["indicators"]:
+                r = newest.get((country, ind))
+                if r:
+                    readings.append(
+                        {
+                            "indicator": ind,
+                            "source": r["source"],
+                            "tier": r["source_tier"],
+                            "value": float(r["value"]),
+                            "as_of_date": r["as_of_date"],
+                        }
+                    )
+            for name, parts in spec.get("summed", {}).items():
+                part_rows = [newest[(country, p)] for p in parts if (country, p) in newest]
+                if not part_rows:
+                    continue
+                as_of = max(pr["as_of_date"] for pr in part_rows)
+                same_date = [pr for pr in part_rows if pr["as_of_date"] == as_of]
+                readings.append(
+                    {
+                        "indicator": name,
+                        "source": same_date[0]["source"],
+                        "tier": same_date[0]["source_tier"],
+                        "value": float(sum(pr["value"] for pr in same_date)),
+                        "as_of_date": as_of,
+                        "components": sorted(pr["indicator"] for pr in same_date),
+                    }
+                )
+            if len(readings) < 2:
+                continue
+            values = [rd["value"] for rd in readings]
+            high = max(values)
+            if high <= 0:
+                continue
+            spread = (high - min(values)) / high * 100
+            if spread <= threshold:
+                continue
+            found.append(
+                {
+                    "measure": measure,
+                    "label": spec["label"],
+                    "country_iso3": country,
+                    "readings": sorted(readings, key=lambda rd: rd["value"], reverse=True),
+                    "spread_pct": round(spread, 1),
+                    "threshold_pct": threshold,
+                    "guidance": DISCREPANCY_GUIDANCE,
+                }
+            )
+    return found
+
+
 def quality_report(stale_days: int = 30) -> dict:
     """Data-quality snapshot: stale points, missing p-codes, tier conflicts.
 
@@ -683,6 +816,9 @@ def quality_report(stale_days: int = 30) -> dict:
     - `missing_pcode`: points with no admin p-code (country-level only)
     - `tier_conflicts`: same (indicator, country, as_of) reported by sources in
       different tiers — a signal that needs human adjudication
+    - `source_discrepancies`: different publishers' figures for the same
+      quantity (e.g. IDPs) that disagree beyond the threshold — every figure is
+      still tier_1, so this is reported, never auto-resolved
     """
     conn = _connect()
     try:
@@ -718,11 +854,18 @@ def quality_report(stale_days: int = 30) -> dict:
                 """
             )
         ]
-        return {
-            "stale_sources": stale,
-            "missing_pcode_count": int(missing_pcode),
-            "tier_conflicts": conflicts,
-            "tier_conflict_count": len(conflicts),
-        }
     finally:
         conn.close()
+    try:
+        discrepancies = source_discrepancies()
+    except sqlite3.Error as exc:
+        logger.debug("source discrepancy check failed: %s", exc)
+        discrepancies = []
+    return {
+        "stale_sources": stale,
+        "missing_pcode_count": int(missing_pcode),
+        "tier_conflicts": conflicts,
+        "tier_conflict_count": len(conflicts),
+        "source_discrepancies": discrepancies[:50],
+        "source_discrepancy_count": len(discrepancies),
+    }
