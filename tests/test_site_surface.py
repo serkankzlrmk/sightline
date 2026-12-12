@@ -230,3 +230,12 @@ def test_post_deploy_verifier_matches_the_app(client):
         assert client.get(path).status_code == 410, path
     assert set(CORE_PAGES) <= set(verify.CORE)
     assert "/llms.txt" not in verify.RETIRED
+
+
+GLAMA_LISTING = "https://glama.ai/mcp/connectors/io.github.serkankzlrmk/sightline"
+
+
+@pytest.mark.parametrize("path", ["/", "/connect", "/connect/claude"])
+def test_site_links_back_to_the_glama_listing(client, path):
+    """awesome-remote-mcp-servers only lists servers whose site links to their Glama page."""
+    assert GLAMA_LISTING in client.get(path).get_data(as_text=True)
