@@ -18,6 +18,7 @@ from mcp.types import ToolAnnotations
 from mcp_server import audit, quota
 from mcp_server.identity import context_identity
 from mcp_server.settings import Settings
+from mcp_server.tools._params import describe_params
 from skills.ethics_guardrail import check_ethics_guardrail as _run_ethics_check
 from skills.registry import get_skill as _get_skill
 from skills.registry import list_skills as _list_skills
@@ -37,6 +38,7 @@ def register(app, settings: Settings) -> None:
             "specialized humanitarian outputs to pick the right workflow."
         ),
     )
+    @describe_params
     def list_skills(ctx: Context) -> str:
         uid, _client_id, tier, _byok = context_identity(ctx, settings)
         decision = quota.check_and_consume(uid, quota.GROUP_INDEX, tier=tier)
@@ -61,6 +63,7 @@ def register(app, settings: Settings) -> None:
             "standards tables (e.g. Sphere 2018 minimums or CHS 2024 audit checks) on demand."
         ),
     )
+    @describe_params
     def get_skill(ctx: Context, skill_id: str, reference: str = "") -> str:
         """Args:
         skill_id: Skill identifier from list_skills.
@@ -130,6 +133,7 @@ def register(app, settings: Settings) -> None:
             "declarations, and non-neutral wording. Always run before finalizing sensitive outputs."
         ),
     )
+    @describe_params
     def check_ethics_guardrail(ctx: Context, text: str) -> str:
         """Args:
         text: Draft humanitarian text to audit for Do No Harm and data protection compliance.

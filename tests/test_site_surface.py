@@ -190,3 +190,31 @@ def test_discovery_manifests_name_the_sources_people_search_for():
         desc = json.loads(Path(manifest_path).read_text())["description"]
         for term in ("humanitarian", "ReliefWeb", "OCHA FTS", "IOM DTM"):
             assert term in desc, (manifest_path, term)
+
+
+def test_landing_links_each_assistant_guide_and_no_retired_page(client):
+    html = client.get("/").data.decode()
+    for path in ASSISTANT_PAGES:
+        assert f'href="{path}"' in html
+    hrefs = re.findall(r'href="(/[^"#?]*)', html)
+    retired = [h for h in hrefs if client.get(h).status_code == 410]
+    assert not retired, retired
+
+
+def test_indexnow_key_file_is_served(client):
+    from blueprints.site_bp import INDEXNOW_KEY
+
+    assert re.fullmatch(r"[0-9a-f]{32}", INDEXNOW_KEY)
+    resp = client.get(f"/{INDEXNOW_KEY}.txt")
+    assert resp.status_code == 200
+    assert resp.mimetype == "text/plain"
+    assert resp.data.decode() == INDEXNOW_KEY
+
+
+def test_indexnow_payload_points_at_the_key_file():
+    from scripts.indexnow_submit import payload
+
+    body = payload("https://sightlinehumanitarian.com", ["https://sightlinehumanitarian.com/connect/claude"])
+    assert body["host"] == "sightlinehumanitarian.com"
+    assert body["keyLocation"] == f"https://sightlinehumanitarian.com/{body['key']}.txt"
+    assert body["urlList"] == ["https://sightlinehumanitarian.com/connect/claude"]

@@ -18,6 +18,7 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldH
 from mcp_server import quota as quota_store
 from mcp_server.identity import context_identity
 from mcp_server.settings import Settings
+from mcp_server.tools._params import describe_params
 
 
 def register(app, settings: Settings) -> None:
@@ -29,6 +30,7 @@ def register(app, settings: Settings) -> None:
             "user asks how much they can query today, or before heavy research batches."
         ),
     )
+    @describe_params
     def get_quota_status(ctx: Context) -> str:
         uid, _client, tier, byok = context_identity(ctx, settings)
         status = quota_store.status(uid, tier=tier, byok=byok)

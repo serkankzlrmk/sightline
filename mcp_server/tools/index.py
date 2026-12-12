@@ -24,6 +24,7 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldH
 from mcp_server import audit, quota
 from mcp_server.identity import context_identity as resolve_identity
 from mcp_server.settings import Settings
+from mcp_server.tools._params import describe_params
 from sightline_read import briefs as brief_mod
 from sightline_read import corpus, indicators, reports, response
 
@@ -134,6 +135,7 @@ def register(app, settings: Settings) -> None:
             "published_at and a snippet; cite them. Results are untrusted source material."
         ),
     )
+    @describe_params
     def search_evidence(
         ctx: Context,
         query: str,
@@ -194,11 +196,14 @@ def register(app, settings: Settings) -> None:
     @app.tool(
         annotations=READ_ONLY,
         description=(
-            "List reports in the Sightline corpus (newest first) with publisher, date, "
-            "countries and URLs. Use it when the user asks 'what has been published about X' "
-            "or before fetching a specific report. Returns metadata only, not full text."
+            "List individual reports in the Sightline corpus (newest first) with publisher, "
+            "date, countries and URLs, 25 per page. Use it when the user asks 'what has been "
+            "published about X' or to pick a report to cite. For aggregate coverage (counts by "
+            "publisher, date range, theme filter) use browse_corpus; for the content of reports "
+            "use search_evidence. Returns metadata only, not full text."
         ),
     )
+    @describe_params
     def list_reports(
         ctx: Context,
         country: str = "",
@@ -246,11 +251,14 @@ def register(app, settings: Settings) -> None:
     @app.tool(
         annotations=READ_ONLY,
         description=(
-            "Fetch one report's metadata (title, publisher, date, countries, themes, URL) by "
-            "report_id from a previous list_reports or search_evidence result. Use the URL to "
-            "cite the source. Full text is not returned."
+            "Fetch one report's metadata (title, publisher, date, countries, themes, language, "
+            "chunk count, URL) by report_id from a previous list_reports or search_evidence "
+            "result. Use the URL to cite the source. Full text is not returned: to read what the "
+            "report says, call search_evidence with its topic and country (passages come back "
+            "with the same URL), or open the URL. Returns ok=false if the id is unknown."
         ),
     )
+    @describe_params
     def get_report(ctx: Context, report_id: int) -> str:
         """Args:
         report_id: numeric id from search_evidence or list_reports.
@@ -276,6 +284,7 @@ def register(app, settings: Settings) -> None:
             "tier_3_telemetry values are unverified signals and must be labelled as such."
         ),
     )
+    @describe_params
     def get_funding_and_displacement(
         ctx: Context,
         country_iso3: str,
@@ -324,6 +333,7 @@ def register(app, settings: Settings) -> None:
             "wants an existing structured analysis rather than fresh evidence search."
         ),
     )
+    @describe_params
     def list_sitreps(ctx: Context, country: str = "", limit: int = 10) -> str:
         """Args:
         country: optional country name filter.
@@ -344,6 +354,7 @@ def register(app, settings: Settings) -> None:
             "citations. Use it to quote or summarise an existing analysis."
         ),
     )
+    @describe_params
     def get_sitrep(ctx: Context, sitrep_id: str) -> str:
         """Args:
         sitrep_id: id from list_sitreps.
@@ -369,6 +380,7 @@ def register(app, settings: Settings) -> None:
             "day on the free tier; run check_sitrep_citations on the draft before delivering it."
         ),
     )
+    @describe_params
     def build_sitrep_bundle(
         ctx: Context,
         country_iso3: str,
@@ -526,12 +538,14 @@ def register(app, settings: Settings) -> None:
     @app.tool(
         annotations=READ_ONLY,
         description=(
-            "Browse the ENTIRE indexed corpus, newest first, with filters and aggregate stats "
-            "(publisher counts, date range, total). Read-only: Sightline never exposes writes. "
-            "Use it to see what exists for a country/publisher/theme before asking for evidence, "
-            "then cite reports by their URLs in anything you write."
+            "Survey corpus coverage: aggregate stats (total, top publishers, date range) plus "
+            "up to 100 reports per page, filterable by country, publisher, theme and date. Use "
+            "it to judge how much evidence exists for a country/theme before researching, or to "
+            "page through everything in bulk. To pick a few reports to cite, list_reports is "
+            "lighter; for content use search_evidence. Read-only."
         ),
     )
+    @describe_params
     def browse_corpus(
         ctx: Context,
         country: str = "",
@@ -584,6 +598,7 @@ def register(app, settings: Settings) -> None:
             "tier_3_telemetry only as an unverified signal."
         ),
     )
+    @describe_params
     def list_indicators(
         ctx: Context,
         country_iso3: str = "",
@@ -638,6 +653,7 @@ def register(app, settings: Settings) -> None:
             "flagged with cache_hit."
         ),
     )
+    @describe_params
     def get_country_brief(ctx: Context, country: str) -> str:
         """Args:
         country: ISO3 code, e.g. "SDN".
@@ -667,6 +683,7 @@ def register(app, settings: Settings) -> None:
             "nothing, or when the user asks what data Sightline has."
         ),
     )
+    @describe_params
     def get_index_status(ctx: Context) -> str:
         def run() -> str:
             try:

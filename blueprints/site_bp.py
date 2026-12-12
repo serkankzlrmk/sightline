@@ -121,6 +121,18 @@ def llms() -> Response:
     )
 
 
+# IndexNow (https://www.indexnow.org): lets Bing, which ChatGPT search and
+# Copilot rely on, recrawl changed pages immediately. The key is public by
+# design: it only proves we control this host. scripts/indexnow_submit.py
+# pings the API with the sitemap URLs after a deploy.
+INDEXNOW_KEY = "5d36e4afda9f1bb4cb29183882f3eec8"
+
+
+@site_bp.route(f"/{INDEXNOW_KEY}.txt", methods=["GET"])
+def indexnow_key() -> Response:
+    return Response(INDEXNOW_KEY, mimetype="text/plain", headers={"Cache-Control": "public, max-age=86400"})
+
+
 @site_bp.route("/robots.txt", methods=["GET"])
 def robots() -> Response:
     base = SITE_URL.rstrip("/")
