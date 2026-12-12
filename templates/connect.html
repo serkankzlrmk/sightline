@@ -5,9 +5,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Connect an AI assistant · Sightline</title>
-  <meta name="description" content="Connect Claude, ChatGPT or Gemini to Sightline's cited humanitarian evidence in under two minutes.">
+  {% set active_tab = assistant or 'claude' %}
+  <title>{{ guide.title if guide else 'Connect an AI assistant to humanitarian data · Claude, ChatGPT, Copilot, Gemini · Sightline' }}</title>
+  <meta name="description" content="{{ guide.description if guide else 'Connect Claude, ChatGPT, Microsoft Copilot or Gemini to cited humanitarian evidence: ReliefWeb reports, OCHA FTS funding, IOM DTM displacement and UNHCR data. Free, read-only MCP connector.' }}">
   <link rel="canonical" href="{{ canonical }}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="{{ canonical }}">
+  <meta property="og:title" content="{{ guide.title if guide else 'Connect an AI assistant to humanitarian data · Sightline' }}">
+  <meta property="og:description" content="{{ guide.description if guide else 'Cited humanitarian evidence for Claude, ChatGPT, Copilot and Gemini over a read-only MCP connector.' }}">
+  <meta property="og:image" content="/static/logo-signal-horizon.png">
+  {% for block in structured_data %}
+  <script type="application/ld+json">{{ block | tojson }}</script>
+  {% endfor %}
   <link rel="icon" href="/static/logo-signal-horizon.png" type="image/png">
   {% include '_analytics_head.html' %}
   <script defer src="/static/analytics.js?v=1"></script>
@@ -305,6 +314,35 @@
       font-variant-numeric: tabular-nums;
     }
     .stage-foot b { color: #0B1220; font-weight: 600; }
+
+    /* ── Assistant guides: example questions + guide links ─────────────── */
+    .ask-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .ask-list li {
+      background: #FFFFFF;
+      border: 1px solid #E5E9F0;
+      border-radius: 12px;
+      padding: 16px 18px;
+      font-size: 15px;
+      line-height: 1.5;
+      color: #0B1220;
+    }
+    .guide-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      margin-top: 20px;
+      font-size: 14px;
+      color: var(--slc-muted);
+    }
+    .guide-links a[aria-current="page"] { font-weight: 600; color: #0B1220; }
+    @media (max-width: 980px) { .ask-list { grid-template-columns: minmax(0, 1fr); } }
 
     /* ── Section Headings (Editorial Vertical Stack) ───────────────────── */
     .sec-head {
@@ -853,9 +891,15 @@
   <section class="band hero-band">
     <div class="container hero-grid">
       <div>
+        {% if guide %}
+        <span class="hero-kicker">{{ guide.kicker }}</span>
+        <h1>{{ guide.h1 }}<br><span class="hl">{{ guide.h1_hl }}</span></h1>
+        <p class="lede">{{ guide.lede }}</p>
+        {% else %}
         <span class="hero-kicker">Model Context Protocol · Read-only</span>
         <h1>Your AI assistant,<br><span class="hl">with humanitarian evidence it can cite.</span></h1>
-        <p class="lede">Plug Sightline into Claude, ChatGPT, or Gemini. Ask about any crisis and get grounded answers where every figure carries a direct source link.</p>
+        <p class="lede">Plug Sightline into Claude, ChatGPT, Microsoft Copilot or Gemini. Ask about any crisis and get grounded answers from ReliefWeb, OCHA FTS, IOM DTM and UNHCR data, where every figure carries a direct source link.</p>
+        {% endif %}
         <div class="cta-row">
           <a class="slc-btn slc-btn-primary" href="#setup">Connect in 2 minutes</a>
           <a class="slc-btn slc-btn-ghost" href="/app">Try it in the app first</a>
@@ -901,6 +945,20 @@
     </div>
   </section>
 
+  {% if guide %}
+  <section class="band band--compact" aria-labelledby="ask-title">
+    <div class="container">
+      <div class="sec-head">
+        <h2 id="ask-title">Try asking {{ guide.name }}</h2>
+        <p>Once Sightline is connected, questions like these come back with a source link on every figure.</p>
+      </div>
+      <ul class="ask-list">
+        {% for q in guide.examples %}<li>“{{ q }}”</li>{% endfor %}
+      </ul>
+    </div>
+  </section>
+  {% endif %}
+
   <!-- Band 2: Full-Bleed Institutional Sources Ledger -->
   <section class="band band--tinted band--compact" aria-labelledby="sources-title">
     <div class="container">
@@ -919,8 +977,14 @@
         <h2 id="setup-title">Connect in 3 steps</h2>
         <p>Choose your assistant below. Same read-only endpoint, five ways in.</p>
       </div>
+      <nav class="guide-links" aria-label="Setup guides by assistant">
+        <span>Step-by-step guides:</span>
+        {% for key in guide_order %}
+        <a href="/connect/{{ key }}"{% if key == assistant %} aria-current="page"{% endif %}>{{ guides[key].name }}</a>
+        {% endfor %}
+      </nav>
 
-      <div class="workbench">
+      <div class="workbench" data-initial-tab="{{ active_tab }}">
         <div class="tabs" role="tablist" aria-label="Choose your assistant">
           <button type="button" role="tab" data-path-tab="claude" data-track-event="connect_tab" data-track-name="claude">
             <span class="tab-top">
@@ -962,7 +1026,7 @@
         </div>
 
         <div class="workbench-stage">
-          <section class="panel is-active" data-path-panel="claude">
+          <section class="panel{% if active_tab == 'claude' %} is-active{% endif %}" data-path-panel="claude"{% if active_tab != 'claude' %} hidden{% endif %}>
             <div class="panel-head">
               {{ cl.assistant_logo('claude', 'pg-hdr-claude', 22) }}
               <div>
@@ -974,7 +1038,7 @@
             {{ cs.steps('claude', 'page', mcp_url) }}
           </section>
 
-          <section class="panel" data-path-panel="chatgpt" hidden>
+          <section class="panel{% if active_tab == 'chatgpt' %} is-active{% endif %}" data-path-panel="chatgpt"{% if active_tab != 'chatgpt' %} hidden{% endif %}>
             <div class="panel-head">
               {{ cl.assistant_logo('chatgpt', 'pg-hdr-chatgpt', 22) }}
               <div>
@@ -986,7 +1050,7 @@
             {{ cs.steps('chatgpt', 'page', mcp_url) }}
           </section>
 
-          <section class="panel" data-path-panel="gemini" hidden>
+          <section class="panel{% if active_tab == 'gemini' %} is-active{% endif %}" data-path-panel="gemini"{% if active_tab != 'gemini' %} hidden{% endif %}>
             <div class="panel-head">
               {{ cl.assistant_logo('gemini', 'pg-hdr-gemini', 22) }}
               <div>
@@ -997,7 +1061,7 @@
             {{ cs.steps('gemini', 'page', mcp_url) }}
           </section>
 
-          <section class="panel" data-path-panel="copilot" hidden>
+          <section class="panel{% if active_tab == 'copilot' %} is-active{% endif %}" data-path-panel="copilot"{% if active_tab != 'copilot' %} hidden{% endif %}>
             <div class="panel-head">
               {{ cl.assistant_logo('copilot', 'pg-hdr-copilot', 22) }}
               <div>
@@ -1008,7 +1072,7 @@
             {{ cs.steps('copilot', 'page', mcp_url) }}
           </section>
 
-          <section class="panel" data-path-panel="cli" hidden>
+          <section class="panel{% if active_tab == 'cli' %} is-active{% endif %}" data-path-panel="cli"{% if active_tab != 'cli' %} hidden{% endif %}>
             <div class="panel-head">
               {{ cl.assistant_logo('cli', 'pg-hdr-cli', 22) }}
               <div>
@@ -1251,6 +1315,12 @@
         <p class="faq-intro">Straight answers on quotas, workspace policies, and how MCP works.</p>
       </div>
       <div class="slc-faq">
+        {% for q, a in guide_faq %}
+        <details>
+          <summary>{{ q }}</summary>
+          <p>{{ a }}</p>
+        </details>
+        {% endfor %}
         <details>
           <summary>Is it free?</summary>
           <p>Yes. The free tier includes generous read-only lookups (500 indexed + 30 live requests per day) and 1 SITREP bundle per day. If your team needs higher volume, use the form above.</p>
@@ -1285,11 +1355,13 @@
   <a href="/app">Open app</a>
   <a href="/privacy">Privacy</a>
   <a href="/terms">Terms</a>
+  {% for key in guide_order %}<a href="/connect/{{ key }}">Connect {{ guides[key].name }}</a>
+  {% endfor %}
   <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>
   <span class="footer-tag">Sightline · humanitarian evidence for your assistant</span>
 </footer>
 
 <div class="toast" id="connect-toast" role="status" aria-live="polite">Copied</div>
-<script defer src="/static/connect.js?v=3"></script>
+<script defer src="/static/connect.js?v=4"></script>
 </body>
 </html>
