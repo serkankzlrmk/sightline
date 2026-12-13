@@ -822,6 +822,9 @@ def api_agent_chat():
                             duration_ms = int((_time.time() - ts) * 1000)
                             _tool_start_times.pop(i)
                             break
+                    own_ms = (getattr(chunk, "additional_kwargs", None) or {}).get("duration_ms")
+                    if isinstance(own_ms, int) and own_ms >= 0:
+                        duration_ms = own_ms
                     tools_used.append(
                         {
                             "tool": tool_name,
