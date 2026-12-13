@@ -151,6 +151,23 @@ class HazardFetchError(RuntimeError):
     """An upstream hazard feed could not be fetched (as opposed to returning zero events)."""
 
 
+def _feed_date(value: Any) -> str:
+    """YYYY-MM-DD from an RSS (RFC 822) or ISO 8601 date string; '' when unparseable."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).date().isoformat()
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+
+        return parsedate_to_datetime(raw).date().isoformat()
+    except (TypeError, ValueError, IndexError):
+        return ""
+
+
 def fetch_gdacs_hazards(now: datetime | None = None) -> list[dict[str, Any]]:
     """Fetch active GDACS alerts (keyless RSS) and normalize to `live_hazards` rows."""
     from reliefweb_api.gdacs_client import GDACSClient
@@ -160,20 +177,21 @@ def fetch_gdacs_hazards(now: datetime | None = None) -> list[dict[str, Any]]:
     default_expiry = (ts + timedelta(days=10)).isoformat()
 
     client = GDACSClient.from_env()
-    res = client.get_alerts(limit=100)
-    if not res.success:
-        raise HazardFetchError(f"GDACS fetch failed: {res.error}")
+    try:
+        alerts = client.fetch_alerts_strict()
+    except Exception as exc:  # noqa: BLE001
+        raise HazardFetchError(f"GDACS fetch failed: {type(exc).__name__}: {exc}") from exc
 
     rows: list[dict[str, Any]] = []
-    for item in res.data or []:
+    for item in alerts[:100]:
         ev_id = str(item.get("event_id") or item.get("guid") or item.get("title") or "").strip()
         if not ev_id:
             continue
         sev = str(item.get("alert_level") or "Green").strip().capitalize()
         if sev not in _SEVERITY_RANK:
             sev = "Green"
-        lat = item.get("lat")
-        lng = item.get("lng")
+        lat = item.get("latitude", item.get("lat"))
+        lng = item.get("longitude", item.get("lng"))
         try:
             lat = float(lat) if lat is not None and lat != "" else None
             lng = float(lng) if lng is not None and lng != "" else None
@@ -181,9 +199,9 @@ def fetch_gdacs_hazards(now: datetime | None = None) -> list[dict[str, Any]]:
             lat, lng = None, None
         cname, iso3 = _resolve_country(str(item.get("country") or ""), str(item.get("iso3") or ""), lat, lng)
         ev_type = _GDACS_TYPE_MAP.get(str(item.get("event_type") or "").upper(), "other")
-        ev_date = str(item.get("from_date") or item.get("pub_date") or ts.date().isoformat())[:10]
-        to_date = str(item.get("to_date") or "").strip()
-        expires = f"{to_date[:10]}T23:59:59+00:00" if len(to_date) >= 10 else default_expiry
+        ev_date = _feed_date(item.get("from_date")) or _feed_date(item.get("pub_date")) or ts.date().isoformat()
+        to_date = _feed_date(item.get("to_date"))
+        expires = f"{to_date}T23:59:59+00:00" if to_date else default_expiry
         rows.append(
             {
                 "event_key": f"gdacs:{ev_type}:{ev_id}",
