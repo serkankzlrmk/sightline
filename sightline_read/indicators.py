@@ -32,12 +32,27 @@ def series(query: SeriesQuery) -> dict:
     """Latest reading per indicator for a country (tier-labelled)."""
     from datasources import latest_indicators
 
-    rows = latest_indicators(
-        country_iso3=query.country_iso3 or None,
-        tier=query.tier or None,
-        limit=max(1, min(int(query.limit or 50), 200)),
-    )
+    limit = max(1, min(int(query.limit or 50), 200))
     wanted = {i for i in query.indicators if i}
+    if wanted:
+        # Filter in SQL, per indicator: filtering after the newest-`limit` cut
+        # hid any requested indicator that was older than the newest rows.
+        rows = []
+        for name in sorted(wanted):
+            rows.extend(
+                latest_indicators(
+                    indicator=name,
+                    country_iso3=query.country_iso3 or None,
+                    tier=query.tier or None,
+                    limit=limit,
+                )
+            )
+    else:
+        rows = latest_indicators(
+            country_iso3=query.country_iso3 or None,
+            tier=query.tier or None,
+            limit=limit,
+        )
     points = []
     for row in rows:
         if wanted and row["indicator"] not in wanted:

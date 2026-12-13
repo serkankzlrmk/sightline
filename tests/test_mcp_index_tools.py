@@ -512,6 +512,45 @@ def test_funding_tool_says_when_the_filter_matched_nothing(app_with_corpus, tmp_
         ind_store.configure("")
 
 
+def test_funding_tool_filter_finds_indicators_older_than_the_newest_rows(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_old.db"))
+    try:
+        newer = [
+            ind_store.IndicatorPoint(
+                source="wfp",
+                indicator=f"wfp_price_item_{i:02d}",
+                country_iso3="SDN",
+                value=float(i),
+                unit="SDG/KG",
+                measure_type="signal",
+                source_tier="tier_2_context",
+                as_of_date="2026-12-01",
+            )
+            for i in range(60)
+        ]
+        older = ind_store.IndicatorPoint(
+            source="hdx",
+            indicator="hdx_idps_total",
+            country_iso3="SDN",
+            value=8_900_000,
+            unit="individuals",
+            measure_type="stock",
+            source_tier="tier_1_core",
+            as_of_date="2026-06-01",
+        )
+        ind_store.store_points([*newer, older])
+        payload = _call(
+            app_with_corpus,
+            "get_funding_and_displacement",
+            {"country_iso3": "SDN", "indicators_filter": "hdx_idps_total"},
+        )
+        assert [p["indicator"] for p in payload["data"]] == ["hdx_idps_total"]
+    finally:
+        ind_store.configure("")
+
+
 def test_funding_tool_reports_source_discrepancies(app_with_corpus, tmp_path):
     from datasources import indicators
 
