@@ -111,7 +111,7 @@ SOURCES: tuple[SourceSpec, ...] = (
         freshness_ttl_s=604800,
         hard_max_age_s=2592000,
         auth_env=("HDX_APP_IDENTIFIER",),
-        rate_limit="10 req/min",
+        rate_limit="60 req/min client limit",
         notes="Refugees, IDPs, funding, conflict, food security, WFP food prices, national risk.",
     ),
     SourceSpec(
@@ -125,7 +125,7 @@ SOURCES: tuple[SourceSpec, ...] = (
         freshness_ttl_s=604800,
         hard_max_age_s=1814400,
         auth_env=("HDX_APP_IDENTIFIER",),
-        rate_limit="10 req/min (via HDX HAPI)",
+        rate_limit="60 req/min client limit (via HDX HAPI)",
         notes="WFP Market Monitor staple commodity prices via HDX HAPI; direct DataBridges OAuth2 (mVAM FCS/rCSI/CARI) optional.",
     ),
     SourceSpec(

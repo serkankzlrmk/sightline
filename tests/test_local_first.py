@@ -201,3 +201,31 @@ def test_try_local_swallows_errors(store, monkeypatch):
     monkeypatch.setenv("LOCAL_FIRST_TOOLS", "all")
     monkeypatch.setattr(local_first, "resolve", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db")))
     assert local_first.try_local("hdx_get_idps", "hdx.idps", "SDN", detail_hint=True) is None
+
+
+def test_enabled_warns_once_on_unknown_values(monkeypatch, caplog):
+    monkeypatch.setattr(local_first, "_warned_values", set())
+    monkeypatch.setenv("LOCAL_FIRST_TOOLS", "hdx_get_idp")
+    with caplog.at_level("WARNING", logger="sightline_read.local_first"):
+        assert local_first.enabled("hdx_get_idps") is False
+        assert local_first.enabled("hdx_get_idps") is False
+    warnings = [r for r in caplog.records if "unrecognised" in r.getMessage()]
+    assert len(warnings) == 1 and "hdx_get_idp" in warnings[0].getMessage()
+
+
+def test_known_values_do_not_warn(monkeypatch, caplog):
+    monkeypatch.setattr(local_first, "_warned_values", set())
+    monkeypatch.setenv("LOCAL_FIRST_TOOLS", "hdx_get_idps,idmc_displacement")
+    with caplog.at_level("WARNING", logger="sightline_read.local_first"):
+        assert local_first.enabled("hdx_get_idps") is True
+    assert not [r for r in caplog.records if "unrecognised" in r.getMessage()]
+
+
+def test_unavailable_fallback_serves_stored_totals_even_with_flag_off(store, monkeypatch):
+    monkeypatch.delenv("LOCAL_FIRST_TOOLS", raising=False)
+    _seed("hdx_idps_total", timedelta(minutes=1), as_of="2026-12-08")
+    out = json.loads(local_first.unavailable_fallback("hdx_get_idps", {"country_code": "SDN"}))
+    assert out["served_from"] in ("local", "local_stale") and out["points"]
+    assert "temporarily unavailable" in out["note"]
+    assert local_first.unavailable_fallback("hdx_get_idps", {"country_code": "YEM"}) is None
+    assert local_first.unavailable_fallback("search_sitreps", {"query": "x"}) is None

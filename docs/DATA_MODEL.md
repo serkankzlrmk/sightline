@@ -117,10 +117,11 @@ this volume without revoking connections** — clients would have to re-authoriz
 
 ## Retention and backup
 
-### Corpus retention (90 days)
+### Corpus retention (180 days)
 
-`reports` and `chunks` are **purged after 90 days**: `PURGE_DAYS = 90`
-(`scripts/daily_ingest.py`), applied on `reports.date`. The daily ingest runs with
+`reports` and `chunks` are **purged after 180 days**: `PURGE_DAYS =
+config.CORPUS_RETENTION_DAYS` (default 180, env `CORPUS_RETENTION_DAYS`;
+`scripts/daily_ingest.py`), applied on `reports.date`. The daily ingest runs with
 `--no-purge` and the scheduler then runs the purge as its own step —
 `python scripts/daily_ingest.py --purge-only` — followed by a
 `wal_checkpoint(TRUNCATE)` so freed pages reach the main file. The purge deletes
@@ -206,6 +207,5 @@ PII, so the backup directory is root-only and offsite objects are encrypted.
   corpus Chroma collection neither grows nor shrinks reliably.
 - `errors.db` uses `ERRORS_RETENTION_DAYS=90`; its `prune()` runs opportunistically
   when the store is first used in a process, not on a schedule.
-- Raising/lowering the 90-day corpus window and the archival horizon are owner
-  decisions still pending; the current code only implements the 90-day hot
-  corpus.
+- The corpus window is 180 days (`CORPUS_RETENTION_DAYS`); the archival horizon
+  is not implemented.

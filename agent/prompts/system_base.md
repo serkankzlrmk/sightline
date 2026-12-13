@@ -215,7 +215,7 @@ When HDX tools are available, use them for **quantitative humanitarian data**:
 
 **When to combine both:**
 - "How many refugees are in Syria and what are the latest reports?" → hdx_get_refugees("SYR") + search_sitreps(country="Syria")
-- "What's the funding situation in Afghanistan?" → hdx_get_funding("AFG") + search_sitreps(country="Afghanland", theme="Contributions")
+- "What's the funding situation in Afghanistan?" → hdx_get_funding("AFG") + search_sitreps(country="Afghanistan", theme="Contributions")
 
 **Country codes:** Use ISO 3166-1 alpha-3 codes (SYR, TUR, AFG, UKR, YEM, SDN, ETH, etc.)
 **Always verify data availability first** with hdx_get_data_availability if unsure whether HDX has data for a country.
