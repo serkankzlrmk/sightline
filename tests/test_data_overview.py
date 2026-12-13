@@ -141,3 +141,28 @@ def test_endpoint_rejects_non_admin(client, stores):
     ):
         resp = client.get("/api/admin/data/overview", headers={"Authorization": "Bearer t"})
     assert resp.status_code == 403
+
+
+def test_recently_expired_hazards_are_not_flagged(stores):
+    from datetime import timedelta
+
+    from datasources.hazards import store_hazards
+
+    def _row(key: str, expires: datetime):
+        return {
+            "event_key": f"gdacs:flood:{key}",
+            "source": "gdacs",
+            "hazard_type": "flood",
+            "severity": "Orange",
+            "title": "Flood",
+            "event_date": "2026-12-10",
+            "expires_at": expires.isoformat(),
+            "fetched_at": (NOW - timedelta(hours=3)).isoformat(),
+        }
+
+    store_hazards(
+        [_row("recent", NOW - timedelta(minutes=30)), _row("old", NOW - timedelta(hours=5))], purge_expired=False
+    )
+    data = overview.data_overview(now=NOW, corpus_db_path=stores["corpus"])
+    hazards = next(s for s in data["stores"] if s["key"] == "hazards")
+    assert hazards["retention"]["rows_past_window"] == 1

@@ -42,6 +42,7 @@ _DEFAULT_DTM_COUNTRIES = "AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HT
 _DEFAULT_WFP_COUNTRIES = "SDN,YEM,SOM,SSD,ETH,AFG,SYR,COD,NGA,HTI"
 
 WFP_RETENTION_DAYS = 365
+HAZARD_PURGE_GRACE_S = 2 * 3600
 
 
 def _codes(env: str, default: str) -> list[str]:
@@ -115,7 +116,7 @@ def _corpus_store(path: str, today: date) -> dict[str, Any]:
     }
 
 
-def _indicator_stores(today: date) -> list[dict[str, Any]]:
+def _indicator_stores(today: date, now: datetime) -> list[dict[str, Any]]:
     path = indicators.db_path()
     conn = indicators.connect()
     try:
@@ -137,10 +138,12 @@ def _indicator_stores(today: date) -> list[dict[str, Any]]:
         expired = 0
         if not hazards.get("missing"):
             hazards_last = conn.execute("SELECT MAX(fetched_at) FROM live_hazards").fetchone()[0] or ""
-            now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+            # Expired events are purged on every refresh, so only rows that
+            # outlived a missed refresh (2 h grace) count as overdue.
+            overdue_iso = (now - timedelta(seconds=HAZARD_PURGE_GRACE_S)).isoformat(timespec="seconds")
             expired = int(
                 conn.execute(
-                    "SELECT COUNT(*) FROM live_hazards WHERE expires_at != '' AND expires_at < ?", (now_iso,)
+                    "SELECT COUNT(*) FROM live_hazards WHERE expires_at != '' AND expires_at < ?", (overdue_iso,)
                 ).fetchone()[0]
             )
         runs = _table(conn, "source_runs", "started_at")
@@ -353,7 +356,7 @@ def data_overview(*, now: datetime | None = None, corpus_db_path: str | None = N
     corpus = _safe("reports", lambda: _corpus_store(corpus_db_path, today), None)
     if corpus:
         stores.append(corpus)
-    stores.extend(_safe("indicators", lambda: _indicator_stores(today), []))
+    stores.extend(_safe("indicators", lambda: _indicator_stores(today, now), []))
     sources = _safe("sources", _sources, [])
     coverage = _safe("coverage", lambda: _coverage(now), None)
     return {

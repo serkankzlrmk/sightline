@@ -468,8 +468,13 @@ def finish_run(
     upstream_status: str = "",
     pages: int | None = None,
     owner: str = "",
+    accepted: int | None = None,
 ) -> dict[str, Any]:
-    """Finalize an attempt; a successful/empty finish advances last_success_at."""
+    """Finalize an attempt; a successful/empty finish advances last_success_at.
+
+    ``accepted`` is for sources that do not write through ``record_page``
+    (live hazards) and report their stored row count directly.
+    """
     if status not in FINAL_STATUSES:
         raise ValueError(f"invalid final status: {status}")
     now = iso()
@@ -484,6 +489,9 @@ def finish_run(
             if pages is not None:
                 fields.append("pages=?")
                 params.append(pages)
+            if accepted is not None:
+                fields.append("accepted=?")
+                params.append(int(accepted))
             if upstream_status:
                 fields.append("upstream_status=?")
                 params.append(upstream_status)

@@ -131,3 +131,87 @@ def test_map_hazards_endpoint_reads_db_directly(isolated_hazards_db):
     assert body["hazards"][0]["source"] == "usgs"
     assert body["hazards"][0]["severity"] == "Orange"
     assert "tier_3_telemetry" in body["telemetry_note"]
+
+
+def _fake_row(src: str, key: str):
+    now = datetime.now(UTC)
+    return {
+        "event_key": f"{src}:{key}",
+        "source": src,
+        "source_tier": "tier_3_telemetry",
+        "hazard_type": "flood",
+        "severity": "Orange",
+        "country_iso3": "SDN",
+        "country_name": "Sudan",
+        "lat": 15.5,
+        "lng": 32.5,
+        "title": "Flood",
+        "url": "",
+        "event_date": now.date().isoformat(),
+        "expires_at": (now + timedelta(days=3)).isoformat(),
+        "fetched_at": now.isoformat(),
+    }
+
+
+def test_refresh_records_each_feed_in_the_run_ledger(isolated_hazards_db, monkeypatch):
+    from datasources import freshness, hazards, source_runs
+
+    def _boom(now=None):
+        raise hazards.HazardFetchError("NASA EONET fetch failed: ConnectError")
+
+    monkeypatch.setattr(hazards, "fetch_gdacs_hazards", lambda now=None: [_fake_row("gdacs", "1")])
+    monkeypatch.setattr(hazards, "fetch_eonet_hazards", _boom)
+    monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", lambda now=None: [])
+    monkeypatch.setattr("config.FIRMS_MAP_KEY", "", raising=False)
+
+    result = hazards.refresh_all_hazards()
+    assert result["ok"] is False
+    assert result["by_source"] == {"gdacs": 1, "nasa_eonet": 0, "usgs": 0}
+    assert "nasa_eonet" in result["failed"]
+
+    gdacs = source_runs.source_state("gdacs")
+    assert gdacs["last_attempt_status"] == "ok"
+    assert gdacs["last_run"]["accepted"] == 1
+    eonet = source_runs.source_state("eonet")
+    assert eonet["last_attempt_status"] == "failed"
+    assert eonet["last_error_class"] == "upstream"
+    assert "ConnectError" in eonet["last_run"]["error_detail"]
+    usgs = source_runs.source_state("usgs")
+    assert usgs["last_attempt_status"] == "empty"
+    assert usgs["last_success_at"]
+    assert source_runs.source_state("nasa_firms") is None
+
+    snap = freshness.source_freshness(corpus_db_path=str(isolated_hazards_db.parent / "none.db"))
+    status = {e["source"]: e["status"] for e in snap["sources"]}
+    assert status["gdacs"] == "fresh"
+    assert status["eonet"] == "failing"
+
+
+def test_empty_feed_stays_fresh_through_the_ledger(isolated_hazards_db, monkeypatch):
+    from datasources import freshness, hazards
+
+    monkeypatch.setattr(hazards, "fetch_gdacs_hazards", lambda now=None: [])
+    monkeypatch.setattr(hazards, "fetch_eonet_hazards", lambda now=None: [])
+    monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", lambda now=None: [])
+    monkeypatch.setattr("config.FIRMS_MAP_KEY", "", raising=False)
+    hazards.refresh_all_hazards()
+    snap = freshness.source_freshness(corpus_db_path=str(isolated_hazards_db.parent / "none.db"))
+    status = {e["source"]: e["status"] for e in snap["sources"]}
+    assert status["gdacs"] == "fresh"
+    assert status["eonet"] == "fresh"
+
+
+def test_cli_exit_code_only_fails_when_every_feed_fails(isolated_hazards_db, monkeypatch):
+    from datasources import hazards
+
+    def _boom(now=None):
+        raise hazards.HazardFetchError("down")
+
+    monkeypatch.setattr("config.FIRMS_MAP_KEY", "", raising=False)
+    monkeypatch.setattr("sys.argv", ["hazards", "--refresh"])
+    monkeypatch.setattr(hazards, "fetch_gdacs_hazards", _boom)
+    monkeypatch.setattr(hazards, "fetch_eonet_hazards", _boom)
+    monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", lambda now=None: [])
+    assert hazards.main() == 0
+    monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", _boom)
+    assert hazards.main() == 1
