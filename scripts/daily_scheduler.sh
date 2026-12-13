@@ -107,6 +107,13 @@ while :; do
       echo "[daily] weekly_quality_report rc=$weekly_rc"
     fi
 
+    # Rolling indicator retention (INDICATOR_RETENTION_DAYS, default 365 days),
+    # after all indicator sources have written. The newest reading of every
+    # series is always kept. A failure must not abort the loop.
+    indicator_purge_rc=0
+    python -m datasources.indicators --purge || indicator_purge_rc=$?
+    echo "[daily] indicator_purge rc=$indicator_purge_rc"
+
     if python scripts/daily_ingest.py --date "$yesterday" --no-purge; then
       ingest_status=ok
       # Write the last-run marker only AFTER ingest succeeds: a failed run must

@@ -34,7 +34,7 @@ import os
 import re
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from datasources import provenance as _prov
@@ -64,6 +64,8 @@ COMPARABLE_MEASURES: dict[str, dict] = {
     },
 }
 DEFAULT_DISCREPANCY_PCT = 15.0
+# Rolling retention for indicator_points, by as_of_date (see purge_old_points).
+DEFAULT_RETENTION_DAYS = 365
 DISCREPANCY_GUIDANCE = (
     "Official sources disagree on this quantity. Quote each figure with its source and "
     "as_of_date; do not average them or silently pick one. Different reference dates and "
@@ -1000,3 +1002,95 @@ def quality_report(stale_days: int = 30) -> dict:
         "source_discrepancies": discrepancies[:50],
         "source_discrepancy_count": len(discrepancies),
     }
+
+
+# ── Retention ──────────────────────────────────────────────────────────────
+
+
+def retention_days() -> int:
+    """INDICATOR_RETENTION_DAYS (default 365). 0 or a negative value disables the purge."""
+    raw = os.getenv("INDICATOR_RETENTION_DAYS", "").strip()
+    if not raw:
+        return DEFAULT_RETENTION_DAYS
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("INDICATOR_RETENTION_DAYS=%r is not an integer; using %d", raw, DEFAULT_RETENTION_DAYS)
+        return DEFAULT_RETENTION_DAYS
+
+
+# A point is dropped only when it is older than the cutoff AND a newer point
+# exists for the same series. The newest reading of a series is always kept,
+# so slow-moving annual indicators (UNHCR, IDMC, FTS plans) never disappear
+# from briefs just because their publisher has not released a newer figure.
+_PURGE_WHERE = """
+    p.as_of_date < :cutoff
+    AND EXISTS (
+        SELECT 1 FROM indicator_points n
+        WHERE n.source = p.source
+          AND n.indicator = p.indicator
+          AND n.country_iso3 = p.country_iso3
+          AND n.admin_pcode = p.admin_pcode
+          AND n.as_of_date > p.as_of_date
+    )
+"""
+
+
+def purge_old_points(days: int | None = None, today: date | None = None, dry_run: bool = False) -> dict:
+    """Delete indicator points whose as_of_date is older than ``days``.
+
+    The newest point of each (source, indicator, country, admin area) series is
+    kept regardless of age. Returns {"enabled", "retention_days", "cutoff",
+    "deleted", "kept_latest_older_than_cutoff", "dry_run"}.
+    """
+    days = retention_days() if days is None else days
+    if days <= 0:
+        return {"enabled": False, "retention_days": days, "cutoff": "", "deleted": 0, "dry_run": dry_run}
+    today = today or datetime.now(UTC).date()
+    cutoff = (today - timedelta(days=days)).isoformat()
+    conn = connect()
+    try:
+        with conn:
+            if dry_run:
+                deleted = conn.execute(
+                    f"SELECT COUNT(*) FROM indicator_points p WHERE {_PURGE_WHERE}", {"cutoff": cutoff}
+                ).fetchone()[0]
+            else:
+                cur = conn.execute(
+                    f"DELETE FROM indicator_points WHERE id IN (SELECT p.id FROM indicator_points p WHERE {_PURGE_WHERE})",
+                    {"cutoff": cutoff},
+                )
+                deleted = cur.rowcount or 0
+        old_total = conn.execute("SELECT COUNT(*) FROM indicator_points WHERE as_of_date < ?", (cutoff,)).fetchone()[0]
+        kept = old_total - (deleted if dry_run else 0)
+    finally:
+        conn.close()
+    logger.info("indicator retention: cutoff=%s deleted=%d dry_run=%s", cutoff, deleted, dry_run)
+    return {
+        "enabled": True,
+        "retention_days": days,
+        "cutoff": cutoff,
+        "deleted": int(deleted),
+        "kept_latest_older_than_cutoff": int(kept),
+        "dry_run": dry_run,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """python -m datasources.indicators --purge [--dry-run] [--days N]"""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Indicator store maintenance")
+    parser.add_argument("--purge", action="store_true", help="apply the rolling retention window")
+    parser.add_argument("--days", type=int, default=None, help="override INDICATOR_RETENTION_DAYS")
+    parser.add_argument("--dry-run", action="store_true", help="count what would be deleted, change nothing")
+    args = parser.parse_args(argv)
+    if not args.purge:
+        parser.print_help()
+        return 2
+    print(json.dumps(purge_old_points(days=args.days, dry_run=args.dry_run), sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
