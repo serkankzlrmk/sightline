@@ -80,7 +80,10 @@ IndicatorPoint = indicators.IndicatorPoint
 def test_registry_ttls_match_plan():
     assert (get_source("fts").freshness_ttl_s, get_source("fts").hard_max_age_s) == (86400, 259200)
     assert (get_source("wfp_vam").freshness_ttl_s, get_source("wfp_vam").hard_max_age_s) == (604800, 1814400)
-    assert (get_source("reliefweb").freshness_ttl_s, get_source("gdacs").hard_max_age_s) == (93600, 259200)
+    assert (get_source("reliefweb").freshness_ttl_s, get_source("reliefweb").hard_max_age_s) == (93600, 259200)
+    # Hazards refresh hourly: aging after 3h, stale after a day.
+    assert (get_source("gdacs").freshness_ttl_s, get_source("gdacs").hard_max_age_s) == (10800, 86400)
+    assert (get_source("eonet").freshness_ttl_s, get_source("eonet").hard_max_age_s) == (10800, 86400)
     assert get_source("worldbank").freshness_ttl_s == 0
     assert all(s.hard_max_age_s >= s.freshness_ttl_s for s in SOURCES)
 
@@ -140,7 +143,7 @@ def test_aging_and_stale(stores):
 
 def test_hazards_aliases(stores):
     _put_hazard("gdacs", _iso(timedelta(hours=2)))
-    _put_hazard("nasa_eonet", _iso(timedelta(hours=30)))
+    _put_hazard("nasa_eonet", _iso(timedelta(hours=5)))
     snap = _snap(stores)
     assert _entry(snap, "gdacs")["status"] == "fresh"
     assert _entry(snap, "eonet")["status"] == "aging"

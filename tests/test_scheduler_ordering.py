@@ -115,3 +115,27 @@ def test_fts_run_outcomes_are_documented_as_ledger_recorded():
     text = _text()
     assert "datasources/source_runs.py" in text
     assert "run ledger" in text
+
+
+def test_hazards_refresh_runs_on_an_hourly_background_loop():
+    text = _text()
+    assert "HAZARDS_REFRESH_INTERVAL_S=${HAZARDS_REFRESH_INTERVAL_S:-3600}" in text
+    loop = text.index("hazards_loop() {")
+    main_loop = text.index("while :; do\n  today=$(date -u +%F)")
+    assert loop < main_loop, "the hazards loop must start before the daily loop blocks"
+    body = text[loop : text.index("\n}\n", loop)]
+    assert "python -m datasources.hazards --refresh || hazards_rc=$?" in body
+    assert 'sleep "$HAZARDS_REFRESH_INTERVAL_S"' in body
+    assert "  hazards_loop &\n" in text
+
+
+def test_daily_hazards_step_only_runs_when_hourly_loop_is_disabled():
+    text = _text()
+    guard = text.index('if [ "$HAZARDS_REFRESH_INTERVAL_S" -le 0 ]; then\n      hazards_rc=0')
+    daily_refresh = text.index("python -m datasources.hazards --refresh", guard)
+    assert daily_refresh - guard < 120
+
+
+def test_hazards_interval_is_sanitised_to_an_integer():
+    text = _text()
+    assert "''|*[!0-9]*) HAZARDS_REFRESH_INTERVAL_S=3600 ;;" in text
