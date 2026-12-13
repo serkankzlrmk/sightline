@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 STATUSES = ("fresh", "aging", "stale", "failing", "never")
 
 # Registry key -> live_hazards.source value.
-_HAZARD_SOURCES = {"gdacs": "gdacs", "eonet": "nasa_eonet"}
+_HAZARD_SOURCES = {"gdacs": "gdacs", "eonet": "nasa_eonet", "usgs": "usgs", "emsc": "emsc"}
 _CORPUS_SOURCE = "reliefweb"
 
 # (latest fetched_at, latest observation, record count)

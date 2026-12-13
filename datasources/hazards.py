@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import os
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -36,6 +37,7 @@ _SEVERITY_RANK = {"Red": 0, "Orange": 1, "Green": 2}
 
 _EONET_URL = "https://eonet.gsfc.nasa.gov/api/v3/events"
 _USGS_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
+_EMSC_URL = "https://www.seismicportal.eu/fdsnws/event/1/query"
 
 _GDACS_TYPE_MAP = {
     "EQ": "earthquake",
@@ -317,6 +319,7 @@ def fetch_usgs_earthquakes(
             {
                 "event_key": f"usgs:{fid}",
                 "source": "usgs",
+                "_event_ts": (ev_ms / 1000) if ev_ms else None,
                 "source_tier": "tier_3_telemetry",
                 "hazard_type": "earthquake",
                 "severity": sev,
@@ -334,8 +337,119 @@ def fetch_usgs_earthquakes(
     return rows
 
 
-def store_hazards(rows: list[dict[str, Any]], purge_expired: bool = True) -> dict[str, int]:
-    """Upsert normalized hazard rows into `indicators.db::live_hazards`."""
+def _quake_severity(mag: float) -> str:
+    return "Red" if mag >= 6.5 else ("Orange" if mag >= 5.5 else "Green")
+
+
+def emsc_min_magnitude() -> float:
+    try:
+        return float(os.getenv("EMSC_MIN_MAGNITUDE", "4.5"))
+    except ValueError:
+        return 4.5
+
+
+def fetch_emsc_earthquakes(
+    days: int = 7, min_magnitude: float | None = None, limit: int = 300, now: datetime | None = None
+) -> list[dict[str, Any]]:
+    """Fetch recent earthquakes from the EMSC FDSN event service (keyless).
+
+    EMSC (European-Mediterranean Seismological Centre) usually publishes
+    Euro-Mediterranean events, including Türkiye, faster and at lower
+    magnitudes than USGS. Default threshold: M4.5 (``EMSC_MIN_MAGNITUDE``).
+    """
+    ts = now or datetime.now(UTC)
+    fetched_at = ts.isoformat()
+    start = (ts - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    expires = (ts + timedelta(days=7)).isoformat()
+    minmag = emsc_min_magnitude() if min_magnitude is None else min_magnitude
+
+    try:
+        resp = httpx.get(
+            _EMSC_URL,
+            params={"format": "json", "starttime": start, "minmag": minmag, "limit": limit, "orderby": "time"},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json() if resp.content else {"features": []}
+    except Exception as exc:  # noqa: BLE001
+        raise HazardFetchError(f"EMSC earthquake fetch failed: {type(exc).__name__}: {exc}") from exc
+
+    rows: list[dict[str, Any]] = []
+    for feat in payload.get("features", []) or []:
+        props = feat.get("properties") or {}
+        uid = str(props.get("unid") or feat.get("id") or "").strip()
+        if not uid:
+            continue
+        try:
+            mag = float(props.get("mag") or 0.0)
+            lat = float(props["lat"]) if props.get("lat") is not None else None
+            lng = float(props["lon"]) if props.get("lon") is not None else None
+        except (TypeError, ValueError):
+            continue
+        region = str(props.get("flynn_region") or "").strip()
+        cname, iso3 = _resolve_country(region.title(), "", lat, lng)
+        raw_time = str(props.get("time") or "")
+        try:
+            ev_dt = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+        except ValueError:
+            ev_dt = None
+        rows.append(
+            {
+                "event_key": f"emsc:{uid}",
+                "source": "emsc",
+                "source_tier": "tier_3_telemetry",
+                "hazard_type": "earthquake",
+                "severity": _quake_severity(mag),
+                "country_iso3": iso3,
+                "country_name": cname,
+                "lat": lat,
+                "lng": lng,
+                "title": f"M{mag:.1f} earthquake — {region.title() or 'unknown region'}"[:240],
+                "url": f"https://www.seismicportal.eu/eventdetails.html?unid={uid}",
+                "event_date": ev_dt.date().isoformat() if ev_dt else ts.date().isoformat(),
+                "expires_at": expires,
+                "fetched_at": fetched_at,
+                "_event_ts": ev_dt.timestamp() if ev_dt else None,
+            }
+        )
+    return rows
+
+
+def _distance_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    dlat, dlng = math.radians(lat2 - lat1), math.radians(lng2 - lng1)
+    a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlng / 2) ** 2
+    return 6371.0 * 2 * math.asin(math.sqrt(a))
+
+
+def duplicate_quake_keys(rows: list[dict[str, Any]], max_seconds: float = 90.0, max_km: float = 150.0) -> set[str]:
+    """EMSC event keys that report the same earthquake as a USGS row in ``rows``.
+
+    Both agencies publish most M5+ events; USGS is kept as the canonical
+    record and the EMSC copy is dropped, so maps and briefs do not show one
+    quake twice. EMSC-only events (smaller or not yet in USGS) are kept.
+    """
+    usgs = [r for r in rows if r.get("source") == "usgs" and r.get("_event_ts") and r.get("lat") is not None]
+    dupes: set[str] = set()
+    for r in rows:
+        if r.get("source") != "emsc" or not r.get("_event_ts") or r.get("lat") is None:
+            continue
+        for u in usgs:
+            if abs(u["_event_ts"] - r["_event_ts"]) <= max_seconds and (
+                _distance_km(r["lat"], r["lng"], u["lat"], u["lng"]) <= max_km
+            ):
+                dupes.add(r["event_key"])
+                break
+    return dupes
+
+
+def store_hazards(
+    rows: list[dict[str, Any]], purge_expired: bool = True, delete_keys: set[str] | None = None
+) -> dict[str, int]:
+    """Upsert normalized hazard rows into `indicators.db::live_hazards`.
+
+    ``delete_keys`` removes previously stored events (e.g. an EMSC copy of a
+    quake that USGS now reports).
+    """
     conn = _ind.connect()
     try:
         _ensure_hazards_schema(conn)
@@ -367,6 +481,8 @@ def store_hazards(rows: list[dict[str, Any]], purge_expired: bool = True) -> dic
                 ),
             )
             written += 1
+        for key in sorted(delete_keys or ()):
+            conn.execute("DELETE FROM live_hazards WHERE event_key = ?", (key,))
         purged = 0
         if purge_expired:
             now_iso = datetime.now(UTC).isoformat()
@@ -447,7 +563,7 @@ def fetch_firms_hazards(
 
 # live_hazards.source -> run-ledger / registry key. Feeds without a registry
 # freshness entry are still recorded so the admin view shows their outcome.
-LEDGER_KEYS = {"gdacs": "gdacs", "nasa_eonet": "eonet", "usgs": "usgs", "nasa_firms": "nasa_firms"}
+LEDGER_KEYS = {"gdacs": "gdacs", "nasa_eonet": "eonet", "usgs": "usgs", "emsc": "emsc", "nasa_firms": "nasa_firms"}
 LEDGER_SCOPE = "global"
 
 
@@ -484,7 +600,9 @@ def _ledger_finish(begin: dict[str, Any] | None, status: str, *, accepted: int =
         logger.warning("hazards ledger finish failed: %s", exc)
 
 
-def refresh_all_hazards(sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs", "nasa_firms")) -> dict[str, Any]:
+def refresh_all_hazards(
+    sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs", "emsc", "nasa_firms"),
+) -> dict[str, Any]:
     """Fetch all enabled hazard feeds, upsert them into SQLite and record each feed in the run ledger.
 
     A feed that fails is recorded as ``failed`` (its stored events stay in
@@ -502,6 +620,7 @@ def refresh_all_hazards(sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs
         "gdacs": fetch_gdacs_hazards,
         "nasa_eonet": fetch_eonet_hazards,
         "usgs": fetch_usgs_earthquakes,
+        "emsc": fetch_emsc_earthquakes,
         "nasa_firms": fetch_firms_hazards,
     }
     for src in sources:
@@ -523,9 +642,12 @@ def refresh_all_hazards(sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs
         all_rows.extend(fetched)
         _ledger_finish(begin, "ok" if fetched else "empty", accepted=len(fetched))
 
-    stats = store_hazards(all_rows, purge_expired=True)
+    dupes = duplicate_quake_keys(all_rows)
+    all_rows = [r for r in all_rows if r["event_key"] not in dupes]
+    stats = store_hazards(all_rows, purge_expired=True, delete_keys=dupes)
     return {
         "ok": not failed,
+        "duplicates_dropped": len(dupes),
         "refreshed_at": now.isoformat(),
         "by_source": by_source,
         "failed": failed,
@@ -621,7 +743,7 @@ def hazards_meta() -> dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Refresh keyless live hazards (GDACS + NASA EONET + USGS)")
+    parser = argparse.ArgumentParser(description="Refresh keyless live hazards (GDACS + NASA EONET + USGS + EMSC)")
     parser.add_argument("--refresh", action="store_true", help="Fetch all keyless feeds and store in SQLite")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
