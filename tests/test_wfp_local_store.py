@@ -126,3 +126,43 @@ def test_chat_tool_live_fallback_is_windowed_and_capped(store, monkeypatch):
     out = json.loads(hdx_tools.hdx_get_wfp_food_prices.invoke({"country_code": "SYR"}))
     assert out["served_from"] == "live"
     assert len(seen) == 1 and seen[0]["start_date"] == wfp_prices.window_start(wfp_prices.LIVE_WINDOW_DAYS)
+
+
+# ── Ingest isolates per-country failures ────────────────────────────────────
+
+
+def test_ingest_skips_a_failing_country_and_keeps_the_others(store):
+    from datasources import freshness, ingest, source_runs
+
+    class Client:
+        def get_food_prices_sync(self, location_code=None, **_kw):
+            if location_code == "TCD":
+                return SimpleNamespace(success=False, status_code=500, error="HTTP 500: Internal Server Error")
+            return SimpleNamespace(success=True, data={"data": [_row(f"{location_code}-M", 100, "2026-11-30")]})
+
+    run = ingest.run_wfp_prices_source(
+        countries=("SYR", "TCD", "YEM"), scheduled_for="2026-12-13", client=Client(), max_attempts=1
+    )
+    assert run["status"] == source_runs.STATUS_PARTIAL
+    assert run["failed_countries"] == ["TCD"]
+    assert run["accepted"] == 2
+    assert wfp_markets.country_rows("SYR") and wfp_markets.country_rows("YEM")
+    assert wfp_markets.country_rows("TCD") is None
+    saved = {p["country_iso3"] for p in indicators.latest(source="wfp_vam")}
+    assert saved == {"SYR", "YEM"}
+
+    failing, error_class = freshness._ledger_overlay("wfp_vam")
+    assert error_class == "country_skipped" and failing is False
+
+
+def test_ingest_still_fails_when_every_country_fails(store):
+    from datasources import ingest, source_runs
+
+    class Client:
+        def get_food_prices_sync(self, **_kw):
+            return SimpleNamespace(success=False, status_code=500, error="HTTP 500: Internal Server Error")
+
+    run = ingest.run_wfp_prices_source(
+        countries=("SYR", "TCD"), scheduled_for="2026-12-13", client=Client(), max_attempts=1
+    )
+    assert run["status"] == source_runs.STATUS_FAILED

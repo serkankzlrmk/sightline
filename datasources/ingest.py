@@ -1273,14 +1273,22 @@ def run_wfp_prices_source(
             return page
 
         market_rows_stored = 0
+        # One country's upstream failure (e.g. an HDX 500 on a malformed row) must not
+        # abort the others: record it, keep going, and mark the run partial.
+        failed: dict[str, source_runs.SourceFetchError] = {}
         for code in countries:
-            window_rows = wfp_prices.all_rows(partial(read_page, code))
-            if not window_rows["ok"]:
-                raise source_runs.SourceFetchError(
-                    window_rows.get("error_class", "network"),
-                    f"WFP prices for {code}: {window_rows.get('error', '')}",
-                    retryable=False,
-                )
+            try:
+                window_rows = wfp_prices.all_rows(partial(read_page, code))
+                if not window_rows["ok"]:
+                    raise source_runs.SourceFetchError(
+                        window_rows.get("error_class", "network"),
+                        f"WFP prices for {code}: {window_rows.get('error', '')}",
+                        retryable=False,
+                    )
+            except source_runs.SourceFetchError as exc:
+                logger.warning("WFP prices skipped %s: %s", code, exc.detail)
+                failed[code] = exc
+                continue
             rows_seen += window_rows["rows_seen"]
             last_status_code = window_rows["status_code"]
             latest = wfp_prices.latest_rows(window_rows["data"])
@@ -1288,6 +1296,8 @@ def run_wfp_prices_source(
             all_points.extend(_wfp_period_points(code, latest, max_commodities))
             # Market-level rows for the chat tool's local-first read (12-month window).
             market_rows_stored += wfp_markets.replace_country(code, window_rows["data"])
+        if failed and len(failed) == len(countries):
+            raise next(reversed(failed.values()))
         wfp_markets.purge()
 
         page_sha = source_runs.payload_sha256(period_hashes)
@@ -1313,18 +1323,24 @@ def run_wfp_prices_source(
         )
         collision_count = int(counts.get("collisions", 0))
         rejected_count = int(counts.get("rejected", 0))
-        if rows_seen == 0:
+        if failed:
+            status = source_runs.STATUS_PARTIAL
+        elif rows_seen == 0:
             status = source_runs.STATUS_EMPTY
         elif not all_points or collision_count or rejected_count:
             status = source_runs.STATUS_PARTIAL
         else:
             status = source_runs.STATUS_OK
         error_class = "identity_collision" if collision_count else ("validation" if rejected_count else "")
+        if failed and not error_class:
+            error_class = "country_skipped"
+        failed_detail = "; ".join(f"{code}: {exc.error_class}" for code, exc in failed.items())
         finished = source_runs.finish_run(
             run_key,
             attempt,
             status,
             error_class=error_class,
+            error_detail=f"countries failed: {failed_detail}" if failed else "",
             upstream_status=last_status_code,
             pages=1,
         )
@@ -1340,6 +1356,7 @@ def run_wfp_prices_source(
             "status_code": last_status_code,
             "retry_attempts": used_attempts,
             "market_rows_stored": market_rows_stored,
+            "failed_countries": sorted(failed),
             "cursor_after": cursor_after,
             **{key: counts[key] for key in ("accepted", "rejected", "duplicates", "corrected", "collisions")},
         }
