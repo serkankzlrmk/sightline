@@ -29,7 +29,7 @@ langchain-core==1.7.7
 langchain-ollama==1.1.0
 langchain-openai==1.5.1
 langchain-google-genai==4.4.3
-langgraph==1.2.11
+langgraph==1.2.25
 
 # Vector store & SITREP clustering deps (chromadb, umap-learn, hdbscan) live in
 # requirements-vector.txt so lightweight/MCP installs do not pull vector/ML stacks.
