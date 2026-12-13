@@ -721,6 +721,20 @@ def admin_indicator_latest():
     return jsonify({"count": len(rows), "points": rows})
 
 
+@admin_bp.route("/data/overview", methods=["GET"])
+@require_admin
+def admin_data_overview():
+    """Aggregate state of every local data store (counts, dates, retention, ingest, coverage).
+
+    Aggregates only: no row contents are returned.
+    """
+    from datasources.overview import data_overview
+
+    resp = jsonify(data_overview())
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @admin_bp.route("/mcp/sitrep-quality", methods=["GET"])
 @require_admin
 def api_admin_sitrep_quality():
