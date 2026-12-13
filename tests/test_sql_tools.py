@@ -1,63 +1,77 @@
 """
-Test: SQL tool security — read-only enforcement, PII redaction, no chats.db access.
+Test: SQL tool security — read-only enforcement, curated-view scope, PII
+redaction, no chats.db access.
 
 These tests verify the sql_query tool's security boundaries:
 1. Only SELECT/WITH queries are allowed
 2. Forbidden keywords (INSERT, DROP, etc.) are rejected
-3. PII columns (uid, email, token) are redacted from results
-4. The database parameter is removed (no chats.db access)
-5. Results are capped at 50 rows
+3. Only the curated views (sightline_read.views) are reachable; raw tables,
+   the schema catalogue and PRAGMA table functions are denied
+4. PII columns (uid, email, token) are masked by the engine-level authorizer
+5. The database parameter is removed (no chats.db access)
+6. Results are capped at 50 rows
 """
 
+import json
 import sqlite3
 from pathlib import Path
 
 import pytest
 
-# ── Helper: create a temp database with sample data ──────────────────────────
+# ── Helper: create a temp corpus with the production reports/chunks schema ───
 
 
-def _create_test_db(path: Path, table_name: str = "reports"):
-    """Create a temporary SQLite database with test data."""
+def _create_test_db(path: Path, with_pii_table: bool = False):
+    """Create a temporary corpus DB with 60 reports, chunks and (optionally) a
+    PII table that must never be reachable through the tool."""
     conn = sqlite3.connect(str(path))
-    c = conn.cursor()
-    c.execute(f"""
-        CREATE TABLE {table_name} (
-            id INTEGER PRIMARY KEY,
-            title TEXT,
-            country TEXT,
-            source TEXT,
-            date TEXT
-        )
-    """)
-    for i in range(60):
-        c.execute(
-            f"INSERT INTO {table_name} (title, country, source, date) VALUES (?, ?, ?, ?)",
-            (f"Report {i}", "Sudan" if i % 3 == 0 else "Ukraine", "UNHCR", f"2024-01-{i % 28 + 1:02d}"),
-        )
-    conn.commit()
-    conn.close()
-
-
-def _create_test_db_with_pii(path: Path):
-    """Create a database with PII columns to test redaction."""
-    conn = sqlite3.connect(str(path))
-    c = conn.cursor()
-    c.execute("""
-        CREATE TABLE users (
-            id INTEGER PRIMARY KEY,
-            uid TEXT,
-            email TEXT,
-            name TEXT,
-            token TEXT
-        )
-    """)
-    c.execute(
-        "INSERT INTO users (uid, email, name, token) VALUES (?, ?, ?, ?)",
-        ("secret-uid-123", "user@test.com", "John Doe", "secret-token-abc"),
+    conn.executescript(
+        """
+        CREATE TABLE reports (
+            report_id INTEGER PRIMARY KEY, title TEXT NOT NULL, date TEXT, source TEXT,
+            url TEXT, countries TEXT, themes TEXT, format_type TEXT, language TEXT,
+            has_pdf INTEGER DEFAULT 0, has_content INTEGER DEFAULT 0, pdf_pages INTEGER DEFAULT 0,
+            total_chunks INTEGER DEFAULT 0, ingested_at TEXT NOT NULL
+        );
+        CREATE TABLE chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER NOT NULL,
+            chunk_index INTEGER NOT NULL, source_type TEXT NOT NULL, content TEXT NOT NULL,
+            char_count INTEGER
+        );
+        """
     )
+    for i in range(60):
+        country = "Sudan" if i % 3 == 0 else "Ukraine"
+        conn.execute(
+            "INSERT INTO reports (report_id, title, date, source, url, countries, has_content, "
+            "total_chunks, ingested_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1, '2024-02-01')",
+            (i + 1, f"Report {i}", f"2024-01-{i % 28 + 1:02d}", "UNHCR", f"https://x/{i}", json.dumps([country])),
+        )
+        conn.execute(
+            "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) "
+            "VALUES (?, 0, 'html', 'raw chunk text', 14)",
+            (i + 1,),
+        )
+    if with_pii_table:
+        conn.executescript(
+            """
+            CREATE TABLE users (id INTEGER PRIMARY KEY, uid TEXT, email TEXT, name TEXT, token TEXT);
+            INSERT INTO users (uid, email, name, token)
+            VALUES ('secret-uid-123', 'user@test.com', 'John Doe', 'secret-token-abc');
+            """
+        )
     conn.commit()
     conn.close()
+
+
+@pytest.fixture
+def corpus_db(tmp_path, monkeypatch):
+    import reliefweb_api.sql_tools as mod
+
+    db_path = tmp_path / "test_reports.db"
+    _create_test_db(db_path, with_pii_table=True)
+    monkeypatch.setattr(mod, "_DB_PATH", str(db_path))
+    return db_path
 
 
 # ── Test: SELECT-only enforcement ─────────────────────────────────────────────
@@ -67,21 +81,13 @@ class TestSQLReadOnly:
     """Verify that only SELECT and WITH queries are allowed."""
 
     @pytest.fixture(autouse=True)
-    def _setup_db(self, tmp_path):
-        """Create a test database and patch the DB path."""
-        self.db_path = tmp_path / "test_reports.db"
-        _create_test_db(self.db_path)
-        import reliefweb_api.sql_tools as mod
-
-        self._orig_db_path = mod._DB_PATH
-        mod._DB_PATH = str(self.db_path)
-        yield
-        mod._DB_PATH = self._orig_db_path
+    def _setup_db(self, corpus_db):
+        self.db_path = corpus_db
 
     def test_select_allowed(self):
         from reliefweb_api.sql_tools import sql_query
 
-        result = sql_query.invoke({"query": "SELECT COUNT(*) FROM reports"})
+        result = sql_query.invoke({"query": "SELECT COUNT(*) FROM v_reports_dashboard"})
         assert "Error" not in result
         assert "60" in result
 
@@ -90,10 +96,13 @@ class TestSQLReadOnly:
 
         result = sql_query.invoke(
             {
-                "query": "WITH counts AS (SELECT country, COUNT(*) as cnt FROM reports GROUP BY country) SELECT * FROM counts"
+                "query": "WITH counts AS (SELECT country, COUNT(*) AS cnt FROM v_report_countries GROUP BY country) "
+                "SELECT * FROM counts"
             }
         )
         assert "Error" not in result
+        assert "Sudan | 20" in result
+        assert "Ukraine | 40" in result
 
     def test_insert_rejected(self):
         """INSERT starts with a forbidden keyword — rejected by both checks."""
@@ -166,57 +175,116 @@ class TestSQLReadOnly:
         assert "Forbidden keyword" in result or "Error" in result
 
 
-# ── Test: PII redaction ──────────────────────────────────────────────────────
+# ── Test: curated-view scope ─────────────────────────────────────────────────
+
+
+class TestSQLViewScope:
+    """Only curated views are reachable; raw tables and catalogues are denied."""
+
+    @pytest.fixture(autouse=True)
+    def _setup_db(self, corpus_db):
+        self.db_path = corpus_db
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "SELECT * FROM reports",
+            "SELECT COUNT(*) FROM chunks",
+            "SELECT content FROM chunks",
+            "SELECT * FROM main.reports",
+            "SELECT * FROM users",
+            "SELECT name, sql FROM sqlite_master",
+            "SELECT sql FROM sqlite_temp_master",
+            "SELECT * FROM sqlite_sequence",
+            "SELECT * FROM pragma_database_list",
+            "SELECT * FROM pragma_table_info('reports')",
+            # A CTE that shadows a curated view name must not reach raw tables.
+            "WITH v_reports_dashboard AS (SELECT * FROM chunks) SELECT * FROM v_reports_dashboard",
+            "SELECT * FROM v_reports_dashboard WHERE report_id IN (SELECT report_id FROM chunks)",
+        ],
+    )
+    def test_raw_and_catalogue_access_denied(self, query):
+        from reliefweb_api.sql_tools import sql_query
+
+        result = sql_query.invoke({"query": query})
+        assert result.startswith("Error: Only the curated views"), result
+        assert "raw chunk text" not in result
+        assert "user@test.com" not in result
+
+    @pytest.mark.parametrize(
+        "view",
+        ["v_reports_dashboard", "v_corpus_monthly", "v_chunk_coverage", "v_publisher_stats", "v_report_countries"],
+    )
+    def test_each_curated_view_is_queryable(self, view):
+        from reliefweb_api.sql_tools import sql_query
+
+        result = sql_query.invoke({"query": f"SELECT * FROM {view} LIMIT 3"})
+        assert not result.startswith("Error"), result
+        assert "row(s) shown" in result
+
+    def test_count_over_cte_built_on_view(self):
+        from reliefweb_api.sql_tools import sql_query
+
+        result = sql_query.invoke(
+            {"query": "WITH t AS (SELECT publisher FROM v_publisher_stats) SELECT COUNT(*) FROM t"}
+        )
+        assert not result.startswith("Error"), result
+
+    def test_corpus_file_is_not_modified(self):
+        """The corpus is attached read-only; no views or decoys leak into it."""
+        from reliefweb_api.sql_tools import sql_query
+
+        sql_query.invoke({"query": "SELECT COUNT(*) FROM v_reports_dashboard"})
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+        finally:
+            conn.close()
+        assert not any(n.startswith("v_") for n in names)
+
+
+# ── Test: PII redaction (engine-level authorizer) ────────────────────────────
 
 
 class TestSQLPIIRedaction:
-    """Verify that PII columns are redacted from results."""
+    """The authorizer masks PII columns even where a table is reachable, as
+    defense-in-depth behind the view scope (a future view must not leak PII)."""
 
-    @pytest.fixture(autouse=True)
-    def _setup_db(self, tmp_path):
-        self.db_path = tmp_path / "test_reports.db"
-        _create_test_db_with_pii(self.db_path)
-        import reliefweb_api.sql_tools as mod
+    @pytest.fixture
+    def conn(self, tmp_path):
+        from reliefweb_api.sql_tools import _make_authorizer
 
-        self._orig_db_path = mod._DB_PATH
-        mod._DB_PATH = str(self.db_path)
-        yield
-        mod._DB_PATH = self._orig_db_path
+        db_path = tmp_path / "pii.db"
+        _create_test_db(db_path, with_pii_table=True)
+        conn = sqlite3.connect(str(db_path))
+        self.masked: set[str] = set()
+        conn.set_authorizer(_make_authorizer(self.masked))
+        yield conn
+        conn.close()
 
-    def test_uid_redacted(self):
+    @pytest.mark.parametrize(
+        "query,secret",
+        [
+            ("SELECT uid, name FROM users", "secret-uid-123"),
+            ("SELECT email, name FROM users", "user@test.com"),
+            ("SELECT token, name FROM users", "secret-token-abc"),
+            ("SELECT email AS contact_info, token AS x, name FROM users", "user@test.com"),
+            ("SELECT * FROM users", "secret-uid-123"),
+        ],
+    )
+    def test_pii_masked(self, conn, query, secret):
+        rows = conn.execute(query).fetchall()
+        assert secret not in repr(rows)
+        assert "John Doe" in repr(rows)
+        assert self.masked
+
+    def test_pii_table_unreachable_through_tool(self, corpus_db):
         from reliefweb_api.sql_tools import sql_query
 
-        result = sql_query.invoke({"query": "SELECT uid, name FROM users"})
-        assert "[REDACTED]" in result
-        assert "secret-uid-123" not in result
-
-    def test_email_redacted(self):
-        from reliefweb_api.sql_tools import sql_query
-
-        result = sql_query.invoke({"query": "SELECT email, name FROM users"})
-        assert "[REDACTED]" in result
+        result = sql_query.invoke({"query": "SELECT email AS contact_info, name FROM users"})
         assert "user@test.com" not in result
-
-    def test_token_redacted(self):
-        from reliefweb_api.sql_tools import sql_query
-
-        result = sql_query.invoke({"query": "SELECT token, name FROM users"})
-        assert "[REDACTED]" in result
-        assert "secret-token-abc" not in result
-
-    def test_non_pii_columns_visible(self):
-        from reliefweb_api.sql_tools import sql_query
-
-        result = sql_query.invoke({"query": "SELECT name FROM users"})
-        assert "John Doe" in result
-
-    def test_star_query_redacts_pii(self):
-        from reliefweb_api.sql_tools import sql_query
-
-        result = sql_query.invoke({"query": "SELECT * FROM users"})
-        assert "[REDACTED]" in result
-        assert "secret-uid-123" not in result
-        assert "user@test.com" not in result
+        assert "John Doe" not in result
+        assert result.startswith("Error: Only the curated views")
 
 
 # ── Test: Result limiting ────────────────────────────────────────────────────
@@ -226,27 +294,20 @@ class TestSQLResultLimiting:
     """Verify that results are capped at 50 rows."""
 
     @pytest.fixture(autouse=True)
-    def _setup_db(self, tmp_path):
-        self.db_path = tmp_path / "test_reports.db"
-        _create_test_db(self.db_path)
-        import reliefweb_api.sql_tools as mod
-
-        self._orig_db_path = mod._DB_PATH
-        mod._DB_PATH = str(self.db_path)
-        yield
-        mod._DB_PATH = self._orig_db_path
+    def _setup_db(self, corpus_db):
+        self.db_path = corpus_db
 
     def test_results_capped_at_50(self):
         from reliefweb_api.sql_tools import sql_query
 
-        result = sql_query.invoke({"query": "SELECT * FROM reports"})
+        result = sql_query.invoke({"query": "SELECT * FROM v_reports_dashboard"})
         assert "50 row" in result
         assert "truncated" in result
 
     def test_small_result_not_truncated(self):
         from reliefweb_api.sql_tools import sql_query
 
-        result = sql_query.invoke({"query": "SELECT * FROM reports WHERE country='Ukraine' LIMIT 5"})
+        result = sql_query.invoke({"query": "SELECT * FROM v_report_countries WHERE country='Ukraine' LIMIT 5"})
         assert "truncated" not in result
 
 
@@ -265,7 +326,7 @@ class TestSQLNoDatabaseParam:
         assert "query" in fields, "sql_query should have a 'query' parameter"
         assert "database" not in fields, "sql_query should NOT have a 'database' parameter"
 
-    def test_no_chats_db_access(self):
+    def test_no_chats_db_access(self, corpus_db):
         """Even if someone tries to query chats tables, they won't find them in reliefweb.db."""
         from reliefweb_api.sql_tools import sql_query
 
@@ -275,19 +336,6 @@ class TestSQLNoDatabaseParam:
 
 class TestSQLAuthorizerAndTimeout:
     """Verify engine-level SQLite authorizer (alias bypass) and real progress_handler timeout."""
-
-    def test_pii_alias_bypass_blocked_by_authorizer(self, tmp_path, monkeypatch):
-        import reliefweb_api.sql_tools as mod
-
-        db_path = tmp_path / "pii_alias.db"
-        _create_test_db_with_pii(db_path)
-        monkeypatch.setattr(mod, "_DB_PATH", str(db_path))
-
-        result = mod.sql_query.invoke({"query": "SELECT email AS contact_info, token AS x, name FROM users"})
-        assert "user@test.com" not in result
-        assert "secret-token-abc" not in result
-        assert "[REDACTED]" in result
-        assert "John Doe" in result
 
     def test_progress_handler_enforces_real_query_timeout(self, tmp_path, monkeypatch):
         import reliefweb_api.sql_tools as mod

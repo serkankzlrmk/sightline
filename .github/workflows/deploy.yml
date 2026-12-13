@@ -58,6 +58,11 @@ jobs:
       - run: pip install --upgrade pip setuptools wheel
       - run: pip install -r requirements.txt -r requirements-vector.txt
       - run: pip install pytest pytest-cov
+      # Same lint gate as ci.yml: a red lint must block the production deploy
+      # (2026-12-06 deploys shipped while CI lint failed).
+      - run: pip install ruff==0.15.14
+      - run: ruff check .
+      - run: ruff format --check .
       - run: pytest tests/ -v --tb=short -x
         timeout-minutes: 10
 
