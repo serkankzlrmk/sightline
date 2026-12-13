@@ -13,6 +13,7 @@ ASGI scope that BearerAuth populated, never from tool arguments.
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Literal
 
@@ -402,7 +403,7 @@ def register(app, settings: Settings) -> None:
         """Args:
         country_iso3: ISO3 code, e.g. "SDN".
         focus: optional angle, e.g. "cholera outbreak" or "flood response funding".
-        sections: optional comma-separated section topics; defaults cover situation,
+        sections: optional section topics separated by commas, semicolons or new lines; defaults cover situation,
             needs, displacement/protection and funding/access.
         """
         args = {"country_iso3": country_iso3, "focus": focus, "sections": sections}
@@ -417,7 +418,7 @@ def register(app, settings: Settings) -> None:
                 return json.dumps({"ok": False, "error": "country_iso3 must be a 3-letter ISO3 code"})
             name = next((n for n, code in _COUNTRY_TO_ISO3.items() if code == iso), "")
             focus_text = (focus or "").strip()
-            topics = [t.strip() for t in (sections or "").split(",") if t.strip()] or [
+            topics = [t.strip() for t in re.split(r"[,;\n]", sections or "") if t.strip()] or [
                 "situation overview",
                 "humanitarian needs",
                 "displacement and protection",

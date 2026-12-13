@@ -215,7 +215,7 @@ def proposal_country_context(country_iso3: str, evidence_limit: int = 5) -> dict
                 filters=_corpus.SearchFilters(countries=(country_name,)),
                 limit=lim,
             )
-            for h in hits:
+            for h in hits.get("items", []):
                 evidence_list.append(
                     {
                         "report_id": h.get("report_id"),
