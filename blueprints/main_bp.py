@@ -11,8 +11,10 @@ import json
 import sqlite3
 from pathlib import Path
 
-from flask import Blueprint, jsonify, render_template, send_from_directory
+from flask import Blueprint, abort, jsonify, render_template, send_from_directory
 
+from blueprints.connect_pages import ASSISTANT_ORDER, ASSISTANT_PAGES
+from blueprints.connect_pages import structured_data as connect_structured_data
 from config import (
     _LLM_API_KEY,
     BASE_DIR,
@@ -118,23 +120,42 @@ def spa():
     )
 
 
-@main_bp.route("/connect")
-def connect_page():
-    """Public onboarding wizard for connecting an AI assistant over MCP."""
+def _render_connect(assistant: str | None):
     from config import GOOGLE_ANALYTICS_ID
     from config import SITE_URL as _site
 
     base = _site.rstrip("/")
+    guide = ASSISTANT_PAGES.get(assistant) if assistant else None
     return render_template(
         "connect.html",
         page_title="Connect Sightline to your AI assistant",
-        canonical=f"{base}/connect",
+        canonical=f"{base}/connect/{assistant}" if guide else f"{base}/connect",
         mcp_url=f"{base}/mcp",
         contact_email=CONTACT_EMAIL,
         analytics_id=GOOGLE_ANALYTICS_ID,
         analytics_enabled=bool(GOOGLE_ANALYTICS_ID),
+        assistant=assistant if guide else None,
+        guide=guide,
+        guide_faq=guide["faq"] if guide else (),
+        guides=ASSISTANT_PAGES,
+        guide_order=ASSISTANT_ORDER,
+        structured_data=connect_structured_data(assistant, base) if guide else [],
         **_connect_context(),
     )
+
+
+@main_bp.route("/connect")
+def connect_page():
+    """Public onboarding wizard for connecting an AI assistant over MCP."""
+    return _render_connect(None)
+
+
+@main_bp.route("/connect/<assistant>")
+def connect_assistant_page(assistant: str):
+    """One indexable setup guide per assistant (same wizard, that assistant preselected)."""
+    if assistant not in ASSISTANT_PAGES:
+        abort(404)
+    return _render_connect(assistant)
 
 
 @main_bp.route("/privacy")

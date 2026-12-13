@@ -46,10 +46,14 @@
     });
   });
 
+  // Hash wins (shared links), then the server-chosen tab (/connect/<assistant>), then the first tab.
+  var workbench = document.querySelector('[data-initial-tab]');
+  var hasPanel = function (name) {
+    return !!name && !!document.querySelector('[data-path-panel="' + name + '"]');
+  };
   var initial = (window.location.hash || '').replace('#', '');
-  if (!initial || !document.querySelector('[data-path-panel="' + initial + '"]')) {
-    initial = tabs.length ? tabs[0].getAttribute('data-path-tab') : '';
-  }
+  if (!hasPanel(initial)) initial = workbench ? workbench.getAttribute('data-initial-tab') : '';
+  if (!hasPanel(initial)) initial = tabs.length ? tabs[0].getAttribute('data-path-tab') : '';
   if (initial) activate(initial);
 
 

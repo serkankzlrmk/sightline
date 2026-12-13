@@ -189,6 +189,16 @@ async function runPipeline() {
     // prompt sign-in instead of showing a raw error.
     if (resp.status === 401) {
       if (window.showLoginPanel) window.showLoginPanel('sitrep');
+      showSitrepView('welcome');
+      document.getElementById('btn-run').disabled = false;
+      return;
+    }
+    if (resp.status === 403) {
+      const errData = await resp.json().catch(() => ({}));
+      const msg = errData.error || `SITREP generation is available for premium & verified humanitarian teams. Email us at ${ADMIN_EMAIL} to enable access.`;
+      if (typeof toast === 'function') toast(msg, 'warning');
+      else alert(msg);
+      showSitrepView('welcome');
       document.getElementById('btn-run').disabled = false;
       return;
     }

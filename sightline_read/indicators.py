@@ -87,8 +87,50 @@ def available() -> dict:
         "by_source": summary.get("by_source", []),
         "stale_sources": quality.get("stale_sources", []),
         "tier_conflicts": quality.get("tier_conflict_count", 0),
+        "source_discrepancies": quality.get("source_discrepancy_count", 0),
         "tier_note": _TIER_NOTE,
     }
+
+
+_FUNDING_FIELDS = {
+    "hdx_funding_required_usd": "required_usd",
+    "hdx_funding_received_usd": "received_usd",
+    "hdx_funding_gap_usd": "gap_usd",
+    "hdx_funding_coverage_pct": "coverage_pct",
+}
+
+
+def funding_by_appeal(points: list[dict]) -> list[dict]:
+    """Group per-appeal funding points (round = appeal code) into one row per appeal.
+
+    Appeals are never summed: a flash appeal and an HRP for one country can overlap.
+    """
+    appeals: dict[str, dict] = {}
+    for p in points:
+        field = _FUNDING_FIELDS.get(p.get("indicator") or "")
+        if not field:
+            continue
+        code = p.get("round") or ""
+        row = appeals.setdefault(code, {"appeal_code": code, "source": p.get("source"), "tier": p.get("tier")})
+        row[field] = p.get("value")
+        row["as_of_date"] = max(row.get("as_of_date") or "", p.get("as_of_date") or "")
+    return sorted(appeals.values(), key=lambda r: -(r.get("required_usd") or 0))
+
+
+def discrepancies(country_iso3: str) -> list[dict]:
+    """Sources that disagree on the same quantity for one country (never resolved silently)."""
+    import logging
+    import sqlite3
+
+    from datasources.indicators import source_discrepancies
+
+    if not (country_iso3 or "").strip():
+        return []
+    try:
+        return source_discrepancies(country_iso3=country_iso3)
+    except sqlite3.Error as exc:  # the numbers still return; only the cross-check is skipped
+        logging.getLogger(__name__).debug("source discrepancy check failed: %s", exc)
+        return []
 
 
 # ── A09 M3: Country Map verified indicator layer ─────────────────────────────

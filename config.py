@@ -134,7 +134,7 @@ GUEST_IP_DAILY_LIMIT: int = int(os.getenv("GUEST_IP_DAILY_LIMIT", "9"))
 GUEST_MODEL: str = os.getenv("GUEST_MODEL", "google/gemini-3.1-flash-lite")
 GUEST_MAX_TOKENS: int = int(os.getenv("GUEST_MAX_TOKENS", "450"))
 GUEST_MAX_TOOL_CALLS: int = int(os.getenv("GUEST_MAX_TOOL_CALLS", "2"))
-MAX_TOOL_CALLS_PER_TURN: int = int(os.getenv("MAX_TOOL_CALLS_PER_TURN", "6"))
+MAX_TOOL_CALLS_PER_TURN: int = int(os.getenv("MAX_TOOL_CALLS_PER_TURN", "10"))
 
 # Alert thresholds (scripts/alert_check.py)
 ALERT_WEBHOOK_URL: str = os.getenv("ALERT_WEBHOOK_URL", "")
@@ -175,7 +175,7 @@ EMBEDDING_DIM: int = int(os.getenv("EMBEDDING_DIM", "384"))  # all-MiniLM-L6-v2
 HDX_APP_IDENTIFIER: str = os.getenv("HDX_APP_IDENTIFIER", "")
 HDX_BASE_URL: str = os.getenv("HDX_BASE_URL", "https://hapi.humdata.org/api/v2")
 HDX_TIMEOUT: float = float(os.getenv("HDX_TIMEOUT", "30.0"))
-HDX_RATE_LIMIT_REQUESTS: int = int(os.getenv("HDX_RATE_LIMIT_REQUESTS", "10"))
+HDX_RATE_LIMIT_REQUESTS: int = int(os.getenv("HDX_RATE_LIMIT_REQUESTS", "60"))
 HDX_RATE_LIMIT_PERIOD: float = float(os.getenv("HDX_RATE_LIMIT_PERIOD", "60.0"))
 
 # ============================================================================
@@ -600,7 +600,7 @@ R2_BACKUP_RETENTION_DAYS: int = int(os.getenv("R2_BACKUP_RETENTION_DAYS", "30"))
 DESKTOP_MODE: bool = os.getenv("DESKTOP_MODE", "false").lower() == "true"
 
 # Public contact email shown in the frontend (rate-limit messages, etc.)
-CONTACT_EMAIL: str = os.getenv("CONTACT_EMAIL", "support@sightline.ai")
+CONTACT_EMAIL: str = os.getenv("CONTACT_EMAIL", "support@sightlinehumanitarian.com")
 
 # Connect page: marketplace listing state per assistant ("none" | "review" | "live")
 CONNECT_CHATGPT_LISTING: str = os.getenv("CONNECT_CHATGPT_LISTING", "review").strip().lower()

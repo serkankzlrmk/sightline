@@ -74,6 +74,24 @@
   margin-left: 4px;
   white-space: nowrap;
 }
+.sitrep-premium-notice {
+  margin: 0 0 16px;
+  padding: 11px 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.sitrep-premium-notice a {
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+.sitrep-premium-notice a:hover {
+  text-decoration: underline;
+}
 
 .sitrep-reports-bar {
   padding: 0 28px;

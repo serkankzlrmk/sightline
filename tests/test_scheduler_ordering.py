@@ -10,11 +10,12 @@ command from the script is executed.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
 SCHEDULER = Path(__file__).resolve().parents[1] / "scripts" / "daily_scheduler.sh"
-SOURCES = ("fts", "hdx", "unhcr", "idmc", "dtm")
+SOURCES = ("fts", "hdx_funding", "hdx", "unhcr", "idmc", "dtm")
 SUNDAY_SOURCES = ("hdx", "unhcr", "idmc", "dtm")
 
 
@@ -31,6 +32,15 @@ def _index(lines: list[str], needle: str, start: int = 0) -> int:
         if needle in lines[i]:
             return i
     raise AssertionError(f"{needle!r} not found in {SCHEDULER.name}")
+
+
+def _source_index(lines: list[str], source: str) -> int:
+    """Line of `--source <source>` as a whole token (`hdx` must not match `hdx_funding`)."""
+    pattern = re.compile(rf"--source {re.escape(source)}(\s|$)")
+    for i, line in enumerate(lines):
+        if pattern.search(line):
+            return i
+    raise AssertionError(f"--source {source!r} not found in {SCHEDULER.name}")
 
 
 def _sunday_block(lines: list[str]) -> str:
@@ -63,7 +73,7 @@ def test_each_source_exit_code_is_captured():
     text = "\n".join(lines)
     assert text.startswith("#!/bin/sh\nset -eu")
     for source in SOURCES:
-        idx = _index(lines, f"--source {source}")
+        idx = _source_index(lines, source)
         window = "\n".join(lines[idx : idx + 3])
         assert f"{source}_rc=0" in text, f"{source}: rc must be initialised to 0"
         assert f"{source}_rc=$?" in window, f"{source}: exit code not captured"
@@ -77,7 +87,7 @@ def test_each_source_exit_code_is_captured():
 def test_one_failed_source_cannot_abort_the_day():
     lines = _lines()
     for source in SOURCES:
-        idx = _index(lines, f"--source {source}")
+        idx = _source_index(lines, source)
         command = "\n".join(lines[idx : idx + 3])
         # Every source command must survive failure under `set -eu`.
         assert "||" in command and f"{source}_rc=$?" in command, f"{source} is unguarded"

@@ -430,7 +430,7 @@ def require_admin(f):
     return decorated
 
 
-def require_role(minimum: str):
+def require_role(minimum: str, *, denied_message: str | None = None):
     """
     Decorator factory: require a minimum role level.
 
@@ -467,7 +467,13 @@ def require_role(minimum: str):
                     user_role,
                     request.path,
                 )
-                return jsonify({"error": f"{minimum.capitalize()} access required"}), 403
+                payload = {"error": denied_message or f"{minimum.capitalize()} access required"}
+                if minimum == "premium":
+                    from config import CONTACT_EMAIL
+
+                    payload["code"] = "premium_required"
+                    payload["contact_email"] = CONTACT_EMAIL
+                return jsonify(payload), 403
 
             return f(*args, **kwargs)
 

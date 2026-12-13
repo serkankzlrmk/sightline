@@ -46,7 +46,7 @@ function clearToken() {
 }
 
 async function refreshIdToken() {
-  if (typeof auth !== 'undefined' && auth.currentUser) {
+  if (auth && auth.currentUser) {
     try {
       const freshToken = await auth.currentUser.getIdToken(true);
       setToken(freshToken);
@@ -319,9 +319,11 @@ function updateVisibility() {
   const isAdmin = role === "admin";
   const isPremium = role === "premium" || isAdmin;
 
-  // SITREP run form: visible for premium + admin
+  // SITREP run form: visible for premium + admin; warm email notice for non-premium
   const sitrepFormBar = document.getElementById("sitrep-form-bar");
+  const sitrepPremiumNotice = document.getElementById("sitrep-premium-notice");
   if (sitrepFormBar) sitrepFormBar.style.display = isPremium ? "" : "none";
+  if (sitrepPremiumNotice) sitrepPremiumNotice.style.display = isPremium ? "none" : "";
 
   // PDF upload button: admin only
   const uploadBtn = document.getElementById("btn-upload-pdf");
@@ -411,13 +413,17 @@ async function claimGuestChats(tok) {
   return _guestClaimPromise;
 }
 
+let _signingIn = false;
+
 async function doSignIn() {
+  if (_signingIn) return;
   setAuthError("");
   if (!auth || !google) {
     showLoginPanel("default");
     setAuthError("Google Sign-In is unavailable in this environment.");
     return;
   }
+  _signingIn = true;
   if (window.sightlineTrack) {
     window.sightlineTrack("login_start", { method: "Google" });
   }
@@ -464,12 +470,14 @@ async function doSignIn() {
     if (window.sightlineTrack) {
       window.sightlineTrack("login_error", { method: "Google", error_code: err.code || "unknown" });
     }
+  } finally {
+    _signingIn = false;
   }
 }
 
 export async function signOut() {
   try {
-    await firebaseSignOut(auth);
+    if (auth) await firebaseSignOut(auth);
   } catch (e) {
     console.warn("Sign-out error:", e);
   }
@@ -485,7 +493,7 @@ export async function signOut() {
 window.signOut = signOut;
 
 setInterval(async () => {
-  if (typeof auth !== 'undefined' && auth.currentUser) {
+  if (auth && auth.currentUser) {
     try {
       const freshToken = await auth.currentUser.getIdToken(true);
       setToken(freshToken);
@@ -534,9 +542,38 @@ function _enableDevMode() {
   window.dispatchEvent(new Event('auth-ready'));
 }
 
+function _maybeOpenLoginFromQuery() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("login") === "1") {
+      showLoginPanel("default");
+      params.delete("login");
+      const qs = params.toString();
+      const nextUrl = window.location.pathname + (qs ? "?" + qs : "") + window.location.hash;
+      window.history.replaceState(null, "", nextUrl);
+    }
+  } catch (e) {
+    console.debug("[auth] query login check skipped:", e);
+  }
+}
+
+function _enterPreviewMode() {
+  clearToken();
+  window.__isAdmin = false;
+  window.__userRole = "free";
+  window.__authReady = false;
+  window.dispatchEvent(new Event('preview-ready'));
+  showUserBar(null);
+  _maybeOpenLoginFromQuery();
+}
+
 function init() {
   if (_initialized) return;
   _initialized = true;
+
+  // Bind immediately so clicks before _checkDevMode() resolves are never dropped.
+  const btn = document.getElementById("auth-google-btn");
+  if (btn) btn.addEventListener("click", doSignIn);
 
   // Dev mode check — if server has no Firebase, skip sign-in entirely
   _checkDevMode().then((isDev) => {
@@ -549,14 +586,13 @@ function init() {
 }
 
 function _initFirebase() {
-  const btn = document.getElementById("auth-google-btn");
-  if (btn) btn.addEventListener("click", doSignIn);
-
-  const btnBottom = document.getElementById("auth-google-btn-bottom");
-  if (btnBottom) btnBottom.addEventListener("click", doSignIn);
-
   // NOTE: signInWithRedirect removed — was causing blank page on firebaseapp.com/__/auth/handler.
   // signInWithPopup is the only auth method now. If popup is blocked, user is prompted to allow popups.
+  if (!auth) {
+    console.warn("[auth] Firebase auth unavailable — entering preview mode");
+    _enterPreviewMode();
+    return;
+  }
 
   onAuthStateChanged(auth, async (user) => {
     if (user) {
@@ -573,18 +609,14 @@ function _initFirebase() {
       window.dispatchEvent(new Event('auth-ready'));
     } else {
       console.log("[auth] onAuthStateChanged: no user (signed out or first load) — entering preview mode");
-      clearToken();
-      window.__isAdmin = false;
-      window.__userRole = "free";
       // Freemium preview: anonymous visitors read public content freely —
       // dashboard, crisis map, bulletins and SITREP reports load without
       // login. NO overlay is shown on arrival from search engines or shared
-      // links; the slide-in login panel opens ONLY when a gated tab (Chat,
-      // Database, Admin) is clicked (see switchTab in app.js).
+      // links unless ?login=1 is explicitly requested; the slide-in login
+      // panel otherwise opens when a gated tab (Chat, Database, Admin) is
+      // clicked (see switchTab in app.js).
       // `preview-ready` still fires so public data initializes (map-init.js).
-      window.__authReady = false;
-      window.dispatchEvent(new Event('preview-ready'));
-      showUserBar(null);
+      _enterPreviewMode();
     }
   });
 }

@@ -6,8 +6,9 @@ deep dives, solutions, demo, map) were removed from `main` and preserved on
 `archive/v1.3-content-products`. This blueprint keeps only what the core product
 needs publicly:
 
-    /sitemap.xml   landing, app, connect, privacy, terms
+    /sitemap.xml   landing, app, connect (hub + per-assistant guides), privacy, terms
     /robots.txt    allow the core pages, keep the SPA out of the index
+    /llms.txt      plain-text summary for AI agents (llmstxt.org)
 
 Every removed path answers **410 Gone** with a short pointer, so search engines
 drop them cleanly instead of retrying 404s.
@@ -19,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 
 from flask import Blueprint, Response, current_app, request
 
+from blueprints.connect_pages import ASSISTANT_ORDER, llms_txt
 from config import SITE_URL
 
 site_bp = Blueprint("site", __name__)
@@ -27,6 +29,7 @@ _SITEMAP_PATHS = (
     ("/", "1.0"),
     ("/app", "0.9"),
     ("/connect", "0.8"),
+    *((f"/connect/{_a}", "0.8") for _a in ASSISTANT_ORDER),
     ("/privacy", "0.3"),
     ("/terms", "0.3"),
 )
@@ -108,6 +111,28 @@ recorded in the audit log and reflected in the health payload.</p>
     return Response(body, mimetype="text/html")
 
 
+@site_bp.route("/llms.txt", methods=["GET"])
+def llms() -> Response:
+    """What Sightline is and how an AI agent connects to it (https://llmstxt.org)."""
+    return Response(
+        llms_txt(SITE_URL.rstrip("/")),
+        mimetype="text/plain",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+# IndexNow (https://www.indexnow.org): lets Bing, which ChatGPT search and
+# Copilot rely on, recrawl changed pages immediately. The key is public by
+# design: it only proves we control this host. scripts/indexnow_submit.py
+# pings the API with the sitemap URLs after a deploy.
+INDEXNOW_KEY = "5d36e4afda9f1bb4cb29183882f3eec8"
+
+
+@site_bp.route(f"/{INDEXNOW_KEY}.txt", methods=["GET"])
+def indexnow_key() -> Response:
+    return Response(INDEXNOW_KEY, mimetype="text/plain", headers={"Cache-Control": "public, max-age=86400"})
+
+
 @site_bp.route("/robots.txt", methods=["GET"])
 def robots() -> Response:
     base = SITE_URL.rstrip("/")
@@ -137,7 +162,6 @@ _GONE_RULES = (
     ("/map",),
     ("/newsletter/confirm/<path:token>",),
     ("/newsletter/unsubscribe/<path:token>",),
-    ("/llms.txt",),
     ("/ads.txt",),
 )
 

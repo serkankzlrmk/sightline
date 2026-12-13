@@ -133,6 +133,24 @@ def test_get_proposal_template_tool(app):
     assert payload["method"] == "rule_based"
 
 
+def test_get_proposal_template_flags_usaid_as_legacy(app):
+    payload = _call(app, "get_proposal_template", {"donor": "USAID"})
+    assert payload["ok"] is True
+    assert payload["status"] == "legacy"
+    assert "2025" in payload["status_note"]
+    # Active templates carry no legacy flag.
+    assert "status" not in _call(app, "get_proposal_template", {"donor": "ECHO"})
+
+
+def test_usaid_template_directive_and_listing_say_legacy():
+    from agent.donor_templates import get_template_directive, list_templates
+
+    assert get_template_directive("USAID").startswith("LEGACY FORMAT")
+    statuses = {t["key"]: t["status"] for t in list_templates()}
+    assert statuses["USAID"] == "legacy"
+    assert statuses["ECHO"] == "active"
+
+
 def test_check_smart_indicators_tool(app):
     payload = _call(
         app,

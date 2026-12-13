@@ -30,12 +30,18 @@ from blueprints.helpers import (
     _log_event,
     _run_job,
 )
+from config import CONTACT_EMAIL
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 sitrep_bp = Blueprint("sitrep", __name__, url_prefix="/api/sitrep")
 
 logger = logging.getLogger(__name__)
+
+SITREP_PREMIUM_MESSAGE = (
+    "SITREP generation is available for premium & verified humanitarian teams. "
+    f"We'd love to enable it for you — email us at {CONTACT_EMAIL} and share your feedback."
+)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -137,7 +143,7 @@ def api_sitrep_chunk_preview():
 
 
 @sitrep_bp.route("/run", methods=["POST"])
-@require_role("premium")
+@require_role("premium", denied_message=SITREP_PREMIUM_MESSAGE)
 def api_sitrep_run():
 
     data = request.get_json(silent=True) or {}
