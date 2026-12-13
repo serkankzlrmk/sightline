@@ -146,6 +146,12 @@ ALERT_LEVELS = {"Green", "Orange", "Red"}
 # ============================================================================
 
 
+# GDACS sits behind a WAF that rejects the default "python-httpx" agent
+# ("The requested URL was rejected"). Identify as a bot with a contact URL,
+# as the IMF client does.
+USER_AGENT = "SightlineBot/1.3 (+https://sightlinehumanitarian.com)"
+
+
 class GDACSClient:
     DEFAULT_BASE_URL = "https://www.gdacs.org/xml/rss.xml"
 
@@ -190,7 +196,7 @@ class GDACSClient:
 
     def _get_sync_client(self) -> httpx.Client:
         if self._sync_client is None or self._sync_client.is_closed:
-            self._sync_client = httpx.Client(timeout=self.timeout)
+            self._sync_client = httpx.Client(timeout=self.timeout, headers={"User-Agent": USER_AGENT})
         return self._sync_client
 
     def close(self) -> None:

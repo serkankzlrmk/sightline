@@ -4,6 +4,8 @@ Status is driven by *when we last fetched* (`fetched_at`, corpus `ingested_at`),
 never by the observation date. `latest_observation` is reported alongside only.
 
 Precedence: failing > never > fresh (age < ttl) > aging (age < hard max) > stale.
+A partial run whose only fault is rejected rows, with rows accepted, is not
+failing: its `last_error_class` still reads `validation`.
 
 Nothing here raises to a caller: a store that cannot be probed is listed in
 `unavailable_stores` and its sources read `never`.
@@ -90,12 +92,22 @@ def _ledger_overlay(key: str) -> tuple[bool, str]:
         return False, ""
     if not state:
         return False, ""
-    failing = state.get("last_attempt_status") in {
+    status = state.get("last_attempt_status")
+    error_class = str(state.get("last_error_class") or "")
+    failing = status in {
         source_runs.STATUS_FAILED,
         source_runs.STATUS_PARTIAL,
         source_runs.STATUS_INTERRUPTED,
     }
-    return failing, str(state.get("last_error_class") or "")
+    if failing and status == source_runs.STATUS_PARTIAL and error_class == "validation":
+        # A run that stored rows and rejected a few malformed provider rows
+        # (e.g. an FTS plan with no requirement yet) delivered fresh data. It
+        # keeps its error class for the operator but does not read as failing.
+        # Truncated pages and identity collisions still do.
+        last_run = state.get("last_run") or {}
+        if int(last_run.get("accepted") or 0) > 0:
+            failing = False
+    return failing, error_class
 
 
 def source_freshness(*, now: datetime | None = None, corpus_db_path: str | None = None) -> dict:
