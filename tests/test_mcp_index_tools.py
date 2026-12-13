@@ -700,3 +700,17 @@ def test_list_indicators_rows_carry_provenance(app_with_corpus, tmp_path):
         assert item["fetched_at"] and item["provenance_complete"] is True
     finally:
         ind_store.configure("")
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        "cholera response; displacement",
+        "cholera response, displacement",
+        "cholera response\ndisplacement",
+    ],
+)
+def test_build_sitrep_bundle_splits_sections_on_common_separators(app_with_corpus, sections):
+    payload = _call(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "SDN", "sections": sections})
+    bundle = payload["data"][0]
+    assert list(bundle["evidence"]) == ["cholera response", "displacement"]

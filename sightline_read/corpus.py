@@ -171,14 +171,57 @@ def _country_like_pattern(country: str) -> str:
     return f"%{escaped}%"
 
 
+def country_variants(country: str) -> list[str]:
+    """Every spelling a country may carry in the corpus, the given one first.
+
+    ReliefWeb stores official names ("Türkiye", "Syrian Arab Republic") while
+    users and models often pass common names ("Turkey", "Syria") or an ISO3
+    code ("TUR"). Expands through ``sitrep.countries`` aliases in both
+    directions and ISO3 -> names, so a filter on any of them finds the same
+    reports. Unknown names come back unchanged.
+    """
+    name = " ".join((country or "").split())
+    if not name:
+        return []
+    try:
+        from sitrep.countries import _COUNTRY_TO_ISO3, COUNTRY_ALIASES
+    except Exception:  # noqa: BLE001 — never block a search on the alias table
+        return [name]
+
+    found: list[str] = [name]
+    seen = {name.lower()}
+
+    def _add(value: str) -> None:
+        if value and value.lower() not in seen:
+            seen.add(value.lower())
+            found.append(value)
+
+    if len(name) == 3 and name.isalpha():
+        code = name.upper()
+        for country_name, iso in _COUNTRY_TO_ISO3.items():
+            if iso == code:
+                _add(country_name)
+    i = 0
+    while i < len(found):
+        key = found[i].lower()
+        for official, common in COUNTRY_ALIASES.items():
+            if official.lower() == key:
+                _add(common)
+            elif common.lower() == key:
+                _add(official)
+        i += 1
+    return found
+
+
 def _country_clause(countries: list[str]) -> tuple[str, list]:
-    """Exact country record match on the JSON array (OR across requested countries)."""
+    """Exact country record match on the JSON array (OR across requested countries and their aliases)."""
     if not countries:
         return "", []
     clauses, params = [], []
-    for country in countries:
-        clauses.append("r.countries LIKE ? ESCAPE '\\'")
-        params.append(_country_like_pattern(country))
+    for requested in countries:
+        for country in country_variants(requested) or [requested]:
+            clauses.append("r.countries LIKE ? ESCAPE '\\'")
+            params.append(_country_like_pattern(country))
     return " AND (" + " OR ".join(clauses) + ")", params
 
 
