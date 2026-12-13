@@ -1,0 +1,128 @@
+"""WFP prices served from our own DB: bounded HAPI reads, local store, per-tool timing."""
+
+import json
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from datasources import indicators, wfp_markets
+from reliefweb_api import hdx_tools, wfp_prices
+
+
+@pytest.fixture()
+def store(tmp_path):
+    indicators.configure(str(tmp_path / "indicators.db"))
+    yield
+    indicators.configure("")
+
+
+def _row(market, price, end, commodity="Wheat flour"):
+    return {
+        "market_name": market,
+        "commodity_name": commodity,
+        "commodity_category": "cereals and tubers",
+        "currency_code": "SYP",
+        "unit": "KG",
+        "price_type": "Retail",
+        "price_flag": "actual",
+        "price": price,
+        "reference_period_start": end[:8] + "01",
+        "reference_period_end": end,
+    }
+
+
+# ── Bounded HAPI reads ──────────────────────────────────────────────────────
+
+
+def test_fetch_page_sends_the_date_window():
+    seen = {}
+
+    class Client:
+        def get_food_prices_sync(self, **params):
+            seen.update(params)
+            return SimpleNamespace(success=True, data={"data": []})
+
+    wfp_prices.fetch_page(Client(), "SYR", 0, start_date="2026-06-16")
+    assert seen == {"location_code": "SYR", "limit": wfp_prices.PAGE_SIZE, "start_date": "2026-06-16"}
+
+
+def test_window_start_counts_back_from_today():
+    assert wfp_prices.window_start(180, today=date(2026, 12, 13)) == "2026-06-16"
+
+
+def test_all_rows_stops_at_the_page_cap(monkeypatch):
+    monkeypatch.setattr(wfp_prices, "PAGE_SIZE", 2)
+    calls = []
+
+    def read_page(offset):
+        calls.append(offset)
+        return {"ok": True, "data": [_row("M", 1, "2026-11-30")] * 2, "status_code": "200"}
+
+    result = wfp_prices.all_rows(read_page, max_pages=3)
+    assert calls == [0, 2, 4]
+    assert result["ok"] is False and result["error_class"] == "too_large"
+
+
+def test_latest_rows_keeps_newest_period_and_commodity_filter():
+    rows = [_row("A", 1, "2026-10-31"), _row("A", 2, "2026-11-30"), _row("B", 3, "2026-11-30", "Rice")]
+    assert [r["price"] for r in wfp_prices.latest_rows(rows)] == [2, 3]
+    assert [r["price"] for r in wfp_prices.latest_rows(rows, "rice")] == [3]
+
+
+# ── Local store ─────────────────────────────────────────────────────────────
+
+
+def test_replace_country_stores_and_reads_back(store):
+    stored = wfp_markets.replace_country("syr", [_row("Aleppo", 9500, "2026-11-30"), {"price": None}])
+    assert stored == 1
+    got = wfp_markets.country_rows("SYR")
+    assert got and [r["market_name"] for r in got["rows"]] == ["Aleppo"]
+
+
+def test_empty_fetch_keeps_last_good_rows(store):
+    wfp_markets.replace_country("SYR", [_row("Aleppo", 9500, "2026-11-30")])
+    assert wfp_markets.replace_country("SYR", []) == 0
+    assert wfp_markets.country_rows("SYR")["rows"][0]["price"] == 9500
+
+
+def test_stale_store_is_ignored(store):
+    old = (datetime.now(UTC) - timedelta(days=30)).isoformat(timespec="seconds")
+    wfp_markets.replace_country("SYR", [_row("Aleppo", 9500, "2026-11-30")], fetched_at=old)
+    assert wfp_markets.country_rows("SYR", max_age_days=14) is None
+
+
+def test_purge_drops_rows_older_than_twelve_months(store):
+    wfp_markets.replace_country("SYR", [_row("Aleppo", 1, "2025-10-31"), _row("Aleppo", 2, "2026-11-30")])
+    assert wfp_markets.purge(today=date(2026, 12, 13)) == 1
+    assert [r["price"] for r in wfp_markets.country_rows("SYR")["rows"]] == [2]
+
+
+def test_chat_tool_answers_from_local_store_without_calling_hdx(store, monkeypatch):
+    wfp_markets.replace_country(
+        "SYR", [_row("Aleppo", 9000, "2026-11-30"), _row("Homs", 11000, "2026-11-30"), _row("Homs", 1, "2026-10-31")]
+    )
+
+    def no_hdx():
+        raise AssertionError("HDX must not be called when the local store is fresh")
+
+    monkeypatch.setattr(hdx_tools, "get_hdx_client", no_hdx)
+    out = json.loads(hdx_tools.hdx_get_wfp_food_prices.invoke({"country_code": "syr"}))
+    assert out["served_from"] == "local"
+    assert out["latest_period_end"] == "2026-11-30"
+    assert out["series_summary"][0]["median_price"] == 10000
+    assert out["series_summary"][0]["markets_reporting"] == 2
+
+
+def test_chat_tool_live_fallback_is_windowed_and_capped(store, monkeypatch):
+    seen = []
+
+    class Client:
+        def get_food_prices_sync(self, **params):
+            seen.append(params)
+            return SimpleNamespace(success=True, data={"data": [_row("Aleppo", 9000, "2026-11-30")]})
+
+    monkeypatch.setattr(hdx_tools, "get_hdx_client", lambda: Client())
+    out = json.loads(hdx_tools.hdx_get_wfp_food_prices.invoke({"country_code": "SYR"}))
+    assert out["served_from"] == "live"
+    assert len(seen) == 1 and seen[0]["start_date"] == wfp_prices.window_start(wfp_prices.LIVE_WINDOW_DAYS)

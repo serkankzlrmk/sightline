@@ -12,6 +12,8 @@ except ModuleNotFoundError:
     _stub.PdfReader = object
     sys.modules["pypdf"] = _stub
 
+from types import SimpleNamespace
+
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
@@ -258,6 +260,29 @@ class TestToolNodeHardening:
         assert tool_msgs[2].additional_kwargs.get("budget_skipped") is True
         assert tool_msgs[3].additional_kwargs.get("budget_skipped") is True
         assert "Synthesized SDN + SYR" in result["messages"][-1].content
+
+    def test_each_executed_tool_carries_its_own_duration(self, monkeypatch):
+        tools, _ = _make_fake_tools()
+        fake_model = _FakeModel(
+            bound_responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "c1", "name": "alpha_tool", "args": {"country": "SDN"}},
+                        {"id": "c2", "name": "beta_tool", "args": {"query": "Sudan"}},
+                    ],
+                )
+            ],
+            unbound_responses=[AIMessage(content="Done.")],
+        )
+        import agent.relief_agent as ra
+
+        ticks = iter([0.0, 1.5, 10.0, 10.25])
+        monkeypatch.setattr(ra, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+        graph = _build_with_fake_tools(monkeypatch, fake_model, tools, max_tool_calls=2)
+        result = graph.invoke({"messages": [HumanMessage(content="Sudan")]})
+        tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+        assert [m.additional_kwargs.get("duration_ms") for m in tool_msgs] == [1500, 250]
 
     def test_deduplicates_identical_calls_in_same_batch_without_burning_budget(self, monkeypatch):
         tools, tool_calls = _make_fake_tools()

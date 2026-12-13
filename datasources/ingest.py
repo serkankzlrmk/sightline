@@ -1068,9 +1068,10 @@ def wfp_food_price_points(
         raw = os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES)
         countries = tuple(c.strip().upper() for c in raw.split(",") if c.strip())
 
+    start = wfp_prices.window_start(wfp_prices.INGEST_WINDOW_DAYS)
     points: list[IndicatorPoint] = []
     for code in countries:
-        period = wfp_prices.latest_period(partial(wfp_prices.fetch_page, client, code))
+        period = wfp_prices.latest_period(partial(wfp_prices.fetch_page, client, code, start_date=start))
         if period["ok"]:
             points.extend(_wfp_period_points(code, period["data"], max_commodities))
         else:
@@ -1174,7 +1175,7 @@ def run_wfp_prices_source(
     series reconciliation, and preservation of the last good observation on
     provider outage or missing credentials.
     """
-    from datasources import source_runs
+    from datasources import source_runs, wfp_markets
     from reliefweb_api import wfp_prices
 
     if countries is None:
@@ -1183,6 +1184,7 @@ def run_wfp_prices_source(
     else:
         countries = tuple(c.strip().upper() for c in countries if c and c.strip())
 
+    start_date = wfp_prices.window_start(wfp_prices.INGEST_WINDOW_DAYS)
     window = scheduled_for or datetime.now(UTC).date().isoformat()
     scope = f"countries={','.join(sorted(countries))[:120]}" if countries else "countries=default"
     state = source_runs.source_state("wfp_vam", scope) or {}
@@ -1260,7 +1262,9 @@ def run_wfp_prices_source(
             nonlocal used_attempts, incomplete
             try:
                 page, attempts = source_runs.call_with_retries(
-                    lambda: wfp_prices.fetch_page(client, code, offset), attempts=max_attempts, sleep=sleep
+                    lambda: wfp_prices.fetch_page(client, code, offset, start_date=start_date),
+                    attempts=max_attempts,
+                    sleep=sleep,
                 )
             except source_runs.SourceFetchError:
                 incomplete = offset > 0 or rows_seen > 0
@@ -1268,12 +1272,23 @@ def run_wfp_prices_source(
             used_attempts += attempts
             return page
 
+        market_rows_stored = 0
         for code in countries:
-            period = wfp_prices.latest_period(partial(read_page, code))
-            rows_seen += period["rows_seen"]
-            last_status_code = period["status_code"]
-            period_hashes[code] = source_runs.payload_sha256(period["data"])
-            all_points.extend(_wfp_period_points(code, period["data"], max_commodities))
+            window_rows = wfp_prices.all_rows(partial(read_page, code))
+            if not window_rows["ok"]:
+                raise source_runs.SourceFetchError(
+                    window_rows.get("error_class", "network"),
+                    f"WFP prices for {code}: {window_rows.get('error', '')}",
+                    retryable=False,
+                )
+            rows_seen += window_rows["rows_seen"]
+            last_status_code = window_rows["status_code"]
+            latest = wfp_prices.latest_rows(window_rows["data"])
+            period_hashes[code] = source_runs.payload_sha256(latest)
+            all_points.extend(_wfp_period_points(code, latest, max_commodities))
+            # Market-level rows for the chat tool's local-first read (12-month window).
+            market_rows_stored += wfp_markets.replace_country(code, window_rows["data"])
+        wfp_markets.purge()
 
         page_sha = source_runs.payload_sha256(period_hashes)
         cursor_after = json.dumps(
@@ -1324,6 +1339,7 @@ def run_wfp_prices_source(
             "rows_seen": rows_seen,
             "status_code": last_status_code,
             "retry_attempts": used_attempts,
+            "market_rows_stored": market_rows_stored,
             "cursor_after": cursor_after,
             **{key: counts[key] for key in ("accepted", "rejected", "duplicates", "corrected", "collisions")},
         }
