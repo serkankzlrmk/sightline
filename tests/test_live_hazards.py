@@ -162,11 +162,12 @@ def test_refresh_records_each_feed_in_the_run_ledger(isolated_hazards_db, monkey
     monkeypatch.setattr(hazards, "fetch_gdacs_hazards", lambda now=None: [_fake_row("gdacs", "1")])
     monkeypatch.setattr(hazards, "fetch_eonet_hazards", _boom)
     monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", lambda now=None: [])
+    monkeypatch.setattr(hazards, "fetch_emsc_earthquakes", lambda now=None: [])
     monkeypatch.setattr("config.FIRMS_MAP_KEY", "", raising=False)
 
     result = hazards.refresh_all_hazards()
     assert result["ok"] is False
-    assert result["by_source"] == {"gdacs": 1, "nasa_eonet": 0, "usgs": 0}
+    assert result["by_source"] == {"gdacs": 1, "nasa_eonet": 0, "usgs": 0, "emsc": 0}
     assert "nasa_eonet" in result["failed"]
 
     gdacs = source_runs.source_state("gdacs")
@@ -193,6 +194,7 @@ def test_empty_feed_stays_fresh_through_the_ledger(isolated_hazards_db, monkeypa
     monkeypatch.setattr(hazards, "fetch_gdacs_hazards", lambda now=None: [])
     monkeypatch.setattr(hazards, "fetch_eonet_hazards", lambda now=None: [])
     monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", lambda now=None: [])
+    monkeypatch.setattr(hazards, "fetch_emsc_earthquakes", lambda now=None: [])
     monkeypatch.setattr("config.FIRMS_MAP_KEY", "", raising=False)
     hazards.refresh_all_hazards()
     snap = freshness.source_freshness(corpus_db_path=str(isolated_hazards_db.parent / "none.db"))
@@ -211,6 +213,7 @@ def test_cli_exit_code_only_fails_when_every_feed_fails(isolated_hazards_db, mon
     monkeypatch.setattr("sys.argv", ["hazards", "--refresh"])
     monkeypatch.setattr(hazards, "fetch_gdacs_hazards", _boom)
     monkeypatch.setattr(hazards, "fetch_eonet_hazards", _boom)
+    monkeypatch.setattr(hazards, "fetch_emsc_earthquakes", _boom)
     monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", lambda now=None: [])
     assert hazards.main() == 0
     monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", _boom)
@@ -286,3 +289,135 @@ def test_gdacs_upstream_problems_raise_instead_of_reading_as_empty(monkeypatch, 
     _gdacs_client_returning(monkeypatch, response)
     with pytest.raises(hazards.HazardFetchError):
         hazards.fetch_gdacs_hazards(now=datetime(2026, 12, 13, tzinfo=UTC))
+
+
+_EMSC_JSON = {
+    "type": "FeatureCollection",
+    "features": [
+        {
+            "type": "Feature",
+            "id": "20261213_0000300",
+            "geometry": {"type": "Point", "coordinates": [37.2, 38.1, -10.0]},
+            "properties": {
+                "unid": "20261213_0000300",
+                "time": "2026-12-13T10:00:00.0Z",
+                "flynn_region": "CENTRAL TURKEY",
+                "lat": 38.1,
+                "lon": 37.2,
+                "mag": 4.8,
+                "magtype": "mw",
+            },
+        },
+        {
+            "type": "Feature",
+            "id": "20261213_0000301",
+            "geometry": {"type": "Point", "coordinates": [176.79, 51.59, -10.0]},
+            "properties": {
+                "unid": "20261213_0000301",
+                "time": "2026-12-13T19:45:44.1Z",
+                "flynn_region": "RAT ISLANDS, ALEUTIAN ISLANDS",
+                "lat": 51.59,
+                "lon": 176.79,
+                "mag": 6.6,
+                "magtype": "mw",
+            },
+        },
+    ],
+}
+
+
+class _JsonResponse:
+    def __init__(self, payload=None, status: int = 200):
+        import json as _json
+
+        self._payload = payload
+        self.status_code = status
+        self.content = _json.dumps(payload).encode() if payload is not None else b""
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import httpx
+
+            req = httpx.Request("GET", "https://www.seismicportal.eu/fdsnws/event/1/query")
+            raise httpx.HTTPStatusError("boom", request=req, response=httpx.Response(self.status_code, request=req))
+
+    def json(self):
+        return self._payload
+
+
+def test_emsc_feed_is_normalised_into_hazard_rows(monkeypatch):
+    from datasources import hazards
+
+    seen = {}
+
+    def _get(url, params=None, timeout=None):
+        seen.update(params or {})
+        return _JsonResponse(_EMSC_JSON)
+
+    monkeypatch.setattr(hazards.httpx, "get", _get)
+    rows = hazards.fetch_emsc_earthquakes(now=datetime(2026, 12, 13, 21, 0, tzinfo=UTC))
+    assert seen["minmag"] == 4.5 and seen["format"] == "json"
+    by_key = {r["event_key"]: r for r in rows}
+    tr = by_key["emsc:20261213_0000300"]
+    assert (tr["source"], tr["hazard_type"], tr["severity"]) == ("emsc", "earthquake", "Green")
+    assert (tr["lat"], tr["lng"]) == (38.1, 37.2)
+    assert tr["event_date"] == "2026-12-13"
+    assert tr["title"].startswith("M4.8 earthquake")
+    assert by_key["emsc:20261213_0000301"]["severity"] == "Red"
+
+
+def test_emsc_errors_raise_and_no_content_reads_as_empty(monkeypatch):
+    from datasources import hazards
+
+    monkeypatch.setattr(hazards.httpx, "get", lambda *a, **k: _JsonResponse(None, 503))
+    with pytest.raises(hazards.HazardFetchError):
+        hazards.fetch_emsc_earthquakes()
+    # FDSN answers 204 No Content when nothing matches.
+    monkeypatch.setattr(hazards.httpx, "get", lambda *a, **k: _JsonResponse(None, 204))
+    assert hazards.fetch_emsc_earthquakes() == []
+
+
+def test_emsc_copy_of_a_usgs_quake_is_dropped_and_deleted(isolated_hazards_db, monkeypatch):
+    from datasources import hazards, source_runs
+
+    now = datetime.now(UTC)
+    ts = now.timestamp()
+
+    def _quake(src, key, lat, lng, event_ts):
+        row = _fake_row(src, key)
+        row.update(hazard_type="earthquake", lat=lat, lng=lng, _event_ts=event_ts)
+        return row
+
+    # A previous refresh stored the EMSC copy before USGS had the event.
+    hazards.store_hazards([_quake("emsc", "dup", 38.10, 37.20, ts)], purge_expired=False)
+
+    monkeypatch.setattr("config.FIRMS_MAP_KEY", "", raising=False)
+    monkeypatch.setattr(hazards, "fetch_gdacs_hazards", lambda now=None: [])
+    monkeypatch.setattr(hazards, "fetch_eonet_hazards", lambda now=None: [])
+    monkeypatch.setattr(
+        hazards, "fetch_usgs_earthquakes", lambda now=None: [_quake("usgs", "us1", 38.15, 37.25, ts + 20)]
+    )
+    monkeypatch.setattr(
+        hazards,
+        "fetch_emsc_earthquakes",
+        lambda now=None: [_quake("emsc", "dup", 38.10, 37.20, ts), _quake("emsc", "small", 36.0, 28.0, ts - 3600)],
+    )
+    result = hazards.refresh_all_hazards()
+    assert result["duplicates_dropped"] == 1
+    keys = {h["event_key"] for h in hazards.get_active_hazards(limit=50)}
+    assert "usgs:us1" in keys and "emsc:small" in keys
+    assert "emsc:dup" not in keys
+    assert source_runs.source_state("emsc")["last_attempt_status"] == "ok"
+
+
+def test_usgs_and_emsc_have_freshness_entries(isolated_hazards_db, monkeypatch):
+    from datasources import freshness, hazards
+
+    monkeypatch.setattr("config.FIRMS_MAP_KEY", "", raising=False)
+    for name in ("fetch_gdacs_hazards", "fetch_eonet_hazards", "fetch_usgs_earthquakes", "fetch_emsc_earthquakes"):
+        monkeypatch.setattr(hazards, name, lambda now=None: [])
+    hazards.refresh_all_hazards()
+    snap = freshness.source_freshness(corpus_db_path=str(isolated_hazards_db.parent / "none.db"))
+    status = {e["source"]: e["status"] for e in snap["sources"]}
+    assert status["usgs"] == "fresh"
+    assert status["emsc"] == "fresh"
