@@ -215,3 +215,74 @@ def test_cli_exit_code_only_fails_when_every_feed_fails(isolated_hazards_db, mon
     assert hazards.main() == 0
     monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", _boom)
     assert hazards.main() == 1
+
+
+_GDACS_RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:gdacs="http://www.gdacs.org" xmlns:geo="http://www.w3.org/2003/01/geo/wgs84_pos#" xmlns:georss="http://www.georss.org/georss">
+  <channel>
+    <title>GDACS</title>
+    <item>
+      <title>Orange flood alert in Sudan</title>
+      <link>https://www.gdacs.org/report.aspx?eventid=1001</link>
+      <pubDate>Fri, 12 Dec 2026 06:00:00 GMT</pubDate>
+      <gdacs:eventtype>FL</gdacs:eventtype>
+      <gdacs:alertlevel>Orange</gdacs:alertlevel>
+      <gdacs:eventid>1001</gdacs:eventid>
+      <gdacs:iso3>SDN</gdacs:iso3>
+      <gdacs:country>Sudan</gdacs:country>
+      <gdacs:fromdate>Wed, 10 Dec 2026 00:00:00 GMT</gdacs:fromdate>
+      <gdacs:todate>Mon, 22 Dec 2026 00:00:00 GMT</gdacs:todate>
+      <georss:point>15.5 32.5</georss:point>
+    </item>
+  </channel>
+</rss>"""
+
+
+class _FakeResponse:
+    def __init__(self, text: str, status: int = 200):
+        self.text = text
+        self.status_code = status
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import httpx
+
+            req = httpx.Request("GET", "https://www.gdacs.org/xml/rss.xml")
+            raise httpx.HTTPStatusError("boom", request=req, response=httpx.Response(self.status_code, request=req))
+
+
+def _gdacs_client_returning(monkeypatch, response):
+    from reliefweb_api import gdacs_client
+
+    class _FakeHttp:
+        def get(self, url):
+            return response
+
+    monkeypatch.setattr(gdacs_client.GDACSClient, "_get_sync_client", lambda self: _FakeHttp())
+
+
+def test_gdacs_rss_is_normalised_into_hazard_rows(monkeypatch):
+    from datasources import hazards
+
+    _gdacs_client_returning(monkeypatch, _FakeResponse(_GDACS_RSS))
+    rows = hazards.fetch_gdacs_hazards(now=datetime(2026, 12, 13, tzinfo=UTC))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["event_key"] == "gdacs:flood:1001"
+    assert row["severity"] == "Orange"
+    assert row["country_iso3"] == "SDN"
+    assert (row["lat"], row["lng"]) == (15.5, 32.5)
+    assert row["event_date"] == "2026-12-10"
+    assert row["expires_at"] == "2026-12-22T23:59:59+00:00"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [_FakeResponse("", 503), _FakeResponse("<html>blocked</html>"), _FakeResponse("not xml at all")],
+)
+def test_gdacs_upstream_problems_raise_instead_of_reading_as_empty(monkeypatch, response):
+    from datasources import hazards
+
+    _gdacs_client_returning(monkeypatch, response)
+    with pytest.raises(hazards.HazardFetchError):
+        hazards.fetch_gdacs_hazards(now=datetime(2026, 12, 13, tzinfo=UTC))
