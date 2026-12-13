@@ -1240,3 +1240,137 @@ async function saveAdminQuotaOverride() {
     const timer = setInterval(() => { if (tryBind()) clearInterval(timer); }, 1500);
   }
 })();
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ADMIN PANEL — Data overview (aggregate store state; no row contents)
+// ─────────────────────────────────────────────────────────────────────────────
+
+let _adminDataCache = null;
+
+function _dataFmtBytes(n) {
+  if (n === null || n === undefined) return '';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let v = Number(n), i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(i ? 1 : 0)} ${units[i]}`;
+}
+
+function _dataFmtTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return esc(iso);
+  return esc(d.toISOString().slice(0, 16).replace('T', ' ')) + ' UTC';
+}
+
+function _dataBadge(status) {
+  const s = String(status || 'never');
+  return `<span class="data-badge data-${esc(s)}">${esc(s)}</span>`;
+}
+
+function _renderDataStores(stores) {
+  const el = document.getElementById('admin-data-stores');
+  if (!el) return;
+  el.innerHTML = (stores || []).map(st => {
+    const tables = (st.tables || []).map(t => {
+      if (t.missing) return `<div class="data-row"><span>${esc(t.table)}</span><span>not created yet</span></div>`;
+      const range = t.oldest ? ` · ${esc(t.oldest)} → ${esc(t.newest)}` : '';
+      return `<div class="data-row"><span>${esc(t.table)}</span><span>${Number(t.rows).toLocaleString()} rows${range}</span></div>`;
+    }).join('');
+    const r = st.retention;
+    let ret = '';
+    if (r) {
+      const rule = r.rule === 'expiry' ? 'expiry-based' : (r.enabled === false ? 'disabled' : `${r.days} days`);
+      const state = r.ok ? 'within window' : `${Number(r.rows_past_window).toLocaleString()} rows past window`;
+      const kept = r.latest_readings_kept ? ` · ${Number(r.latest_readings_kept).toLocaleString()} latest readings kept` : '';
+      ret = `<div class="data-row"><span>Retention</span><span class="${r.ok ? '' : 'data-warn-text'}">${esc(rule)} · ${esc(state)}${kept}</span></div>`;
+    }
+    const size = st.size_bytes !== null && st.size_bytes !== undefined ? ` · ${_dataFmtBytes(st.size_bytes)}` : '';
+    return `<div class="data-store-card">
+      <h4>${esc(st.label)}</h4>
+      <div class="admin-hint">${esc(st.file)}${size}</div>
+      ${tables}
+      <div class="data-row"><span>Last write</span><span>${_dataFmtTime(st.last_write)}</span></div>
+      ${ret}
+    </div>`;
+  }).join('') || '<p class="admin-hint">No stores available</p>';
+}
+
+function _renderDataSources(sources) {
+  const tbody = document.getElementById('admin-data-sources');
+  if (!tbody) return;
+  tbody.innerHTML = (sources || []).map(s => {
+    const rows = s.last_run_accepted === null || s.last_run_accepted === undefined
+      ? Number(s.records || 0).toLocaleString()
+      : `${Number(s.records || 0).toLocaleString()} (+${Number(s.last_run_accepted).toLocaleString()} last run)`;
+    const err = [s.last_error_class, s.last_error_detail].filter(Boolean).join(': ');
+    return `<tr>
+      <td>${esc(s.label)}</td>
+      <td>${_dataBadge(s.status)}</td>
+      <td>${_dataFmtTime(s.last_success_at || s.fetched_at)}</td>
+      <td>${_dataFmtTime(s.last_attempt_at)}</td>
+      <td>${rows}</td>
+      <td>${esc(s.latest_observation || '—')}</td>
+      <td class="data-err">${esc(err || '—')}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="7" class="admin-loading">No sources</td></tr>';
+}
+
+function _renderDataGrid(coverage) {
+  const head = document.getElementById('admin-data-grid-head');
+  const body = document.getElementById('admin-data-grid');
+  const all = document.getElementById('admin-data-all-countries');
+  if (!head || !body) return;
+  if (!coverage) { body.innerHTML = '<tr><td class="admin-loading">Coverage unavailable</td></tr>'; return; }
+  const cols = coverage.sources || [];
+  head.innerHTML = `<tr><th>Country</th>${cols.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr>`;
+  const showAll = all && all.checked;
+  const rows = (coverage.countries || [])
+    .filter(c => showAll || c.priority)
+    .sort((a, b) => (b.priority - a.priority) || a.iso3.localeCompare(b.iso3));
+  body.innerHTML = rows.map(c => `<tr>
+    <td><strong>${esc(c.iso3)}</strong></td>
+    ${cols.map(col => {
+      const cell = (c.cells || {})[col.key];
+      if (!cell) return '<td class="data-cell data-empty" title="No data">·</td>';
+      const tip = `${col.label}: ${cell.rows} rows, latest ${cell.latest || 'n/a'}, fetched ${cell.fetched_at || 'n/a'}`;
+      return `<td class="data-cell data-${esc(cell.status)}" title="${esc(tip)}">${esc(cell.latest || '✓')}</td>`;
+    }).join('')}
+  </tr>`).join('') || `<tr><td colspan="${cols.length + 1}" class="admin-loading">No countries</td></tr>`;
+}
+
+async function loadAdminData() {
+  const statusEl = document.getElementById('admin-data-status');
+  const alertsEl = document.getElementById('admin-data-alerts');
+  const reloadBtn = document.getElementById('admin-data-reload-btn');
+  const allToggle = document.getElementById('admin-data-all-countries');
+  if (!statusEl) return;
+  if (reloadBtn && !reloadBtn.dataset.bound) {
+    reloadBtn.dataset.bound = '1';
+    reloadBtn.addEventListener('click', loadAdminData);
+  }
+  if (allToggle && !allToggle.dataset.bound) {
+    allToggle.dataset.bound = '1';
+    allToggle.addEventListener('change', () => _renderDataGrid(_adminDataCache && _adminDataCache.coverage));
+  }
+  statusEl.textContent = 'Loading…';
+  try {
+    const resp = await api('/api/admin/data/overview');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    _adminDataCache = data;
+    const alerts = data.alerts || [];
+    statusEl.textContent = `Generated ${data.generated_at ? new Date(data.generated_at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : ''} · ` +
+      (alerts.length ? `${alerts.length} issue(s)` : 'no issues');
+    if (alertsEl) {
+      alertsEl.innerHTML = alerts.length
+        ? alerts.map(a => `<li class="data-alert data-alert-${esc(a.level)}">${esc(a.message)}</li>`).join('')
+        : '<li class="data-alert data-alert-ok">All stores and sources look healthy</li>';
+    }
+    _renderDataStores(data.stores);
+    _renderDataSources(data.sources);
+    _renderDataGrid(data.coverage);
+  } catch {
+    statusEl.textContent = 'Failed to load data overview';
+  }
+}
+window.loadAdminData = loadAdminData;
