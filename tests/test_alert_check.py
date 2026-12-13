@@ -3,6 +3,17 @@
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _stub_source_freshness(monkeypatch):
+    import datasources.freshness as freshness
+
+    monkeypatch.setattr(
+        freshness,
+        "source_freshness",
+        lambda **kw: {"generated_at": "", "sources": [], "unavailable_stores": []},
+    )
+
+
 @pytest.fixture()
 def alert_env(tmp_path, monkeypatch):
     import config
@@ -134,3 +145,117 @@ def test_test_message(alert_env, monkeypatch):
     report = ac.run(test=True)
     assert report["test"] is True
     assert sent
+
+
+def _snap(*entries):
+    return {"sources": list(entries)}
+
+
+def _e(source, tier, status, age_s=0, hard=259200):
+    return {"source": source, "tier": tier, "status": status, "age_s": age_s, "hard_max_age_s": hard}
+
+
+def test_freshness_alert_only_for_tier1_stale():
+    import scripts.alert_check as ac
+
+    assert ac.check_source_freshness(_snap(_e("gdacs", "tier_2_context", "stale", 345600))) == []
+    assert ac.check_source_freshness(_snap(_e("fts", "tier_1_core", "aging"))) == []
+    alerts = ac.check_source_freshness(_snap(_e("fts", "tier_1_core", "stale", 345600)))
+    assert alerts == [
+        {
+            "key": "source_freshness",
+            "severity": "warning",
+            "title": "Tier-1 source past hard max age",
+            "detail": "fts 4.0d (max 3.0d)",
+        }
+    ]
+
+
+def test_freshness_alert_lists_stale_tier1_sorted_by_source():
+    import scripts.alert_check as ac
+
+    alerts = ac.check_source_freshness(
+        _snap(
+            _e("hdx", "tier_1_core", "stale", 3110400, 2592000),
+            _e("fts", "tier_1_core", "stale", 345600),
+            _e("idmc", "tier_1_core", "fresh", 100, 2592000),
+        )
+    )
+    assert alerts[0]["detail"] == "fts 4.0d (max 3.0d), hdx 36.0d (max 30.0d)"
+
+
+def test_freshness_rule_error_does_not_break_run(alert_env, monkeypatch):
+    import datasources.freshness as freshness
+    import scripts.alert_check as ac
+
+    monkeypatch.setattr(
+        ac,
+        "collect_metrics",
+        lambda minutes=15: {
+            "window_minutes": 15,
+            "requests": 0,
+            "errors": 0,
+            "error_rate": 0.0,
+            "tool_calls": 0,
+            "tool_errors": 0,
+            "tool_error_rate": 0.0,
+        },
+    )
+    monkeypatch.setattr(ac, "check_health", lambda url: {"checked": False})
+    monkeypatch.setattr(ac, "check_backup", lambda path, age: None)
+
+    def boom(**kwargs):
+        raise RuntimeError("snapshot exploded")
+
+    monkeypatch.setattr(freshness, "source_freshness", boom)
+    report = ac.run(dry_run=True)
+
+    assert report["freshness"][0]["title"] == "Source freshness check error"
+    assert report["freshness"][0]["key"] == "source_freshness"
+    assert "source_freshness" in {alert["key"] for alert in report["alerts"]}
+
+
+def test_freshness_alert_fires_for_failing_tier1_past_hard_max():
+    import scripts.alert_check as ac
+
+    alerts = ac.check_source_freshness(_snap(_e("fts", "tier_1_core", "failing", 864000)))
+    assert [a["key"] for a in alerts] == ["source_freshness"]
+    assert alerts[0]["detail"] == "fts 10.0d (max 3.0d)"
+
+
+def test_freshness_blind_alert_for_unavailable_stores():
+    import scripts.alert_check as ac
+
+    snap = {"sources": [], "unavailable_stores": ["hazards", "corpus"]}
+    alerts = ac.check_source_freshness(snap)
+    assert alerts == [
+        {
+            "key": "source_freshness_blind",
+            "severity": "warning",
+            "title": "Source freshness check cannot see the data stores",
+            "detail": "unavailable stores: corpus, hazards",
+        }
+    ]
+
+
+def test_freshness_blind_alert_when_every_tier1_never():
+    import scripts.alert_check as ac
+
+    alerts = ac.check_source_freshness(
+        _snap(_e("fts", "tier_1_core", "never", None), _e("hdx", "tier_1_core", "never", None))
+    )
+    assert len(alerts) == 1
+    assert alerts[0]["key"] == "source_freshness_blind"
+    assert (
+        alerts[0]["detail"]
+        == "every tier-1 source reads never — check DB_PATH / INDICATORS_DB_PATH for the alert_check cron"
+    )
+
+
+def test_freshness_not_blind_when_one_tier1_fresh():
+    import scripts.alert_check as ac
+
+    alerts = ac.check_source_freshness(
+        _snap(_e("fts", "tier_1_core", "fresh", 10), _e("hdx", "tier_1_core", "never", None))
+    )
+    assert alerts == []

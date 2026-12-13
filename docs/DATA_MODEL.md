@@ -87,6 +87,19 @@ writes upsert, so re-ingesting a feed never duplicates rows.
 | `measure_type` | `stock` / `flow` / `index` / `signal` / `rate` |
 | `source_tier` | `tier_1_core` / `tier_2_context` / `tier_3_telemetry` |
 | `as_of_date`, `round`, `unit`, `value`, `value_text`, `meta` | observation date, survey round, unit, payload |
+| `source_url` | https citation URL (point-level, else the registry `citation_url`); never carries credentials |
+| `reference_period_start`, `reference_period_end` | YYYY-MM-DD validity window (defaults to `as_of_date`) |
+| `fetched_at` | ISO 8601 UTC, when the upstream last confirmed the value (sync/freshness clock) |
+| `ingested_at` | ISO timestamp of the local write |
+
+Migration v2 (`indicator_provenance`, `PRAGMA user_version=2`) adds the four
+provenance columns with `ALTER TABLE ... ADD COLUMN ... NOT NULL DEFAULT ''`
+and backfills them once: `fetched_at` from `ingested_at`, the reference period
+from `meta.period_start`/`period_end` (else `as_of_date`), and `source_url`
+from a safe `meta.source_url` (else the registry citation URL). It is additive:
+an older image can still read and write the table; rows it writes are filled
+on read and flagged `provenance_complete: false`. Rules:
+[DATA_INTEGRATION_PLAN.md §2](DATA_INTEGRATION_PLAN.md#2-mandatory-metadata-per-data-point).
 
 Indexes: `idx_ind_lookup(indicator, country_iso3, as_of_date DESC)`,
 `idx_ind_source`, `idx_ind_tier`, `idx_ind_country`.

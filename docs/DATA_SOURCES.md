@@ -36,10 +36,34 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | `who_gho` | WHO Global Health Observatory | statistics | keyless | — (24 h cache) | Life expectancy, under-5 mortality, physicians |
 | `ifrc_go` | IFRC GO | statistics | keyless | — (30 min cache) | Emergency appeals, requested/funded amounts, beneficiaries |
 | `idmc` | IDMC GIDD | statistics | keyless | — (1 week cache) | IDPs and new displacements (conflict/disaster), official reference dataset |
+| `iom_dtm` | IOM DTM Data (MCP) | statistics | keyless (remote MCP) | — | Admin-2 IDP baseline (`dtm_idp_caseload`, tier_1 stock); rounds are never summed |
+| `ipc_hapi` | IPC (via HDX HAPI) | statistics | `HDX_APP_IDENTIFIER` | 10 req/min (HDX HAPI) | IPC food-insecurity phase populations (tier_1 stock) from HDX HAPI; the direct `ipc` API stays declared |
 | `frankfurter` | Frankfurter FX | statistics | keyless | — (1 h cache) | ECB reference FX for MPCA/procurement; aggregated keyless fallback for currencies the ECB does not cover (SDG, SOS, AFN…), labelled tier_2 |
 | `eonet` | NASA EONET | context | keyless | — (15 min cache) | Satellite natural events — tier_3 early warning only |
 | `imf_datamapper` | IMF DataMapper | statistics | keyless | — (24 h cache) | GDP growth, GDP, inflation, population (projections separated); IMF's WAF requires a contact-URL bot user agent |
 
+
+## Freshness SLA
+
+Every locally stored source gets a freshness verdict from its **sync clock** (`fetched_at` for indicators and hazards, `ingested_at` for the ReliefWeb corpus), computed by `datasources/freshness.py`. The observation date (as-of / event / report date) is reported as `latest_observation` and never changes the status. TTLs live on `SourceSpec` (`freshness_ttl_s`, `hard_max_age_s`); `0/0` means the source is not tracked.
+
+| Source key | `freshness_ttl_s` | `hard_max_age_s` |
+|---|---|---|
+| `fts` | 86400 (24 h) | 259200 (72 h) |
+| `hdx`, `unhcr_population`, `idmc`, `iom_dtm`, `ipc_hapi` | 604800 (7 d) | 2592000 (30 d) |
+| `wfp_vam` | 604800 (7 d) | 1814400 (21 d) |
+| `gdacs`, `eonet` | 93600 (26 h) | 259200 (72 h) |
+| `reliefweb` | 93600 (26 h) | 259200 (72 h) |
+
+Statuses, in precedence order:
+
+1. `failing` - the run ledger's last attempt for the source was `failed` or `partial` (overrides age; `last_error_class` carries the class only).
+2. `never` - no fetch recorded (or an unparseable timestamp, or the store could not be read).
+3. `fresh` - `age_s < freshness_ttl_s`.
+4. `aging` - `age_s < hard_max_age_s`.
+5. `stale` - otherwise.
+
+Faz 1 note: spec §2.4 asks for 1 h hazards and 24 h ReliefWeb TTLs, but `scripts/daily_scheduler.sh` refreshes both once a day, so Faz 1 uses the daily cadence (26 h / 72 h). Faz 2's hourly sync tightens them. A hazard feed that returns zero events writes no rows, so its `fetched_at` stops advancing and it drifts to `aging` until the Faz 2 ledger covers hazards.
 
 ## Declared sources (roadmap, not wired yet)
 
@@ -47,16 +71,12 @@ Declared in the registry so the admin view and docs show the target shape; each 
 
 | Key | Tier | Transport | Access |
 |---|---|---|---|
-| `iom_dtm` | tier_1_core | mcp | keyless (remote MCP) |
 | `unhcr_refugees_mcp` | tier_1_core | mcp | keyless (open-source MCP) |
 | `ipc` | tier_1_core | rest | `IPC_API_KEY` (application) |
 | `ucdp` | tier_1_core | rest | `UCDP_API_TOKEN` |
 | `copernicus_ems` | tier_1_core | rest | keyless |
-| `ifrc_go` | tier_1_core | rest | keyless |
-| `idmc` | tier_1_core | rest | keyless (HDX CSV) |
 | `acaps` | tier_2_context | rest | `ACAPS_API_KEY` |
 | `imf_portwatch` | tier_2_context | rest | keyless (ArcGIS) |
-| `who_gho` | tier_2_context | mcp | keyless (OData) |
 | `iati` | tier_2_context | rest | `IATI_API_KEY` |
 | `fewsnet` | tier_2_context | rest | `FEWSNET_TOKEN` |
 | `cloudflare_radar` | tier_3_telemetry | mcp | `CLOUDFLARE_RADAR_TOKEN` (CC BY-NC) |

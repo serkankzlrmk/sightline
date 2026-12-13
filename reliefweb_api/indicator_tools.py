@@ -36,6 +36,8 @@ _META_PROVENANCE_KEYS = (
 
 
 def _compact(rows: list[dict]) -> list[dict]:
+    from datasources.provenance import provenance_block
+
     out = []
     for r in rows:
         item = {
@@ -49,6 +51,7 @@ def _compact(rows: list[dict]) -> list[dict]:
             "round": r.get("round") or None,
             "value": r.get("value"),
             "unit": r.get("unit"),
+            **{k: v for k, v in provenance_block(r).items() if k != "source"},
         }
         raw_meta = r.get("meta")
         meta = raw_meta if isinstance(raw_meta, dict) else {}

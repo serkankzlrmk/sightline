@@ -191,3 +191,13 @@ def test_quality_report_and_agent_tools_surface_discrepancies(store):
     assert data["source_discrepancies"][0]["measure"] == "idps"
     # A query without a country never pays for the check.
     assert "source_discrepancies" not in _run(query_indicators, indicator="dtm_idp_caseload")
+
+
+def test_query_indicators_returns_provenance(store):
+    from reliefweb_api.indicator_tools import query_indicators
+
+    payload = json.loads(query_indicators.invoke({"country_iso3": "SDN"}))
+    assert payload["points"]
+    for item in payload["points"]:
+        assert {"source_url", "reference_period", "fetched_at", "provenance_complete"} <= set(item)
+        assert item["source_url"].startswith("https://")

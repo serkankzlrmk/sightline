@@ -433,6 +433,42 @@ cadence) and RTO 30 min for data + service.
   (GPG symmetric) and compare its sha256 with the `offsite.objects[]` entry.
   A full restore from offsite is still a drill to plan, not a routine step.
 
+### Source freshness alert
+
+- `scripts/alert_check.py` also carries a freshness rule (`key="source_freshness"`,
+  severity `warning`, title `Tier-1 source past hard max age`). It evaluates the
+  sync-clock verdicts from `datasources/freshness.py` and alerts when a
+  `tier_1_core` source's age is at or past its hard max, whatever its status
+  (a `failing` source with old data still alerts). The detail lists each one as
+  `<source> <age>d (max <hard max>d)`, sorted by source, e.g.
+  `fts 4.0d (max 3.0d)`. Tier-2 and tier-3 sources never alert.
+- Status is driven only by the sync clock (`fetched_at` for indicators and
+  hazards, `ingested_at` for the corpus), never by the observation date. `stale`
+  means that clock is past the source's `hard_max_age_s`: the last successful
+  fetch is older than the hard limit, so the data is no longer trustworthy as
+  current. `aging` means past the TTL but within the hard limit; `failing` means
+  the most recent attempt failed (the error is reported only as its class);
+  `never` means nothing is stored for the source yet, or its store could not be read.
+- Faz 1 TTLs: `fts` 24 h (hard max 72 h); `hdx`, `unhcr_population`, `idmc`,
+  `iom_dtm`, `ipc_hapi` 7 d (hard max 30 d); `wfp_vam` 7 d (hard max 21 d).
+  `gdacs`, `eonet` and `reliefweb` use 26 h / 72 h, because `scripts/daily_scheduler.sh`
+  refreshes them once a day. The spec's values (hazards 1 h TTL / 6 h hard max, ReliefWeb 1 h TTL / 24 h hard max) are for the Faz 2 hourly sync;
+  until then, a 1 h TTL would read `stale` permanently and the alert would always fire.
+- The alert_check cron runs on the host, so it must have `DB_PATH` /
+  `INDICATORS_DB_PATH` pointing at the data volume; otherwise it opens an empty
+  `indicators.db` in its cwd and every source reads `never`. A second alert,
+  `source_freshness_blind` (warning, "Source freshness check cannot see the data
+  stores"), fires when any store is unavailable (`unavailable stores: corpus,
+  hazards`) or every tier-1 source reads `never`.
+- Where to look: `GET /api/status/sources` (public JSON, cached 60 s), the
+  `/status` page (same data as a table), `GET /api/ingest/status` for the ingest
+  run ledger, and the MCP `get_index_status` tool (`freshness` key). Run
+  `python scripts/alert_check.py --dry-run` to see the current verdicts that
+  would alert.
+- A failure inside the freshness rule itself raises a `Source freshness check
+  error` warning instead of silencing the other alerts; inspect the
+  `alert_check.py` output when that appears.
+
 ### Release survival contract
 
 A release or image rollback must never touch data. `deploy.yml` and

@@ -11,6 +11,7 @@ from reliefweb_api.unhcr_population_client import (
     get_unhcr_population_client,
     init_unhcr_population_client,
 )
+from sightline_read.local_first import try_local
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,15 @@ def unhcr_population(iso3: str = "", year: int = 0) -> str:
         iso3: country ISO3 code (e.g. "UKR"). Empty returns the global table page.
         year: 4-digit year; 0 uses the newest years available.
     """
+    local = try_local(
+        "unhcr_population",
+        "unhcr.population",
+        iso3,
+        detail_hint=False,
+        accept=lambda res: not year or all(p["as_of_date"][:4] == str(year) for p in res["points"] if p["as_of_date"]),
+    )
+    if local is not None:
+        return local
     client = get_unhcr_population_client()
     if client is None:
         return json.dumps({"ok": False, "error": "UNHCR population client not initialised"})

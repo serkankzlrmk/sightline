@@ -84,6 +84,9 @@ def test_idmc_displacement_points_builds_tier1_points(monkeypatch):
     assert by_key[("idmc_new_displacements_conflict", "UKR")].measure_type == "flow"
     assert ("idmc_idps_disaster", "UKR") not in by_key  # zero/None skipped
     assert by_key[("idmc_idps_conflict", "SDN")].value == 9000000
+    ukr = by_key[("idmc_idps_conflict", "UKR")]
+    assert (ukr.reference_period_start, ukr.reference_period_end) == ("2024-01-01", "2024-12-31")
+    assert ukr.source_url == ""  # dataset-level: registry citation_url fallback
 
 
 def test_idmc_tool_returns_latest_rows():
