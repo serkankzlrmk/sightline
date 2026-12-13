@@ -123,7 +123,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // A09 M3: Verified indicator layer selector (optional, defaults off)
+  // A09 M3: Sourced indicator layer selector (optional, defaults off)
   const mapLayerSel = document.getElementById('map-indicator-layer');
   if (mapLayerSel) {
     mapLayerSel.addEventListener('change', () => {

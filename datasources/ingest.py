@@ -808,6 +808,14 @@ def hdx_funding_points(
         except Exception as exc:  # noqa: BLE001 — missing key is a normal deployment state
             logger.warning("HDX client unavailable: %s", exc)
             return []
+        # The client allows 10 requests a minute and, by default, fails fast
+        # instead of waiting more than a few seconds. Interactive callers want
+        # that; a batch over ~30 countries does not: every country after the
+        # tenth came back as a silent failure. Wait for the window instead.
+        client.max_rate_limit_wait = max(
+            float(getattr(client, "max_rate_limit_wait", 0) or 0),
+            float(getattr(client, "rate_limit_period", 60.0) or 60.0) + 5.0,
+        )
 
     if countries is None:
         raw = os.getenv("HDX_FUNDING_COUNTRIES", os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES))
@@ -815,21 +823,36 @@ def hdx_funding_points(
     anchor = anchor_date or datetime.now(UTC).date().isoformat()
 
     points: list[IndicatorPoint] = []
+    skipped: dict[str, str] = {}
     for code in countries:
         result = client.get_funding_sync(location_code=code, limit=1000)
         if not getattr(result, "success", False):
+            skipped[code] = f"request failed: {getattr(result, 'error', '') or 'no error text'}"
+            logger.warning("HDX funding %s: %s", code, skipped[code])
             continue
         data = result.data or []
         rows = data if isinstance(data, list) else data.get("data") or []
-        rows = [r for r in rows if isinstance(r, dict) and _as_float(r.get("requirements_usd"))]
+        rows = [r for r in rows if isinstance(r, dict)]
         if not rows:
+            skipped[code] = "no funding rows returned"
+            logger.info("HDX funding %s: %s", code, skipped[code])
             continue
-        newest_year = max(str(r.get("reference_period_end") or "")[:4] for r in rows)
+        with_requirements = [r for r in rows if _as_float(r.get("requirements_usd"))]
+        if not with_requirements:
+            skipped[code] = f"{len(rows)} rows, none with requirements_usd"
+            logger.warning("HDX funding %s: %s", code, skipped[code])
+            continue
+        rows = with_requirements
+        # A null reference_period_end (allowed by HAPI) on every row used to
+        # drop the whole country; _plan_year falls back to the period start.
+        newest_year = max(_plan_year(r) for r in rows)
         if not newest_year:
+            skipped[code] = f"{len(rows)} rows, none with a reference period"
+            logger.warning("HDX funding %s: %s", code, skipped[code])
             continue
         by_appeal: dict[str, dict] = {}
         for r in rows:
-            if str(r.get("reference_period_end") or "")[:4] != newest_year:
+            if _plan_year(r) != newest_year:
                 continue
             appeal = str(r.get("appeal_code") or "").strip()
             if not appeal:
@@ -874,8 +897,27 @@ def hdx_funding_points(
                         meta=meta,
                     )
                 )
-    logger.info("HDX funding: %d points for %d countries", len(points), len(countries))
+    logger.info(
+        "HDX funding: %d points for %d countries (%d skipped%s)",
+        len(points),
+        len(countries),
+        len(skipped),
+        ": " + "; ".join(f"{c} {why}" for c, why in sorted(skipped.items())) if skipped else "",
+    )
     return points
+
+
+def _plan_year(row: dict) -> str:
+    """Plan year of a HAPI funding row: period end, else period start ("" if neither).
+
+    The end year keeps a running multi-year plan current; the start is the
+    fallback because HAPI declares reference_period_end nullable.
+    """
+    for key in ("reference_period_end", "reference_period_start"):
+        year = str(row.get(key) or "")[:4]
+        if year.isdigit():
+            return year
+    return ""
 
 
 def _slugify_commodity(name: str) -> str:

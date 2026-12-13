@@ -42,11 +42,43 @@ def _cache_set(key: str, value: dict) -> None:
         _CACHE[key] = (time.time(), value)
 
 
+# Common abbreviations that are neither ISO3 codes nor names in sitrep.countries.
+_COUNTRY_ABBREVIATIONS = {"drc": "COD", "car": "CAF", "uae": "ARE"}
+
+
+def resolve_country(country: str) -> tuple[str, str]:
+    """Return (ISO3, error) for an ISO3 code or an English country name ("Sudan", "DRC").
+
+    A known ISO3 code (any case) is used as is; anything else is looked up by
+    name (case-insensitive, aliases included).
+    """
+    raw = " ".join((country or "").split())
+    if not raw:
+        return "", "country is required: an ISO3 code (e.g. SDN) or an English country name (e.g. Sudan)"
+    from sitrep.countries import _COUNTRY_TO_ISO3, COUNTRY_ALIASES
+
+    if len(raw) == 3 and raw.upper() in set(_COUNTRY_TO_ISO3.values()):
+        return raw.upper(), ""
+    by_name = {name.lower(): code for name, code in _COUNTRY_TO_ISO3.items()}
+    key = raw.lower()
+    iso = by_name.get(key, "") or _COUNTRY_ABBREVIATIONS.get(key, "")
+    if not iso:
+        alias = next((canonical for a, canonical in COUNTRY_ALIASES.items() if a.lower() == key), "")
+        iso = by_name.get(alias.lower(), "") if alias else ""
+    if not iso:
+        kind = "unknown ISO3 code or country name" if len(raw) == 3 else "unknown country"
+        return "", f"{kind} {raw!r}: pass an ISO3 code (e.g. SDN) or an English country name (e.g. Sudan)"
+    return iso, ""
+
+
 def country_brief(country: str) -> dict:
-    """Return {"ok": bool, "country":..., "brief": {...}|None, "error": str}."""
-    iso = (country or "").strip().upper()
-    if len(iso) != 3:
-        return {"ok": False, "country": iso, "brief": None, "error": "country must be an ISO3 code"}
+    """Return {"ok": bool, "country":..., "brief": {...}|None, "error": str}.
+
+    `country` is an ISO3 code or an English country name.
+    """
+    iso, error = resolve_country(country)
+    if error:
+        return {"ok": False, "country": (country or "").strip(), "brief": None, "error": error}
     cached = _cache_get(iso)
     if cached is not None:
         return {**cached, "cache_hit": True}

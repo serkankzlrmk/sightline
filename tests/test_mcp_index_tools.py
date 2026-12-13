@@ -155,6 +155,16 @@ def test_search_evidence_returns_citations(app_with_corpus):
     assert payload["mode"] == "fts"
 
 
+def test_search_evidence_reports_widened_matches(app_with_corpus):
+    payload = _call(
+        app_with_corpus, "search_evidence", {"query": "What do field teams report about cholera in Khartoum today?"}
+    )
+    assert payload["data"], payload
+    assert payload["widened"]
+    assert "partial matches" in payload["match_note"]
+    assert payload["data"][0]["match"] in {"content_terms", "any_term"}
+
+
 def test_search_evidence_country_filter(app_with_corpus):
     payload = _call(app_with_corpus, "search_evidence", {"query": "cholera", "countries": "Yemen"})
     assert payload["data"] == []
@@ -462,6 +472,81 @@ def test_list_indicators_includes_coverage_transparency_for_country(app_with_cor
         assert "sources_present" not in unfiltered
         assert "sources_without_data" not in unfiltered
         assert "coverage_note" not in unfiltered
+    finally:
+        ind_store.configure("")
+
+
+def test_funding_tool_says_when_the_filter_matched_nothing(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_filter.db"))
+    try:
+        ind_store.store_points(
+            [
+                ind_store.IndicatorPoint(
+                    source="hdx",
+                    indicator="hdx_idps_total",
+                    country_iso3="SDN",
+                    value=8_900_000,
+                    unit="individuals",
+                    measure_type="stock",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-11-01",
+                ),
+            ]
+        )
+        payload = _call(
+            app_with_corpus,
+            "get_funding_and_displacement",
+            {"country_iso3": "SDN", "indicators_filter": "idps"},
+        )
+        assert payload["data"] == []
+        reason = payload["empty_reason"]
+        assert "No stored indicator rows" not in reason
+        assert "indicators_filter 'idps' matched no indicator name" in reason
+        assert "hdx_idps_total" in reason
+
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "YEM"})
+        assert payload["empty_reason"].startswith("No stored indicator rows for this country yet")
+    finally:
+        ind_store.configure("")
+
+
+def test_funding_tool_filter_finds_indicators_older_than_the_newest_rows(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_old.db"))
+    try:
+        newer = [
+            ind_store.IndicatorPoint(
+                source="wfp",
+                indicator=f"wfp_price_item_{i:02d}",
+                country_iso3="SDN",
+                value=float(i),
+                unit="SDG/KG",
+                measure_type="signal",
+                source_tier="tier_2_context",
+                as_of_date="2026-12-01",
+            )
+            for i in range(60)
+        ]
+        older = ind_store.IndicatorPoint(
+            source="hdx",
+            indicator="hdx_idps_total",
+            country_iso3="SDN",
+            value=8_900_000,
+            unit="individuals",
+            measure_type="stock",
+            source_tier="tier_1_core",
+            as_of_date="2026-06-01",
+        )
+        ind_store.store_points([*newer, older])
+        payload = _call(
+            app_with_corpus,
+            "get_funding_and_displacement",
+            {"country_iso3": "SDN", "indicators_filter": "hdx_idps_total"},
+        )
+        assert [p["indicator"] for p in payload["data"]] == ["hdx_idps_total"]
     finally:
         ind_store.configure("")
 

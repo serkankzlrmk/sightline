@@ -130,7 +130,10 @@ def test_injection_payloads_stay_inside_data_envelope(app_with_injection):
             "chunk_index",
             "countries",
             "themes",
+            "match",
         }
+        # "match" is a server-set label from a fixed vocabulary, never source text.
+        assert item.get("match", "all_terms") in {"all_terms", "content_terms", "any_term", "exact_text"}
 
 
 def test_injection_text_is_sanitised(app_with_injection):

@@ -32,12 +32,27 @@ def series(query: SeriesQuery) -> dict:
     """Latest reading per indicator for a country (tier-labelled)."""
     from datasources import latest_indicators
 
-    rows = latest_indicators(
-        country_iso3=query.country_iso3 or None,
-        tier=query.tier or None,
-        limit=max(1, min(int(query.limit or 50), 200)),
-    )
+    limit = max(1, min(int(query.limit or 50), 200))
     wanted = {i for i in query.indicators if i}
+    if wanted:
+        # Filter in SQL, per indicator: filtering after the newest-`limit` cut
+        # hid any requested indicator that was older than the newest rows.
+        rows = []
+        for name in sorted(wanted):
+            rows.extend(
+                latest_indicators(
+                    indicator=name,
+                    country_iso3=query.country_iso3 or None,
+                    tier=query.tier or None,
+                    limit=limit,
+                )
+            )
+    else:
+        rows = latest_indicators(
+            country_iso3=query.country_iso3 or None,
+            tier=query.tier or None,
+            limit=limit,
+        )
     points = []
     for row in rows:
         if wanted and row["indicator"] not in wanted:
@@ -64,6 +79,32 @@ def series(query: SeriesQuery) -> dict:
         "mixed_tiers": len(tiers) > 1,
         "tier_note": _TIER_NOTE,
     }
+
+
+def empty_reason(country_iso3: str, wanted: tuple[str, ...] = (), tier: str = "") -> str:
+    """Say why a country read came back empty: no data at all, or filters that matched nothing."""
+    if wanted or tier:
+        available = series(SeriesQuery(country_iso3=country_iso3, limit=200))["points"]
+        if available:
+            names = sorted({p["indicator"] for p in available})
+            tiers = sorted({p["tier"] for p in available})
+            parts = []
+            if wanted:
+                parts.append(f"indicators_filter {','.join(wanted)!r} matched no indicator name")
+            if tier:
+                parts.append(f"tier {tier!r} has no rows")
+            return (
+                f"{country_iso3} has {len(available)} stored indicator rows, but "
+                + " and ".join(parts)
+                + ". indicators_filter takes exact indicator names. Available for this country: "
+                + ", ".join(names)
+                + f" (tiers: {', '.join(tiers)}). Retry without the filter or with one of these names."
+            )
+    return (
+        "No stored indicator rows for this country yet. The store is filled by the "
+        "daily ingest (OCHA FTS funding, IOM DTM displacement); use search_evidence "
+        "for narrative evidence in the meantime."
+    )
 
 
 _TIER_NOTE = (

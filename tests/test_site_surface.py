@@ -246,3 +246,11 @@ def test_landing_does_not_advertise_usaid_proposals(client):
     html = client.get("/").get_data(as_text=True)
     assert "USAID" not in html
     assert "OCHA CBPF" in html
+
+
+def test_public_pages_do_not_claim_verified_data(client):
+    """Figures are sourced and traceable, not independently verified: the copy must say so."""
+    for path in ("/", "/connect"):
+        html = client.get(path).get_data(as_text=True)
+        assert "Verified" not in html, path
+        assert "verified evidence" not in html.lower(), path

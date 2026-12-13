@@ -711,6 +711,65 @@ def test_hdx_funding_points_skip_failed_or_empty_responses():
     assert hdx_funding_points(client=_FakeHDXFunding([]), countries=("SDN",)) == []
 
 
+def test_hdx_funding_points_survive_a_null_period_end():
+    # HAPI declares reference_period_end nullable; the plan year then comes from the start.
+    from datasources.ingest import hdx_funding_points
+
+    client = _FakeHDXFunding(
+        [
+            _funding_row(reference_period_end=None),
+            _funding_row(appeal_code="HSDN25", reference_period_start="2025-01-01", reference_period_end=None),
+        ]
+    )
+    points = hdx_funding_points(client=client, countries=("SDN",), anchor_date="2026-12-12")
+    assert {p.round for p in points} == {"HSDN26"}
+    received = next(p for p in points if p.indicator == "hdx_funding_received_usd")
+    assert received.value == 716_557_148
+    assert received.meta["period_end"] == "2026-12-31"
+    assert received.as_of_date == "2026-12-12"
+
+
+def test_hdx_funding_points_log_why_a_country_was_skipped(caplog):
+    import logging
+
+    from datasources.ingest import hdx_funding_points
+
+    class _Mixed:
+        def get_funding_sync(self, location_code=None, **kw):  # noqa: ARG002
+            if location_code == "SDN":
+                return type("R", (), {"success": False, "data": None, "error": "HTTP 403"})()
+            if location_code == "UKR":
+                return _HDXResult([_funding_row(location_code="UKR", requirements_usd=None)])
+            return _HDXResult([])
+
+    with caplog.at_level(logging.INFO, logger="datasources.ingest"):
+        assert hdx_funding_points(client=_Mixed(), countries=("SDN", "UKR", "YEM")) == []
+    text = caplog.text
+    assert "SDN: request failed: HTTP 403" in text
+    assert "UKR: 1 rows, none with requirements_usd" in text
+    assert "YEM: no funding rows returned" in text
+    assert "3 skipped" in text
+
+
+def test_hdx_funding_points_wait_out_the_client_rate_limit(monkeypatch):
+    # A default client fails fast after 10 requests a minute; the batch must wait instead.
+    from datasources.ingest import hdx_funding_points
+    from reliefweb_api import hdx_client
+
+    built = {}
+
+    def fake_from_env(cls):
+        client = hdx_client.HDXClient(app_identifier="test")
+        client.get_funding_sync = lambda **kw: _HDXResult([])
+        built["client"] = client
+        return client
+
+    monkeypatch.setattr(hdx_client.HDXClient, "from_env", classmethod(fake_from_env))
+    hdx_funding_points(countries=("SDN",))
+    client = built["client"]
+    assert client.max_rate_limit_wait > client.rate_limit_period
+
+
 def test_hdx_funding_points_are_storable(tmp_path, monkeypatch):
     from datasources import indicators
     from datasources.ingest import hdx_funding_points

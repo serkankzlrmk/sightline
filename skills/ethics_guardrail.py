@@ -71,6 +71,40 @@ _NON_NEUTRAL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# "Terrorist" labels applied to a party to a conflict. Humanitarian outputs name
+# parties neutrally (e.g. "the RSF", "non-state armed group"); the label is only
+# acceptable when it is quoted or attributed to whoever uses it, or when it
+# refers to a formal designation. The excerpt keeps the word before the label
+# so the reviewer sees who was labelled ("RSF terrorists").
+_TERROR_LABEL_RE = re.compile(
+    r"(?:\b[\w'’-]+\s+)?\b(?:terrorists?|terror\s+(?:group|groups|militia|militias|organi[sz]ations?|cells?))\b",
+    re.IGNORECASE,
+)
+# Wording that makes the label someone else's claim or a legal status, within the same sentence.
+_TERROR_ATTRIBUTION_RE = re.compile(
+    r"\b(?:designat\w*|proscri\w*|listed|listing|sanction\w*|label(?:l?ed|s)?|brand(?:ed|s)?|describ\w*|"
+    r"call(?:ed|s)?|accus\w*|allege\w*|so-called|according\s+to|consider(?:ed|s)?|deem\w*|"
+    r"refer(?:red|s)?\s+to|counter-?terror\w*|anti-?terror\w*)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_QUOTED_RE = re.compile(r"\"[^\"]*\"|“[^”]*”|‘[^’]*’|«[^»]*»")
+
+
+def _unattributed_terror_labels(body: str) -> list[str]:
+    """Excerpts where a party is called a terrorist in the writer's own voice."""
+    excerpts: list[str] = []
+    for sentence in _SENTENCE_SPLIT_RE.split(body):
+        if _TERROR_ATTRIBUTION_RE.search(sentence):
+            continue
+        quoted = [m.span() for m in _QUOTED_RE.finditer(sentence)]
+        for match in _TERROR_LABEL_RE.finditer(sentence):
+            start, end = match.span()
+            if any(q_start <= start and end <= q_end for q_start, q_end in quoted):
+                continue
+            excerpts.append(match.group(0).strip())
+    return excerpts
+
 
 def check_ethics_guardrail(text: str) -> dict[str, Any]:
     """Run deterministic humanitarian Do No Harm and data-protection checks on draft text.
@@ -164,6 +198,18 @@ def check_ethics_guardrail(text: str) -> dict[str, Any]:
                 "severity": "warning",
                 "excerpt": match.group(0),
                 "guidance": "Use neutral, factual humanitarian language and attribute contested claims to named sources (CHS 2024).",
+            }
+        )
+
+    for excerpt in _unattributed_terror_labels(body):
+        findings.append(
+            {
+                "rule": "non_neutral_language",
+                "severity": "warning",
+                "excerpt": excerpt,
+                "guidance": "Name parties to a conflict neutrally (e.g. 'the RSF', 'a non-state armed group'). "
+                "Use 'terrorist' only inside a quote or when attributing a formal designation to the body "
+                "that made it (CHS 2024; humanitarian neutrality).",
             }
         )
 

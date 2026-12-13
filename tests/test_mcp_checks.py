@@ -142,6 +142,30 @@ def test_get_proposal_template_flags_usaid_as_legacy(app):
     assert "status" not in _call(app, "get_proposal_template", {"donor": "ECHO"})
 
 
+@pytest.mark.parametrize(("donor", "key"), [("USAID_BHA", "USAID"), ("OCHA_CBPF", "OCHA")])
+def test_get_proposal_template_maps_programme_names(app, donor, key):
+    from agent.donor_templates import DONOR_TEMPLATES
+
+    payload = _call(app, "get_proposal_template", {"donor": donor})
+    assert payload["ok"] is True
+    assert payload["donor"] == donor
+    assert payload["template_key"] == key
+    assert payload["name"] == DONOR_TEMPLATES[key]["name"]
+    assert payload["name"] != DONOR_TEMPLATES["Generic"]["name"]
+
+
+def test_get_proposal_template_rejects_unknown_donor_without_generic_fallback(app, monkeypatch):
+    # The Literal type stops unknown names at the schema; also guard the case where
+    # an accepted name has no stored template (e.g. a template removed later).
+    from agent import donor_templates
+
+    monkeypatch.setattr(donor_templates, "DONOR_TEMPLATES", {"Generic": donor_templates.DONOR_TEMPLATES["Generic"]})
+    payload = _call(app, "get_proposal_template", {"donor": "ECHO"})
+    assert payload["ok"] is False
+    assert payload["error"] == "unknown donor 'ECHO'"
+    assert "Generic" in payload["available"]
+
+
 def test_usaid_template_directive_and_listing_say_legacy():
     from agent.donor_templates import get_template_directive, list_templates
 
