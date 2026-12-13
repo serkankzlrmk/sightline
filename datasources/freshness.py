@@ -99,11 +99,12 @@ def _ledger_overlay(key: str) -> tuple[bool, str]:
         source_runs.STATUS_PARTIAL,
         source_runs.STATUS_INTERRUPTED,
     }
-    if failing and status == source_runs.STATUS_PARTIAL and error_class == "validation":
+    if failing and status == source_runs.STATUS_PARTIAL and error_class in {"validation", "country_skipped"}:
         # A run that stored rows and rejected a few malformed provider rows
-        # (e.g. an FTS plan with no requirement yet) delivered fresh data. It
-        # keeps its error class for the operator but does not read as failing.
-        # Truncated pages and identity collisions still do.
+        # (e.g. an FTS plan with no requirement yet), or skipped a country whose
+        # upstream request failed while the others succeeded, delivered fresh
+        # data. It keeps its error class for the operator but does not read as
+        # failing. Truncated pages and identity collisions still do.
         last_run = state.get("last_run") or {}
         if int(last_run.get("accepted") or 0) > 0:
             failing = False
