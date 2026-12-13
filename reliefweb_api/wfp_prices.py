@@ -1,8 +1,17 @@
 """HDX HAPI offset pagination shared by the WFP chat and ingest readers."""
 
+import re
 from collections.abc import Callable
 
 PAGE_SIZE = 10_000
+
+_HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
+
+
+def _status_from_error(error: str) -> str:
+    """HDXResult carries no status code; its error text starts with "HTTP <code>:"."""
+    match = _HTTP_STATUS.search(error)
+    return match.group(1) if match else ""
 
 
 def fetch_page(client, country: str, offset: int) -> dict:
@@ -11,11 +20,17 @@ def fetch_page(client, country: str, offset: int) -> dict:
         params["offset"] = offset
     result = client.get_food_prices_sync(**params)
     if not result.success:
-        return {
-            "ok": False,
-            "status_code": getattr(result, "status_code", None) or 503,
-            "error": f"{country} at offset {offset}: {result.error}",
-        }
+        error = str(result.error or "")
+        failure = {"ok": False, "error": f"{country} at offset {offset}: {error}"}
+        status = getattr(result, "status_code", None) or _status_from_error(error)
+        if status:
+            failure["status_code"] = status
+        elif "rate limit" in error.lower():
+            # The client's own limiter failed fast; this is not an upstream 5xx.
+            failure["error_class"] = "rate_limit"
+        else:
+            failure["error_class"] = "network"
+        return failure
     rows = result.data.get("data") if isinstance(result.data, dict) else result.data
     if not isinstance(rows, list):
         return {"ok": False, "error_class": "parse", "error": f"Invalid WFP page at offset {offset}"}

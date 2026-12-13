@@ -691,6 +691,20 @@ def _hdx_latest_breakdown(call, code: str) -> tuple[str, float, int, dict[str, f
     return (latest, total, count, by_group, period_start)
 
 
+def _wait_out_rate_limit(client) -> None:
+    """Make a batch HDX client wait for its rate-limit window instead of failing fast.
+
+    The client fails fast once a request would wait more than a few seconds.
+    Interactive callers want that; a batch over many countries does not: every
+    request past the limit came back as a silent failure. Only the client this
+    module built for a batch is changed, never an injected one.
+    """
+    client.max_rate_limit_wait = max(
+        float(getattr(client, "max_rate_limit_wait", 0) or 0),
+        float(getattr(client, "rate_limit_period", 60.0) or 60.0) + 5.0,
+    )
+
+
 def hdx_displacement_points(client=None, countries: tuple[str, ...] | None = None) -> list[IndicatorPoint]:
     """Displacement population from HDX HAPI (UNHCR/IOM curated) as tier_1 points.
 
@@ -717,6 +731,7 @@ def hdx_displacement_points(client=None, countries: tuple[str, ...] | None = Non
         except Exception as exc:  # noqa: BLE001 — missing key is a normal deployment state
             logger.warning("HDX client unavailable: %s", exc)
             return []
+        _wait_out_rate_limit(client)
 
     if countries is None:
         raw = os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES)
@@ -834,14 +849,7 @@ def hdx_funding_points(
         except Exception as exc:  # noqa: BLE001 — missing key is a normal deployment state
             logger.warning("HDX client unavailable: %s", exc)
             return []
-        # The client allows 10 requests a minute and, by default, fails fast
-        # instead of waiting more than a few seconds. Interactive callers want
-        # that; a batch over ~30 countries does not: every country after the
-        # tenth came back as a silent failure. Wait for the window instead.
-        client.max_rate_limit_wait = max(
-            float(getattr(client, "max_rate_limit_wait", 0) or 0),
-            float(getattr(client, "rate_limit_period", 60.0) or 60.0) + 5.0,
-        )
+        _wait_out_rate_limit(client)
 
     if countries is None:
         raw = os.getenv("HDX_FUNDING_COUNTRIES", os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES))
@@ -1054,6 +1062,7 @@ def wfp_food_price_points(
         except Exception as exc:  # noqa: BLE001 — missing key is a normal deployment state
             logger.warning("HDX client unavailable for WFP food prices: %s", exc)
             return []
+        _wait_out_rate_limit(client)
 
     if countries is None:
         raw = os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES)
@@ -1237,6 +1246,7 @@ def run_wfp_prices_source(
                     f"HDX client unavailable (set HDX_APP_IDENTIFIER): {exc}",
                     retryable=False,
                 ) from exc
+            _wait_out_rate_limit(client)
 
         reconcile_wfp_price_series()
 

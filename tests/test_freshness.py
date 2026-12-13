@@ -228,3 +228,37 @@ def test_cached_snapshot_reuses_within_ttl(monkeypatch):
     freshness.cached_snapshot(clock=lambda: t[0])
     assert len(calls) == 2
     freshness.reset_cache()
+
+
+def _ledger(status, error_class, accepted):
+    def state(source, scope=None):
+        if source != "fts":
+            return None
+        return {
+            "last_attempt_status": status,
+            "last_error_class": error_class,
+            "last_run": {"accepted": accepted},
+        }
+
+    return state
+
+
+def test_partial_run_with_only_rejected_rows_is_not_failing(stores, monkeypatch):
+    # FTS stores 800 plans and rejects a few malformed ones: the data is fresh.
+    _put_point("fts", _iso(timedelta(hours=1)))
+    monkeypatch.setattr(source_runs, "source_state", _ledger(source_runs.STATUS_PARTIAL, "validation", 810))
+    fts = _entry(_snap(stores), "fts")
+    assert (fts["status"], fts["last_error_class"]) == ("fresh", "validation")
+
+
+def test_partial_run_that_stored_nothing_is_failing(stores, monkeypatch):
+    _put_point("fts", _iso(timedelta(hours=1)))
+    monkeypatch.setattr(source_runs, "source_state", _ledger(source_runs.STATUS_PARTIAL, "validation", 0))
+    assert _entry(_snap(stores), "fts")["status"] == "failing"
+
+
+@pytest.mark.parametrize("error_class", ["truncated_page", "identity_collision"])
+def test_partial_run_with_structural_fault_is_failing(stores, monkeypatch, error_class):
+    _put_point("fts", _iso(timedelta(hours=1)))
+    monkeypatch.setattr(source_runs, "source_state", _ledger(source_runs.STATUS_PARTIAL, error_class, 810))
+    assert _entry(_snap(stores), "fts")["status"] == "failing"
