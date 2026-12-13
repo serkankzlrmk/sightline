@@ -184,11 +184,14 @@ def register(app, settings: Settings) -> None:
                 limit=limit,
                 max_snippet=max_snippet,
             )
-            return _envelope(
-                result["items"],
-                total=result.get("total_estimate"),
-                extra={"mode": result.get("mode"), "index": result.get("index")},
-            )
+            extra = {"mode": result.get("mode"), "index": result.get("index")}
+            if result.get("widened"):
+                extra["widened"] = result["widened"]
+                extra["match_note"] = (
+                    "Fewer passages matched every word, so partial matches were added after them. "
+                    "Each item's 'match' says which: all_terms, content_terms or any_term."
+                )
+            return _envelope(result["items"], total=result.get("total_estimate"), extra=extra)
 
         return _guarded("search_evidence", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
@@ -329,11 +332,7 @@ def register(app, settings: Settings) -> None:
             if found:
                 extra["source_discrepancies"] = found
             if not result["points"]:
-                extra["empty_reason"] = (
-                    "No stored indicator rows for this country yet. The store is filled by the "
-                    "daily ingest (OCHA FTS funding, IOM DTM displacement); use search_evidence "
-                    "for narrative evidence in the meantime."
-                )
+                extra["empty_reason"] = indicators.empty_reason(extra["country_iso3"], wanted, tier or "")
             return _envelope(result["points"], extra=extra)
 
         return _guarded("get_funding_and_displacement", quota.GROUP_INDEX, ctx, args, run, _count_items)
@@ -669,7 +668,7 @@ def register(app, settings: Settings) -> None:
     @describe_params
     def get_country_brief(ctx: Context, country: str) -> str:
         """Args:
-        country: ISO3 code, e.g. "SDN".
+        country: ISO3 code ("SDN") or English country name ("Sudan").
         """
         args = {"country_iso3": country}
 

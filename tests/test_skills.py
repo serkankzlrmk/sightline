@@ -240,6 +240,30 @@ def test_guardrail_enforces_famine_attribution_and_neutrality():
     assert any(f["rule"] == "non_neutral_language" for f in partisan["findings"])
 
 
+def test_guardrail_flags_terrorist_labels_in_the_writers_own_voice():
+    labelled = check_ethics_guardrail("Famine has been confirmed in Kadugli. The RSF terrorists blocked the convoy.")
+    neutral = [f for f in labelled["findings"] if f["rule"] == "non_neutral_language"]
+    assert [f["excerpt"] for f in neutral] == ["RSF terrorists"]
+    assert neutral[0]["severity"] == "warning"
+
+    for text in ("Terrorists attacked the market in Gao.", "A terror group claimed the attack."):
+        result = check_ethics_guardrail(text)
+        assert any(f["rule"] == "non_neutral_language" for f in result["findings"]), text
+
+
+def test_guardrail_allows_quoted_attributed_or_designated_terrorist_labels():
+    allowed = (
+        "Al-Shabaab, designated a terrorist organization by the United States, controls the area.",
+        'Residents said "the terrorists came at night".',
+        "The government described the RSF as terrorists.",
+        "Counter-terrorism legislation restricts aid to areas held by the group.",
+        "Armed men attacked the convoy near El Fasher.",
+    )
+    for text in allowed:
+        result = check_ethics_guardrail(text)
+        assert result["risk_level"] == "clear", (text, result["findings"])
+
+
 def test_guardrail_via_mcp_tool(mcp_app):
     res = _call_mcp_tool(
         mcp_app,

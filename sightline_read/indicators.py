@@ -66,6 +66,32 @@ def series(query: SeriesQuery) -> dict:
     }
 
 
+def empty_reason(country_iso3: str, wanted: tuple[str, ...] = (), tier: str = "") -> str:
+    """Say why a country read came back empty: no data at all, or filters that matched nothing."""
+    if wanted or tier:
+        available = series(SeriesQuery(country_iso3=country_iso3, limit=200))["points"]
+        if available:
+            names = sorted({p["indicator"] for p in available})
+            tiers = sorted({p["tier"] for p in available})
+            parts = []
+            if wanted:
+                parts.append(f"indicators_filter {','.join(wanted)!r} matched no indicator name")
+            if tier:
+                parts.append(f"tier {tier!r} has no rows")
+            return (
+                f"{country_iso3} has {len(available)} stored indicator rows, but "
+                + " and ".join(parts)
+                + ". indicators_filter takes exact indicator names. Available for this country: "
+                + ", ".join(names)
+                + f" (tiers: {', '.join(tiers)}). Retry without the filter or with one of these names."
+            )
+    return (
+        "No stored indicator rows for this country yet. The store is filled by the "
+        "daily ingest (OCHA FTS funding, IOM DTM displacement); use search_evidence "
+        "for narrative evidence in the meantime."
+    )
+
+
 _TIER_NOTE = (
     "tier_1_core values are official/standardized and may be quoted as facts. "
     "tier_2_context values are analytical context. tier_3_telemetry values are "

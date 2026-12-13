@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
 Donor = Literal["ECHO", "USAID", "OCHA", "Generic", "USAID_BHA", "OCHA_CBPF"]
+# Programme names the tool accepts -> the agency key the template is stored under.
+_DONOR_TEMPLATE_KEYS = {"USAID_BHA": "USAID", "OCHA_CBPF": "OCHA"}
 
 # Deterministic SMART heuristics — presence/shape checks, not prose judgement.
 _NUMBER_RE = re.compile(r"\d[\d,\.]*")
@@ -288,27 +290,32 @@ def register(app, settings: Settings) -> None:
     @describe_params
     def get_proposal_template(ctx: Context, donor: Donor = "ECHO") -> str:
         """Args:
-        donor: ECHO | USAID_BHA | OCHA_CBPF | Generic.
+        donor: ECHO | USAID_BHA (same template as USAID) | OCHA_CBPF (same as OCHA) | Generic.
         """
         uid, _client, tier, _byok = context_identity(ctx, settings)
         decision = quota.check_and_consume(uid, quota.GROUP_INDEX, tier=tier)
         if not decision.allowed:
             return json.dumps({"ok": False, "error": decision.message})
         try:
-            from agent.donor_templates import DONOR_TEMPLATES, get_template
+            from agent.donor_templates import DONOR_TEMPLATES
 
-            template = get_template(donor)
+            # The tool accepts the donor programme names (USAID_BHA, OCHA_CBPF);
+            # the stored templates are keyed by agency. Never fall back to Generic
+            # silently: an unknown key is an error the caller can act on.
+            template_key = _DONOR_TEMPLATE_KEYS.get(donor, donor)
+            template = DONOR_TEMPLATES.get(template_key)
             if not template:
                 return json.dumps(
                     {
                         "ok": False,
                         "error": f"unknown donor {donor!r}",
-                        "available": sorted(DONOR_TEMPLATES),
+                        "available": sorted(set(DONOR_TEMPLATES) | set(_DONOR_TEMPLATE_KEYS)),
                     }
                 )
             payload = {
                 "ok": True,
                 "donor": donor,
+                "template_key": template_key,
                 "name": template.get("name"),
                 "full_name": template.get("full_name"),
                 "sections": template.get("sections", []),

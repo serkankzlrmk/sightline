@@ -31,6 +31,31 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_CHARS = 24_000
 
+# Function words that carry no evidence. A natural-language question ("what is the
+# latest situation for displaced people in El Fasher?") would otherwise require
+# every one of them to appear in the same 800-character chunk. Domain words
+# ("displaced", "cholera", "funding") are never in this list.
+_STOPWORDS = frozenset(
+    """
+    a about above after again against all also am an and any are as at be because been before being
+    below between both but by can could did do does doing down during each few for from further
+    had has have having he her here hers him his how i if in into is it its itself just latest
+    me more most my no nor not now of off on once only or other our ours out over own please
+    recent same she should so some such than that the their theirs them then there these they
+    this those through to too under until up very was we were what when where which while who
+    whom why will with would you your current currently situation update updates tell show give
+    find
+    """.split()
+)
+
+
+def _norm_token(tok: str) -> str:
+    return "".join(ch for ch in tok.lower() if ch.isalnum())
+
+
+def _phrase(tok: str) -> str:
+    return '"' + tok.replace('"', '""') + '"'
+
 
 _DB_OVERRIDE: str | None = None
 
@@ -168,7 +193,10 @@ def search(
     """Return cited passages for a query.
 
     Returns {"items": [...], "total_estimate": n, "mode": "fts"|"like",
-             "index": {...}}. Never raises for a missing/empty corpus.
+             "index": {...}} plus "widened" when fewer strict matches than `limit`
+    existed and partial matches filled the page (each item carries "match":
+    all_terms | content_terms | any_term | exact_text). Never raises for a
+    missing/empty corpus.
     """
     query = (query or "").strip()
     filters = filters or SearchFilters()
@@ -212,11 +240,29 @@ def search(
                 clauses.append([])  # start a new OR branch
             elif tok and any(c.isalnum() for c in tok):  # punctuation-only -> empty phrase
                 clauses[-1].append(tok)
-        branches = [" AND ".join('"' + t.replace('"', '""') + '"' for t in toks) for toks in clauses if toks]
+        clauses = [toks for toks in clauses if toks]
+        branches = [" AND ".join(_phrase(t) for t in toks) for toks in clauses]
         fts_query = " OR ".join(f"({b})" for b in branches) or '""'
-        try:
-            rows = conn.execute(
-                f"""
+
+        # Widening for natural-language queries: an all-words AND over one chunk
+        # returns almost nothing for a long question. Only a plain query (one
+        # branch, no explicit OR, first page) is widened, and strict matches
+        # always come first: 1) every word, 2) every content word (stopwords
+        # dropped), 3) any content word, ranked by BM25 so chunks matching more
+        # words rank higher. Each item says which stage matched it.
+        stages: list[tuple[str, str]] = [("all_terms", fts_query)]
+        if len(clauses) == 1 and offset == 0:
+            content: list[str] = []
+            for tok in clauses[0]:
+                norm = _norm_token(tok)
+                if norm and norm not in _STOPWORDS and norm not in {_norm_token(c) for c in content}:
+                    content.append(tok)
+            if content and len(content) < len(clauses[0]):
+                stages.append(("content_terms", " AND ".join(_phrase(t) for t in content)))
+            if len(content) > 1:
+                stages.append(("any_term", " OR ".join(_phrase(t) for t in content)))
+
+        select_fts = f"""
                 SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content,
                        r.title, r.date, r.source, r.url, r.countries, r.themes, r.ingested_at,
                        bm25(chunks_fts) AS rank
@@ -226,9 +272,20 @@ def search(
                 WHERE chunks_fts MATCH ? {filters_sql}
                 ORDER BY rank
                 LIMIT ? OFFSET ?
-                """,
-                [fts_query, *filter_params, limit, offset],
-            ).fetchall()
+                """
+        rows: list = []
+        matched: list[str] = []
+        seen: set[int] = set()
+        try:
+            for stage, stage_query in stages:
+                if len(rows) >= limit:
+                    break
+                for row in conn.execute(select_fts, [stage_query, *filter_params, limit, offset]).fetchall():
+                    if row["chunk_id"] in seen or len(rows) >= limit:
+                        continue
+                    seen.add(row["chunk_id"])
+                    rows.append(row)
+                    matched.append(stage)
         except sqlite3.OperationalError:
             mode = "like"
             rows = conn.execute(
@@ -244,9 +301,10 @@ def search(
                 """,
                 [f"%{query}%", *filter_params, limit, offset],
             ).fetchall()
+            matched = ["exact_text"] * len(rows)
 
         items = []
-        for row in rows:
+        for row, match in zip(rows, matched, strict=True):
             cite = citation(
                 source_name=row["source"] or "",
                 url=row["url"],
@@ -263,9 +321,14 @@ def search(
                     "chunk_index": row["chunk_index"],
                     "countries": _json_list(row["countries"]),
                     "themes": _json_list(row["themes"]),
+                    "match": match,
                 }
             )
-        return {"items": items, "total_estimate": len(items), "mode": mode, "index": status}
+        widened = sorted({m for m in matched if m not in ("all_terms", "exact_text")})
+        result = {"items": items, "total_estimate": len(items), "mode": mode, "index": status}
+        if widened:
+            result["widened"] = widened
+        return result
     finally:
         conn.close()
 
