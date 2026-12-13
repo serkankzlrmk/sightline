@@ -63,7 +63,7 @@ Statuses, in precedence order:
 4. `aging` - `age_s < hard_max_age_s`.
 5. `stale` - otherwise.
 
-Faz 1 note: spec §2.4 asks for 1 h hazards and 24 h ReliefWeb TTLs, but `scripts/daily_scheduler.sh` refreshes both once a day, so Faz 1 uses the daily cadence (26 h / 72 h). Faz 2's hourly sync tightens them. A hazard feed that returns zero events writes no rows, so its `fetched_at` stops advancing and it drifts to `aging` until the Faz 2 ledger covers hazards.
+Cadence note: live hazards (GDACS, NASA EONET, USGS, and NASA FIRMS when `FIRMS_MAP_KEY` is set) refresh hourly on their own loop in `scripts/daily_scheduler.sh` (`HAZARDS_REFRESH_INTERVAL_S`, default 3600; `0` moves the refresh back into the daily run). Their TTLs are 3 h fresh / 24 h hard max, so a stopped loop shows as `aging` within hours. ReliefWeb still refreshes once a day (26 h / 72 h). A hazard feed that returns zero events writes no rows, so its `fetched_at` stops advancing and it drifts to `aging` until the run ledger covers hazards.
 
 ## Declared sources (roadmap, not wired yet)
 

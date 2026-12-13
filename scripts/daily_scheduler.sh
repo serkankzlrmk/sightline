@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 
-# Run daily_ingest + daily visual enrichment once at 06:00 UTC, with catch-up.
+# Run daily_ingest + daily visual enrichment once at 06:00 UTC, with catch-up,
+# plus an hourly live-hazards refresh loop (see hazards_loop).
 #
 # A plain "sleep until tomorrow 06:00" loses today's run whenever the container
 # is recreated after 06:00 (frequent with deploys) or a few minutes before it.
@@ -24,6 +25,30 @@ next_daily_run() {
     date -u -d 'tomorrow 06:00' +%s 2>/dev/null || echo $((now + 86400))
   fi
 }
+
+# Hourly hazard refresh. Disaster alerts change within hours, and the feeds
+# are keyless and cheap, so they run on their own loop beside the daily cycle.
+# HAZARDS_REFRESH_INTERVAL_S (default 3600) sets the period; 0 disables the
+# loop and moves the refresh back into the daily run. A failing refresh is
+# logged and retried on the next tick; it never stops the loop.
+HAZARDS_REFRESH_INTERVAL_S=${HAZARDS_REFRESH_INTERVAL_S:-3600}
+case "$HAZARDS_REFRESH_INTERVAL_S" in
+  ''|*[!0-9]*) HAZARDS_REFRESH_INTERVAL_S=3600 ;;
+esac
+
+hazards_loop() {
+  while :; do
+    hazards_rc=0
+    python -m datasources.hazards --refresh || hazards_rc=$?
+    echo "[hazards] refresh rc=$hazards_rc"
+    sleep "$HAZARDS_REFRESH_INTERVAL_S"
+  done
+}
+
+if [ "$HAZARDS_REFRESH_INTERVAL_S" -gt 0 ]; then
+  hazards_loop &
+  echo "[hazards] hourly loop started (every ${HAZARDS_REFRESH_INTERVAL_S}s)"
+fi
 
 while :; do
   today=$(date -u +%F)
@@ -69,10 +94,14 @@ while :; do
     hdx_funding_rc=0
     python -m datasources.ingest --source hdx_funding || hdx_funding_rc=$?
     echo "[daily] hdx_funding rc=$hdx_funding_rc"
-    # Keyless live hazards & climate telemetry (GDACS + NASA EONET + USGS) — daily.
-    hazards_rc=0
-    python -m datasources.hazards --refresh || hazards_rc=$?
-    echo "[daily] hazards rc=$hazards_rc"
+    # Keyless live hazards (GDACS + NASA EONET + USGS) refresh on their own
+    # hourly loop (hazards_loop below). Only when that loop is disabled
+    # (HAZARDS_REFRESH_INTERVAL_S=0) do they fall back to this daily step.
+    if [ "$HAZARDS_REFRESH_INTERVAL_S" -le 0 ]; then
+      hazards_rc=0
+      python -m datasources.hazards --refresh || hazards_rc=$?
+      echo "[daily] hazards rc=$hazards_rc"
+    fi
     # FTS run outcomes are recorded durably by the run ledger (datasources/source_runs.py).
 
     # Displacement is slower and rate-limited: weekly, Sundays only. Each source
