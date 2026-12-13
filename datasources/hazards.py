@@ -147,6 +147,10 @@ def _resolve_country(name: str, iso3: str, lat: float | None, lng: float | None)
     return clean_name, clean_iso
 
 
+class HazardFetchError(RuntimeError):
+    """An upstream hazard feed could not be fetched (as opposed to returning zero events)."""
+
+
 def fetch_gdacs_hazards(now: datetime | None = None) -> list[dict[str, Any]]:
     """Fetch active GDACS alerts (keyless RSS) and normalize to `live_hazards` rows."""
     from reliefweb_api.gdacs_client import GDACSClient
@@ -158,8 +162,7 @@ def fetch_gdacs_hazards(now: datetime | None = None) -> list[dict[str, Any]]:
     client = GDACSClient.from_env()
     res = client.get_alerts(limit=100)
     if not res.success:
-        logger.warning("GDACS fetch failed: %s", res.error)
-        return []
+        raise HazardFetchError(f"GDACS fetch failed: {res.error}")
 
     rows: list[dict[str, Any]] = []
     for item in res.data or []:
@@ -213,8 +216,7 @@ def fetch_eonet_hazards(days: int = 14, limit: int = 80, now: datetime | None = 
         resp.raise_for_status()
         payload = resp.json()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("NASA EONET fetch failed: %s", exc)
-        return []
+        raise HazardFetchError(f"NASA EONET fetch failed: {type(exc).__name__}: {exc}") from exc
 
     rows: list[dict[str, Any]] = []
     for ev in payload.get("events", []) or []:
@@ -276,8 +278,7 @@ def fetch_usgs_earthquakes(
         resp.raise_for_status()
         payload = resp.json()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("USGS earthquake fetch failed: %s", exc)
-        return []
+        raise HazardFetchError(f"USGS earthquake fetch failed: {type(exc).__name__}: {exc}") from exc
 
     rows: list[dict[str, Any]] = []
     for feat in payload.get("features", []) or []:
@@ -426,11 +427,58 @@ def fetch_firms_hazards(
     return rows
 
 
+# live_hazards.source -> run-ledger / registry key. Feeds without a registry
+# freshness entry are still recorded so the admin view shows their outcome.
+LEDGER_KEYS = {"gdacs": "gdacs", "nasa_eonet": "eonet", "usgs": "usgs", "nasa_firms": "nasa_firms"}
+LEDGER_SCOPE = "global"
+
+
+def _ledger_begin(src: str, now: datetime) -> dict[str, Any] | None:
+    """Open a run-ledger attempt for one feed; None when the ledger is unavailable or blocked."""
+    try:
+        from datasources import source_runs
+
+        begin = source_runs.begin_run(LEDGER_KEYS.get(src, src), LEDGER_SCOPE, now.strftime("%Y-%m-%dT%H"))
+    except Exception as exc:  # noqa: BLE001 — the ledger must never stop a refresh
+        logger.warning("hazards ledger begin failed for %s: %s", src, exc)
+        return None
+    if begin.get("status") != "running":
+        return None
+    return begin
+
+
+def _ledger_finish(begin: dict[str, Any] | None, status: str, *, accepted: int = 0, error: str = "") -> None:
+    if not begin:
+        return
+    try:
+        from datasources import source_runs
+
+        source_runs.finish_run(
+            begin["run_key"],
+            begin["attempt"],
+            status,
+            error_class="upstream" if error else "",
+            error_detail=error[:500],
+            pages=1,
+            accepted=accepted,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("hazards ledger finish failed: %s", exc)
+
+
 def refresh_all_hazards(sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs", "nasa_firms")) -> dict[str, Any]:
-    """Fetch all enabled hazard feeds and upsert them into SQLite."""
+    """Fetch all enabled hazard feeds, upsert them into SQLite and record each feed in the run ledger.
+
+    A feed that fails is recorded as ``failed`` (its stored events stay in
+    place until they expire); a feed that answers with zero events is recorded
+    as ``empty``, which still counts as a successful check.
+    """
+    import config
+
     now = datetime.now(UTC)
     all_rows: list[dict[str, Any]] = []
     by_source: dict[str, int] = {}
+    failed: dict[str, str] = {}
 
     fetchers = {
         "gdacs": fetch_gdacs_hazards,
@@ -442,19 +490,27 @@ def refresh_all_hazards(sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs
         fn = fetchers.get(src)
         if not fn:
             continue
+        if src == "nasa_firms" and not (getattr(config, "FIRMS_MAP_KEY", "") or ""):
+            continue  # optional feed, not configured: nothing to fetch or record
+        begin = _ledger_begin(src, now)
         try:
             fetched = fn(now=now)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Hazard source %s failed: %s", src, exc)
-            fetched = []
+            failed[src] = str(exc)
+            by_source[src] = 0
+            _ledger_finish(begin, "failed", error=str(exc))
+            continue
         by_source[src] = len(fetched)
         all_rows.extend(fetched)
+        _ledger_finish(begin, "ok" if fetched else "empty", accepted=len(fetched))
 
     stats = store_hazards(all_rows, purge_expired=True)
     return {
-        "ok": True,
+        "ok": not failed,
         "refreshed_at": now.isoformat(),
         "by_source": by_source,
+        "failed": failed,
         **stats,
     }
 
@@ -554,7 +610,10 @@ def main() -> int:
     if args.refresh:
         result = refresh_all_hazards()
         logger.info("Live hazards refreshed: %s", result)
-        return 0
+        # Non-zero only when every attempted feed failed; one failing feed is
+        # visible in the run ledger and must not mark the whole refresh as down.
+        attempted = result.get("by_source") or {}
+        return 1 if attempted and len(result.get("failed") or {}) == len(attempted) else 0
     print(hazards_meta())
     return 0
 

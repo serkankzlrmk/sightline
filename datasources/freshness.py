@@ -111,6 +111,25 @@ def _ledger_overlay(key: str) -> tuple[bool, str]:
     return failing, error_class
 
 
+def _ledger_last_success(key: str) -> str:
+    try:
+        state = source_runs.source_state(key)
+    except Exception:  # noqa: BLE001
+        return ""
+    return str((state or {}).get("last_success_at") or "")
+
+
+def _newer(a: str, b: str) -> str:
+    if not b:
+        return a
+    if not a:
+        return b
+    try:
+        return a if _parse_utc(a) >= _parse_utc(b) else b
+    except (TypeError, ValueError):
+        return a
+
+
 def source_freshness(*, now: datetime | None = None, corpus_db_path: str | None = None) -> dict:
     now = now or datetime.now(UTC)
     if corpus_db_path is None:
@@ -143,6 +162,11 @@ def source_freshness(*, now: datetime | None = None, corpus_db_path: str | None 
         else:
             probe = indicator_rows.get(spec.key)
         fetched_at, observation, records = probe or ("", "", 0)
+        if spec.key in _HAZARD_SOURCES:
+            # A feed that answered with zero events writes no rows, so the
+            # table's fetched_at stops advancing. The run ledger records that
+            # check as an `empty` success; take whichever is newer.
+            fetched_at = _newer(fetched_at, _ledger_last_success(spec.key))
         age = _age_s(fetched_at, now)
         failing, error_class = _ledger_overlay(spec.key)
         entries.append(
