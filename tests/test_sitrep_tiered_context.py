@@ -45,7 +45,9 @@ def _seed(ind):
         [
             _point(ind, value=11_000_000, as_of_date="2026-09-30", round="20"),
             _point(ind, value=11_500_000, as_of_date="2026-10-31", round="21"),
-            _point(ind, source="ocha_fts", indicator="fts_requirements", measure_type="flow", unit="USD", value=4.2e9),
+            _point(
+                ind, source="fts", indicator="fts_requirements_revised", measure_type="flow", unit="USD", value=4.2e9
+            ),
             # Sub-national tier-1 point: not a national headline figure.
             _point(ind, admin_pcode="SD01", value=900_000),
             # Tier 2 context must never appear as a figure.
@@ -97,7 +99,7 @@ def test_figures_are_tier1_national_newest_only(store):
     assert ctx and ctx["country_iso3"] == "SDN"
 
     figures = {(f["source"], f["indicator"]): f for f in ctx["verified_figures"]}
-    assert set(figures) == {("iom_dtm", "dtm_idp_caseload"), ("ocha_fts", "fts_requirements")}
+    assert set(figures) == {("iom_dtm", "dtm_idp_caseload"), ("fts", "fts_requirements_revised")}
     assert figures[("iom_dtm", "dtm_idp_caseload")]["value"] == 11_500_000
     assert figures[("iom_dtm", "dtm_idp_caseload")]["round"] == "21"
 
