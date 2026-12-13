@@ -494,6 +494,73 @@ def test_list_indicators_includes_coverage_transparency_for_country(app_with_cor
         ind_store.configure("")
 
 
+def test_funding_tool_reports_source_discrepancies(app_with_corpus, tmp_path):
+    from datasources import indicators
+
+    indicators.configure(str(tmp_path / "indicators.db"))
+    try:
+        base = dict(
+            country_iso3="SDN",
+            unit="individuals",
+            measure_type="stock",
+            source_tier="tier_1_core",
+        )
+        indicators.store_points(
+            [
+                indicators.IndicatorPoint(
+                    source="hdx", indicator="hdx_idps_total", value=6_794_467, as_of_date="2026-09-30", **base
+                ),
+                indicators.IndicatorPoint(
+                    source="idmc", indicator="idmc_idps_conflict", value=9_117_000, as_of_date="2025-12-31", **base
+                ),
+            ]
+        )
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
+        (found,) = payload["source_discrepancies"]
+        assert {r["source"] for r in found["readings"]} == {"hdx", "idmc"}
+        status = _call(app_with_corpus, "get_index_status")
+        assert status["indicators"]["source_discrepancies"] == 1
+    finally:
+        indicators.configure("")
+
+
+def test_funding_tool_groups_funding_by_appeal(app_with_corpus, tmp_path):
+    from datasources import indicators
+    from datasources.ingest import hdx_funding_points
+
+    class _Client:
+        def get_funding_sync(self, location_code=None, **kw):  # noqa: ARG002
+            row = {
+                "location_code": "SDN",
+                "appeal_code": "HSDN26",
+                "appeal_type": "HRP",
+                "requirements_usd": 1000,
+                "funding_usd": 250,
+                "reference_period_start": "2026-01-01",
+                "reference_period_end": "2026-12-31",
+            }
+            return type("R", (), {"success": True, "data": [row]})()
+
+    indicators.configure(str(tmp_path / "indicators.db"))
+    try:
+        indicators.store_points(hdx_funding_points(client=_Client(), countries=("SDN",), anchor_date="2026-12-12"))
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
+        (appeal,) = payload["funding_by_appeal"]
+        assert appeal == {
+            "appeal_code": "HSDN26",
+            "source": "hdx",
+            "tier": "tier_1_core",
+            "required_usd": 1000,
+            "received_usd": 250,
+            "gap_usd": 750,
+            "coverage_pct": 25.0,
+            "as_of_date": "2026-12-12",
+        }
+        assert "never add them" in payload["funding_note"]
+    finally:
+        indicators.configure("")
+
+
 def test_funding_and_displacement_points_carry_source_url(app_with_corpus, tmp_path):
     from datasources import indicators as ind_store
 

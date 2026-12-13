@@ -54,8 +54,16 @@ Set `OPENROUTER_API_KEY` for chat with the default provider and `RELIEFWEB_APPNA
 
 </details>
 
+## A public good
+
+Sightline is free and open source, built as a non-profit project for the humanitarian community. Its assistant connection is read-only, and every figure links back to the organisation that published it. See how it meets the [Digital Public Goods Standard](docs/DIGITAL_PUBLIC_GOOD.md).
+
+You can connect it to Claude, ChatGPT, Microsoft Copilot or Gemini from the [setup guides](https://sightlinehumanitarian.com/connect). It is listed in the [Official MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.serkankzlrmk/sightline` and on [Glama](https://glama.ai/mcp/connectors/io.github.serkankzlrmk/sightline).
+
 ## Project
 
-Built by [Serkan Kizilirmak](https://github.com/serkankzlrmk). Sightline is available under the [AGPL v3](LICENSE) or a [commercial license](LICENSES/Commercial-LICENSE.md).
+Built by [Serkan Kizilirmak](https://github.com/serkankzlrmk). Sightline is available under the [AGPL v3](LICENSE) or a [commercial license](LICENSES/Commercial-LICENSE.md); see [NOTICE](NOTICE). Data keeps its publishers' terms: see the [data license matrix](docs/DATA_SOURCES.md#data-license--redistribution-matrix).
+
+Organisations that want to use, host or build on Sightline, or support its work, are welcome to [open an issue](https://github.com/serkankzlrmk/sightline/issues).
 
 [Contributing](CONTRIBUTING.md) · [Contributor agreement](CLA.md) · [Report a security issue](SECURITY.md)

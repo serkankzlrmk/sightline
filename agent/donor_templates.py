@@ -12,6 +12,13 @@ Each template defines:
 Templates are injected into the agent's system prompt during section generation.
 """
 
+USAID_LEGACY_NOTE = (
+    "LEGACY FORMAT: USAID was wound down in 2025 and USAID/BHA no longer issues new "
+    "humanitarian awards. Use this structure only for a draft that must still follow the "
+    "BHA format, and check the current US Government funding notice for its actual "
+    "requirements before submission."
+)
+
 DONOR_TEMPLATES = {
     "ECHO": {
         "name": "ECHO Humanitarian Implementation Plan (HIP)",
@@ -64,8 +71,12 @@ Follow ECHO format strictly:
 - Indicators must follow ECHO methodology: baseline → target → source → frequency""",
     },
     "USAID": {
-        "name": "USAID/BHA Application",
+        "name": "USAID/BHA Application (legacy)",
         "full_name": "U.S. Agency for International Development / Bureau for Humanitarian Assistance",
+        # USAID was wound down in 2025; this structure is kept for drafts that
+        # still follow the BHA format, not as a live funding route.
+        "status": "legacy",
+        "status_note": USAID_LEGACY_NOTE,
         "sections": [
             {"key": "cover", "label": "Application Summary", "max_words": 500},
             {"key": "background", "label": "Context & Situation Analysis", "max_words": 2000},
@@ -101,7 +112,10 @@ Follow ECHO format strictly:
             "Sub-grants require sub-recipient risk assessment",
             "MEAL plan with learning component required",
         ],
-        "prompt_directive": """You are writing for a USAID/BHA application.
+        "prompt_directive": USAID_LEGACY_NOTE
+        + """
+
+You are writing in the legacy USAID/BHA application format.
 Follow USAID/BHA format strictly:
 - Use Results Framework terminology (Objectives, Sub-Objectives, Outputs)
 - Budget must use BHA cost categories (Personnel, Fringe, Travel, Equipment, Supplies, Contractual, etc.)
@@ -194,7 +208,14 @@ def get_template_directive(donor: str) -> str:
 
 
 def list_templates() -> list[dict]:
-    """List available donor templates for frontend selection."""
+    """List available donor templates for frontend selection (legacy ones flagged)."""
     return [
-        {"key": k, "name": v["name"], "full_name": v["full_name"]} for k, v in DONOR_TEMPLATES.items() if k != "Generic"
+        {
+            "key": k,
+            "name": v["name"],
+            "full_name": v["full_name"],
+            "status": v.get("status", "active"),
+        }
+        for k, v in DONOR_TEMPLATES.items()
+        if k != "Generic"
     ]

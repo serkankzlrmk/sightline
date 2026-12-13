@@ -510,6 +510,218 @@ def test_unhcr_displacement_points_use_newest_year(monkeypatch):
     assert not any(p.country_iso3 == "SDN" for p in points)
 
 
+# ── Returnees are an annual flow, and demographic levels are never double counted ──
+
+
+class _FakeHDXReturnees:
+    """Returnee rows as HDX HAPI publishes them: a headline row next to its breakdown."""
+
+    def get_idps_sync(self, **kw):  # noqa: ARG002
+        return _HDXResult([])
+
+    def get_refugees_sync(self, **kw):  # noqa: ARG002
+        return _HDXResult([])
+
+    def get_returnees_sync(self, **kw):  # noqa: ARG002
+        common = {
+            "resource_hdx_id": "r1",
+            "origin_location_code": "SDN",
+            "asylum_location_code": "SDN",
+            "reference_period_start": "2025-01-01",
+            "reference_period_end": "2025-12-31",
+        }
+        return _HDXResult(
+            [
+                # Returned IDPs: total row plus a gender split of the same people.
+                {**common, "population_group": "RDP", "gender": "all", "age_range": "all", "population": 1_000_000},
+                {**common, "population_group": "RDP", "gender": "f", "age_range": "all", "population": 600_000},
+                {**common, "population_group": "RDP", "gender": "m", "age_range": "all", "population": 400_000},
+                # Returned refugees: breakdown only (no headline row).
+                {**common, "population_group": "RET", "gender": "f", "age_range": "all", "population": 70_000},
+                {**common, "population_group": "RET", "gender": "m", "age_range": "all", "population": 30_000},
+            ]
+        )
+
+
+def test_hdx_returnees_are_a_flow_without_double_counting():
+    from datasources.ingest import hdx_displacement_points
+
+    points = hdx_displacement_points(client=_FakeHDXReturnees(), countries=("SDN",))
+    (point,) = [p for p in points if p.indicator == "hdx_returnees_total"]
+    # 1.0M returned IDPs (headline row only) + 100k returned refugees. Summing every
+    # row would report 2.1M.
+    assert point.value == 1_100_000
+    assert point.measure_type == "flow"
+    assert point.meta["by_population_group"] == {"RDP": 1_000_000, "RET": 100_000}
+    assert point.meta["period_start"] == "2025-01-01"
+    assert point.as_of_date == "2025-12-31"
+
+
+def test_non_overlapping_rows_keeps_each_origin_separately():
+    from datasources.ingest import _non_overlapping_rows
+
+    rows = [
+        # Origin A publishes a headline row and an age split of it.
+        {"population_group": "REF", "origin_location_code": "A", "gender": "all", "age_range": "all", "population": 10},
+        {"population_group": "REF", "origin_location_code": "A", "gender": "all", "age_range": "0-17", "population": 4},
+        # Origin B only publishes a breakdown: it must not be dropped because A has a total.
+        {"population_group": "REF", "origin_location_code": "B", "gender": "f", "age_range": "0-17", "population": 2},
+        {"population_group": "REF", "origin_location_code": "B", "gender": "m", "age_range": "0-17", "population": 3},
+    ]
+    kept = _non_overlapping_rows(rows)
+    assert sum(r["population"] for r in kept) == 15
+
+
+def test_non_overlapping_rows_without_demographic_fields_is_unchanged():
+    from datasources.ingest import _non_overlapping_rows
+
+    rows = [{"population": 1}, {"population": 2}]
+    assert _non_overlapping_rows(rows) == rows
+
+
+def test_unhcr_returns_are_flows_and_populations_are_stocks(monkeypatch):
+    from datetime import UTC, datetime
+
+    from datasources.ingest import unhcr_displacement_points
+
+    monkeypatch.setattr(
+        "datasources.ingest.datetime",
+        type("D", (), {"now": staticmethod(lambda tz=None: datetime(2026, 12, 2, tzinfo=UTC))}),
+    )
+    points = unhcr_displacement_points(countries=("UKR",), client=_FakeUNHCR())
+    by_indicator = {p.indicator: p for p in points}
+    assert by_indicator["unhcr_returned_refugees"].measure_type == "flow"
+    assert by_indicator["unhcr_returned_idps"].measure_type == "flow"
+    assert by_indicator["unhcr_refugees_origin"].measure_type == "stock"
+    assert by_indicator["unhcr_idps"].measure_type == "stock"
+
+
+def test_schema_relabels_stored_returnee_stocks_as_flows(tmp_path, monkeypatch):
+    import sqlite3
+
+    from datasources import indicators
+
+    db = tmp_path / "indicators.db"
+    monkeypatch.setattr(indicators, "db_path", lambda: str(db), raising=False)
+    indicators.reset_schema_cache()
+    point = dict(
+        source="hdx",
+        country_iso3="SDN",
+        value=7_780_460,
+        unit="individuals",
+        source_tier="tier_1_core",
+        as_of_date="2025-12-31",
+    )
+    indicators.store_points(
+        [
+            indicators.IndicatorPoint(indicator="hdx_returnees_total", measure_type="flow", **point),
+            indicators.IndicatorPoint(indicator="hdx_idps_total", measure_type="stock", **point),
+        ]
+    )
+    # Simulate a store written before the fix.
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE indicator_points SET measure_type = 'stock'")
+    indicators.reset_schema_cache()
+
+    rows = {r["indicator"]: r["measure_type"] for r in indicators.latest(country_iso3="SDN")}
+    assert rows == {"hdx_returnees_total": "flow", "hdx_idps_total": "stock"}
+    indicators.reset_schema_cache()
+
+
+# ── Funding received and funding gap (HDX HAPI, sourced from FTS) ──────────
+
+
+class _FakeHDXFunding:
+    def __init__(self, rows):
+        self._rows = rows
+        self.calls = []
+
+    def get_funding_sync(self, location_code=None, limit=100, **kw):  # noqa: ARG002
+        self.calls.append(location_code)
+        return _HDXResult([r for r in self._rows if r.get("location_code") == location_code])
+
+
+def _funding_row(**kw):
+    base = {
+        "location_code": "SDN",
+        "appeal_code": "HSDN26",
+        "appeal_name": "Sudan Humanitarian Response Plan 2026",
+        "appeal_type": "HRP",
+        "requirements_usd": 2_866_228_593,
+        "funding_usd": 716_557_148,
+        "funding_pct": 25,
+        "reference_period_start": "2026-01-01",
+        "reference_period_end": "2026-12-31",
+    }
+    base.update(kw)
+    return base
+
+
+def test_hdx_funding_points_store_received_gap_and_coverage_per_appeal():
+    from datasources.ingest import hdx_funding_points
+
+    client = _FakeHDXFunding(
+        [
+            _funding_row(),
+            _funding_row(appeal_code="FSDN26", appeal_type="Flash", requirements_usd=100, funding_usd=150),
+            # Older plan year: ignored.
+            _funding_row(appeal_code="HSDN25", reference_period_end="2025-12-31", requirements_usd=1, funding_usd=1),
+        ]
+    )
+    points = hdx_funding_points(client=client, countries=("SDN", "UKR"), anchor_date="2026-12-12")
+    by_key = {(p.indicator, p.round): p for p in points}
+    assert {r for _, r in by_key} == {"HSDN26", "FSDN26"}
+
+    assert by_key[("hdx_funding_required_usd", "HSDN26")].value == 2_866_228_593
+    assert by_key[("hdx_funding_received_usd", "HSDN26")].value == 716_557_148
+    assert by_key[("hdx_funding_gap_usd", "HSDN26")].value == 2_866_228_593 - 716_557_148
+    coverage = by_key[("hdx_funding_coverage_pct", "HSDN26")]
+    assert coverage.value == 25.0
+    assert coverage.unit == "percent"
+    assert coverage.measure_type == "rate"
+    # Over-funded appeal: the gap never goes negative.
+    assert by_key[("hdx_funding_gap_usd", "FSDN26")].value == 0
+    assert by_key[("hdx_funding_coverage_pct", "FSDN26")].value == 150.0
+
+    gap = by_key[("hdx_funding_gap_usd", "HSDN26")]
+    assert gap.source_tier == "tier_1_core"
+    # Funding is "to date": the as-of date is the ingest date, not the plan's future period end.
+    assert gap.as_of_date == "2026-12-12"
+    assert gap.meta["period_end"] == "2026-12-31"
+    assert gap.meta["appeal_type"] == "HRP"
+    assert client.calls == ["SDN", "UKR"]
+
+
+def test_hdx_funding_points_cap_as_of_at_closed_plan_end():
+    from datasources.ingest import hdx_funding_points
+
+    client = _FakeHDXFunding([_funding_row(reference_period_end="2025-12-31")])
+    points = hdx_funding_points(client=client, countries=("SDN",), anchor_date="2026-12-12")
+    assert {p.as_of_date for p in points} == {"2025-12-31"}
+
+
+def test_hdx_funding_points_skip_failed_or_empty_responses():
+    from datasources.ingest import hdx_funding_points
+
+    class _Failing:
+        def get_funding_sync(self, **kw):  # noqa: ARG002
+            return type("R", (), {"success": False, "data": None})()
+
+    assert hdx_funding_points(client=_Failing(), countries=("SDN",)) == []
+    assert hdx_funding_points(client=_FakeHDXFunding([]), countries=("SDN",)) == []
+
+
+def test_hdx_funding_points_are_storable(tmp_path, monkeypatch):
+    from datasources import indicators
+    from datasources.ingest import hdx_funding_points
+
+    monkeypatch.setattr(indicators, "db_path", lambda: str(tmp_path / "ind.db"), raising=False)
+    indicators.reset_schema_cache()
+    points = hdx_funding_points(client=_FakeHDXFunding([_funding_row()]), countries=("SDN",), anchor_date="2026-12-12")
+    assert indicators.store_points(points)["stored"] == 4
+    indicators.reset_schema_cache()
+
+
 # ── Provenance per adapter (Faz 1 / PR 1.1) ────────────────────────────────
 
 

@@ -1,7 +1,7 @@
 {
   "name": "sightline",
   "version": "1.0.0",
-  "description": "Cited humanitarian evidence, funding and displacement indicators from Sightline, read-only over MCP.",
+  "description": "Cited humanitarian data from ReliefWeb, OCHA FTS, IOM DTM, UNHCR and HDX: funding, displacement and SITREPs, read-only over MCP.",
   "mcpServers": {
     "sightline": {
       "httpUrl": "https://sightlinehumanitarian.com/mcp"

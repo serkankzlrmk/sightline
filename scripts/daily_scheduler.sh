@@ -64,6 +64,11 @@ while :; do
     fts_rc=0
     python -m datasources.ingest --source fts || fts_rc=$?
     echo "[daily] fts rc=$fts_rc"
+    # Funds received per appeal (HDX HAPI, sourced from FTS): the "funded" side
+    # of the funding gap, which FTS's public API no longer serves — daily.
+    hdx_funding_rc=0
+    python -m datasources.ingest --source hdx_funding || hdx_funding_rc=$?
+    echo "[daily] hdx_funding rc=$hdx_funding_rc"
     # Keyless live hazards & climate telemetry (GDACS + NASA EONET + USGS) — daily.
     hazards_rc=0
     python -m datasources.hazards --refresh || hazards_rc=$?
