@@ -131,6 +131,18 @@ on the 2026-12-05 artifact). `--purge-days` can override the window manually, bu
 the scheduled default is fixed in code; changing the retention horizon is an
 owner decision that has not been made.
 
+### Indicator retention (12 months)
+
+`indicator_points` in `indicators.db` keeps a rolling **365-day window** on
+`as_of_date` (`INDICATOR_RETENTION_DAYS`, default 365; `0` disables). The
+scheduler runs `python -m datasources.indicators --purge` daily after the
+indicator sources. A point is deleted only when it is older than the cutoff
+**and** a newer point exists for the same source, indicator, country and admin
+area, so the latest reading of a slow-moving series (annual UNHCR or IDMC
+figures, for example) is always kept. `--dry-run` reports the count without
+deleting. WFP market prices have their own 365-day purge in
+`datasources/wfp_markets.py`.
+
 There is **no stored report body**. `chunks.content` is the only copy of the
 extracted text, and `reports.source_object_key` is NULL for every ingested row
 (ingest is in-memory; the source-PDF archive path is not in use). Chunks therefore
