@@ -118,3 +118,21 @@ def test_top_level_error_semantics_in_json():
     # Non-JSON error strings still detected
     assert looks_like_tool_error("Error: 503 upstream unavailable")
     assert not looks_like_tool_error("Sudan humanitarian update: 42% funded")
+
+
+def test_open_circuit_serves_stored_totals_when_available(monkeypatch):
+    import agent.tool_resilience as tr
+    from sightline_read import local_first
+
+    tool = FakeTool("hdx_get_idps", [RuntimeError("HTTP 401 unauthorized")] * 5)
+    for _ in range(tr._CIRCUIT_THRESHOLD):
+        tr.invoke_tool(tool, {"country_code": "SDN"}, "hdx_get_idps")
+    assert tr.circuit_open("hdx_get_idps")
+
+    monkeypatch.setattr(local_first, "unavailable_fallback", lambda name, args: '{"served_from":"local"}')
+    calls = tool.calls
+    assert tr.invoke_tool(tool, {"country_code": "SDN"}, "hdx_get_idps") == '{"served_from":"local"}'
+    assert tool.calls == calls
+
+    monkeypatch.setattr(local_first, "unavailable_fallback", lambda name, args: None)
+    assert "temporarily disabled" in tr.invoke_tool(tool, {"country_code": "SDN"}, "hdx_get_idps")

@@ -135,6 +135,15 @@ def invoke_tool(tool, args: dict | None, tool_name: str = "") -> str:
     """
     name = tool_name or getattr(tool, "name", "tool")
     if circuit_open(name):
+        try:
+            from sightline_read.local_first import unavailable_fallback
+
+            stored = unavailable_fallback(name, args)
+        except Exception as exc:  # noqa: BLE001 — the fallback must never break the agent
+            logger.warning("local fallback for %s failed: %s", name, exc)
+            stored = None
+        if stored is not None:
+            return stored
         return f"Error: tool '{name}' is temporarily disabled after repeated failures. Try another source."
 
     args = args or {}

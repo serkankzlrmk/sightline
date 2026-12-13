@@ -57,14 +57,30 @@ _NOTE = "Country totals from Sightline's local indicator store (tier and provena
 _DETAIL_HINT = " For breakdowns (admin areas, demographics, per-phase rows) call this tool again with detail=true."
 
 
+_warned_values: set[str] = set()
+
+
 def enabled(tool_name: str) -> bool:
-    """LOCAL_FIRST_TOOLS: empty/0/off disabled; 1/all/on every tool; else a comma list."""
+    """LOCAL_FIRST_TOOLS: empty/0/off disabled; 1/all/on every tool; else a comma list.
+
+    A list entry that names no local-first tool (a typo such as "hdx_get_idp")
+    is logged once per value instead of silently leaving the feature off.
+    """
     raw = os.environ.get("LOCAL_FIRST_TOOLS", "").strip().lower()
     if raw in ("", "0", "off"):
         return False
     if raw in ("1", "all", "on"):
         return tool_name in TOOL_NAMES
-    return tool_name in {part.strip() for part in raw.split(",")}
+    parts = {part.strip() for part in raw.split(",") if part.strip()}
+    unknown = sorted(parts - set(TOOL_NAMES))
+    if unknown and raw not in _warned_values:
+        _warned_values.add(raw)
+        logger.warning(
+            "LOCAL_FIRST_TOOLS has unrecognised value(s) %s; valid: 0/off, 1/all/on, or a comma list of %s",
+            ", ".join(unknown),
+            ", ".join(TOOL_NAMES),
+        )
+    return tool_name in parts
 
 
 def _point(row: dict) -> dict:
@@ -184,12 +200,15 @@ def try_local(
     *,
     detail_hint: bool,
     accept: Callable[[dict], bool] | None = None,
+    force: bool = False,
 ) -> str | None:
     """Local payload for a chat tool call, or None when the live path should run.
 
+    ``force`` ignores ``LOCAL_FIRST_TOOLS`` (used when the live tool is unavailable).
+
     Never raises: a resolver (or `accept`) error is logged and treated as "no local answer".
     """
-    if not enabled(tool) or not isinstance(code, str) or not code.strip():
+    if not (force or enabled(tool)) or not isinstance(code, str) or not code.strip():
         return None
     try:
         res = resolve(dataset, code)
@@ -201,3 +220,35 @@ def try_local(
     except Exception as exc:
         logger.warning("local-first %s failed for %s (%s); using live path", tool, code, exc)
         return None
+
+
+# Tool -> (dataset, argument holding the ISO3 code) for the circuit-breaker fallback.
+_FALLBACKS: dict[str, tuple[str, str]] = {
+    "hdx_get_idps": ("hdx.idps", "country_code"),
+    "hdx_get_refugees": ("hdx.refugees", "country_code"),
+    "hdx_get_ipc_phases": ("ipc.phase3plus", "country_code"),
+    "unhcr_population": ("unhcr.population", "iso3"),
+    "idmc_displacement": ("idmc.displacement", "iso3"),
+}
+_UNAVAILABLE_NOTE = (
+    " The live source is temporarily unavailable after repeated failures; these are the stored country totals."
+)
+
+
+def unavailable_fallback(tool_name: str, args: dict | None) -> str | None:
+    """Local country totals for a tool whose live source is locked out, or None.
+
+    Applies whatever ``LOCAL_FIRST_TOOLS`` says: a stored answer with its
+    freshness is better than an error while the upstream recovers.
+    """
+    spec = _FALLBACKS.get(tool_name)
+    if spec is None:
+        return None
+    dataset, arg = spec
+    code = (args or {}).get(arg)
+    payload = try_local(tool_name, dataset, code, detail_hint=False, force=True)
+    if payload is None:
+        return None
+    body = json.loads(payload)
+    body["note"] = body.get("note", "") + _UNAVAILABLE_NOTE
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
