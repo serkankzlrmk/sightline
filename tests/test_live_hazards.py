@@ -163,11 +163,12 @@ def test_refresh_records_each_feed_in_the_run_ledger(isolated_hazards_db, monkey
     monkeypatch.setattr(hazards, "fetch_eonet_hazards", _boom)
     monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", lambda now=None: [])
     monkeypatch.setattr(hazards, "fetch_emsc_earthquakes", lambda now=None: [])
+    monkeypatch.setattr(hazards, "fetch_cems_activations", lambda now=None: [])
     monkeypatch.setattr("config.FIRMS_MAP_KEY", "", raising=False)
 
     result = hazards.refresh_all_hazards()
     assert result["ok"] is False
-    assert result["by_source"] == {"gdacs": 1, "nasa_eonet": 0, "usgs": 0, "emsc": 0}
+    assert result["by_source"] == {"gdacs": 1, "nasa_eonet": 0, "usgs": 0, "emsc": 0, "copernicus_ems": 0}
     assert "nasa_eonet" in result["failed"]
 
     gdacs = source_runs.source_state("gdacs")
@@ -195,6 +196,7 @@ def test_empty_feed_stays_fresh_through_the_ledger(isolated_hazards_db, monkeypa
     monkeypatch.setattr(hazards, "fetch_eonet_hazards", lambda now=None: [])
     monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", lambda now=None: [])
     monkeypatch.setattr(hazards, "fetch_emsc_earthquakes", lambda now=None: [])
+    monkeypatch.setattr(hazards, "fetch_cems_activations", lambda now=None: [])
     monkeypatch.setattr("config.FIRMS_MAP_KEY", "", raising=False)
     hazards.refresh_all_hazards()
     snap = freshness.source_freshness(corpus_db_path=str(isolated_hazards_db.parent / "none.db"))
@@ -214,6 +216,7 @@ def test_cli_exit_code_only_fails_when_every_feed_fails(isolated_hazards_db, mon
     monkeypatch.setattr(hazards, "fetch_gdacs_hazards", _boom)
     monkeypatch.setattr(hazards, "fetch_eonet_hazards", _boom)
     monkeypatch.setattr(hazards, "fetch_emsc_earthquakes", _boom)
+    monkeypatch.setattr(hazards, "fetch_cems_activations", _boom)
     monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", lambda now=None: [])
     assert hazards.main() == 0
     monkeypatch.setattr(hazards, "fetch_usgs_earthquakes", _boom)
@@ -397,6 +400,7 @@ def test_emsc_copy_of_a_usgs_quake_is_dropped_and_deleted(isolated_hazards_db, m
     monkeypatch.setattr(
         hazards, "fetch_usgs_earthquakes", lambda now=None: [_quake("usgs", "us1", 38.15, 37.25, ts + 20)]
     )
+    monkeypatch.setattr(hazards, "fetch_cems_activations", lambda now=None: [])
     monkeypatch.setattr(
         hazards,
         "fetch_emsc_earthquakes",
@@ -414,10 +418,83 @@ def test_usgs_and_emsc_have_freshness_entries(isolated_hazards_db, monkeypatch):
     from datasources import freshness, hazards
 
     monkeypatch.setattr("config.FIRMS_MAP_KEY", "", raising=False)
-    for name in ("fetch_gdacs_hazards", "fetch_eonet_hazards", "fetch_usgs_earthquakes", "fetch_emsc_earthquakes"):
+    for name in (
+        "fetch_gdacs_hazards",
+        "fetch_eonet_hazards",
+        "fetch_usgs_earthquakes",
+        "fetch_emsc_earthquakes",
+        "fetch_cems_activations",
+    ):
         monkeypatch.setattr(hazards, name, lambda now=None: [])
     hazards.refresh_all_hazards()
     snap = freshness.source_freshness(corpus_db_path=str(isolated_hazards_db.parent / "none.db"))
     status = {e["source"]: e["status"] for e in snap["sources"]}
     assert status["usgs"] == "fresh"
     assert status["emsc"] == "fresh"
+    assert status["copernicus_ems"] == "fresh"
+
+
+_CEMS_JSON = {
+    "count": 3,
+    "next": None,
+    "previous": None,
+    "results": [
+        {
+            "code": "EMSR900",
+            "countries": ["Sudan"],
+            "eventTime": "2026-12-08T12:00:00",
+            "name": "Flood in Sudan",
+            "centroid": "POINT (32.5 15.5)",
+            "activationTime": "2026-12-09T02:43:00",
+            "category": "Flood",
+            "closed": False,
+        },
+        {
+            "code": "EMSR899",
+            "countries": [{"name": "Haiti"}, {"name": "Cuba"}],
+            "eventTime": "2026-12-01T00:00:00",
+            "name": "Tropical storm in the Caribbean",
+            "centroid": "POINT (-76.73 17.98)",
+            "category": "Storm",
+            "closed": True,
+        },
+        {
+            "code": "EMSR700",
+            "countries": ["Italy"],
+            "eventTime": "2026-06-01T00:00:00",
+            "name": "Old closed wildfire",
+            "centroid": "POINT (12.5 41.9)",
+            "category": "Wildfire",
+            "closed": True,
+        },
+    ],
+}
+
+
+def test_cems_activations_are_normalised_and_old_closed_ones_skipped(monkeypatch):
+    from datasources import hazards
+
+    monkeypatch.setattr(hazards.httpx, "get", lambda *a, **k: _JsonResponse(_CEMS_JSON))
+    rows = hazards.fetch_cems_activations(now=datetime(2026, 12, 13, 21, 0, tzinfo=UTC))
+    by_key = {r["event_key"]: r for r in rows}
+    assert set(by_key) == {"cems:EMSR900", "cems:EMSR899"}
+    sdn = by_key["cems:EMSR900"]
+    assert (sdn["source"], sdn["hazard_type"], sdn["severity"]) == ("copernicus_ems", "flood", "Orange")
+    assert (sdn["lat"], sdn["lng"]) == (15.5, 32.5)
+    assert sdn["country_iso3"] == "SDN"
+    assert sdn["event_date"] == "2026-12-08"
+    assert sdn["url"] == "https://rapidmapping.emergency.copernicus.eu/EMSR900/"
+    storm = by_key["cems:EMSR899"]
+    assert storm["hazard_type"] == "severe_storm"
+    assert storm["country_name"] == "Haiti, Cuba"
+
+
+def test_cems_errors_and_bad_shapes_raise(monkeypatch):
+    from datasources import hazards
+
+    monkeypatch.setattr(hazards.httpx, "get", lambda *a, **k: _JsonResponse(None, 502))
+    with pytest.raises(hazards.HazardFetchError):
+        hazards.fetch_cems_activations()
+    monkeypatch.setattr(hazards.httpx, "get", lambda *a, **k: _JsonResponse({"detail": "maintenance"}))
+    with pytest.raises(hazards.HazardFetchError):
+        hazards.fetch_cems_activations()

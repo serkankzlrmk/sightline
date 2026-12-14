@@ -23,6 +23,7 @@ import argparse
 import logging
 import math
 import os
+import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -38,6 +39,7 @@ _SEVERITY_RANK = {"Red": 0, "Orange": 1, "Green": 2}
 _EONET_URL = "https://eonet.gsfc.nasa.gov/api/v3/events"
 _USGS_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
 _EMSC_URL = "https://www.seismicportal.eu/fdsnws/event/1/query"
+_CEMS_URL = "https://rapidmapping.emergency.copernicus.eu/backend/dashboard-api/public-activations-info/"
 
 _GDACS_TYPE_MAP = {
     "EQ": "earthquake",
@@ -415,6 +417,87 @@ def fetch_emsc_earthquakes(
     return rows
 
 
+_CEMS_CATEGORY_MAP = {
+    "flood": "flood",
+    "storm": "severe_storm",
+    "wildfire": "wildfire",
+    "fire": "wildfire",
+    "earthquake": "earthquake",
+    "volcano": "volcano",
+    "mass movement": "landslide",
+    "landslide": "landslide",
+    "drought": "drought",
+    "industrial accident": "industrial_accident",
+    "humanitarian": "humanitarian",
+}
+_WKT_POINT = re.compile(r"POINT\s*\(\s*(-?[0-9.]+)\s+(-?[0-9.]+)\s*\)", re.IGNORECASE)
+
+
+def fetch_cems_activations(days: int = 30, limit: int = 100, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Copernicus EMS Rapid Mapping activations (keyless public API).
+
+    An activation means the EU's emergency satellite-mapping service was
+    triggered for a disaster; it carries damage-assessment maps. Kept: open
+    activations, and closed ones whose event happened within ``days``.
+    """
+    ts = now or datetime.now(UTC)
+    fetched_at = ts.isoformat()
+    cutoff = ts - timedelta(days=days)
+    try:
+        resp = httpx.get(_CEMS_URL, params={"limit": limit, "offset": 0}, timeout=20.0)
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HazardFetchError(f"Copernicus EMS fetch failed: {type(exc).__name__}: {exc}") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+        raise HazardFetchError("Copernicus EMS fetch failed: unexpected response shape")
+
+    rows: list[dict[str, Any]] = []
+    for act in payload["results"]:
+        code = str(act.get("code") or "").strip()
+        if not code:
+            continue
+        try:
+            event_dt = datetime.fromisoformat(str(act.get("eventTime") or act.get("activationTime") or ""))
+        except ValueError:
+            event_dt = None
+        if event_dt is not None and event_dt.tzinfo is None:
+            event_dt = event_dt.replace(tzinfo=UTC)
+        closed = bool(act.get("closed"))
+        if closed and (event_dt is None or event_dt < cutoff):
+            continue
+        lat = lng = None
+        match = _WKT_POINT.search(str(act.get("centroid") or ""))
+        if match:
+            lng, lat = float(match.group(1)), float(match.group(2))
+        countries = act.get("countries") or []
+        names = [c.get("name") if isinstance(c, dict) else c for c in countries]
+        names = [str(n).strip() for n in names if n]
+        cname, iso3 = _resolve_country(names[0] if names else "", "", lat, lng)
+        category = str(act.get("category") or "").strip()
+        name = str(act.get("name") or category or code)
+        rows.append(
+            {
+                "event_key": f"cems:{code}",
+                "source": "copernicus_ems",
+                "source_tier": "tier_2_context",
+                "hazard_type": _CEMS_CATEGORY_MAP.get(category.lower(), "other"),
+                # An activation is requested only for a significant disaster.
+                "severity": "Orange",
+                "country_iso3": iso3,
+                "country_name": ", ".join(names)[:120] if len(names) > 1 else cname,
+                "lat": lat,
+                "lng": lng,
+                "title": f"Copernicus EMS {code}: {name}"[:240],
+                "url": f"https://rapidmapping.emergency.copernicus.eu/{code}/",
+                "event_date": (event_dt or ts).date().isoformat(),
+                "expires_at": (ts + timedelta(days=3 if closed else 14)).isoformat(),
+                "fetched_at": fetched_at,
+            }
+        )
+    return rows
+
+
 def _distance_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     dlat, dlng = math.radians(lat2 - lat1), math.radians(lng2 - lng1)
     a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlng / 2) ** 2
@@ -563,7 +646,14 @@ def fetch_firms_hazards(
 
 # live_hazards.source -> run-ledger / registry key. Feeds without a registry
 # freshness entry are still recorded so the admin view shows their outcome.
-LEDGER_KEYS = {"gdacs": "gdacs", "nasa_eonet": "eonet", "usgs": "usgs", "emsc": "emsc", "nasa_firms": "nasa_firms"}
+LEDGER_KEYS = {
+    "gdacs": "gdacs",
+    "nasa_eonet": "eonet",
+    "usgs": "usgs",
+    "emsc": "emsc",
+    "copernicus_ems": "copernicus_ems",
+    "nasa_firms": "nasa_firms",
+}
 LEDGER_SCOPE = "global"
 
 
@@ -601,7 +691,7 @@ def _ledger_finish(begin: dict[str, Any] | None, status: str, *, accepted: int =
 
 
 def refresh_all_hazards(
-    sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs", "emsc", "nasa_firms"),
+    sources: tuple[str, ...] = ("gdacs", "nasa_eonet", "usgs", "emsc", "copernicus_ems", "nasa_firms"),
 ) -> dict[str, Any]:
     """Fetch all enabled hazard feeds, upsert them into SQLite and record each feed in the run ledger.
 
@@ -621,6 +711,7 @@ def refresh_all_hazards(
         "nasa_eonet": fetch_eonet_hazards,
         "usgs": fetch_usgs_earthquakes,
         "emsc": fetch_emsc_earthquakes,
+        "copernicus_ems": fetch_cems_activations,
         "nasa_firms": fetch_firms_hazards,
     }
     for src in sources:

@@ -410,14 +410,16 @@ SOURCES: tuple[SourceSpec, ...] = (
         key="copernicus_ems",
         label="Copernicus EMS Rapid Mapping",
         category="context",
-        tier="tier_1_core",
-        measure_type="stock",
-        docs_url="https://emergency.copernicus.eu/",
-        citation_url="https://emergency.copernicus.eu/",
+        tier="tier_2_context",
+        measure_type="signal",
+        docs_url="https://mapping.emergency.copernicus.eu/about/how-to-harvest-cems-mapping-data/emergency-response-data/",
+        citation_url="https://rapidmapping.emergency.copernicus.eu/",
+        freshness_ttl_s=10800,
+        hard_max_age_s=86400,
         keyless=True,
-        integrated=False,
-        notes="Physical damage metrics (affected roads, damaged structures, "
-        "affected population, WKT polygons) on top of GDACS alerts.",
+        cache_ttl_s=900,
+        notes="EU emergency satellite-mapping activations (open, or events in the last 30 days), "
+        "refreshed hourly with the hazard feeds; each links to its damage-assessment maps.",
     ),
     # ── Declared (roadmap): analytical context, tier 2 ──────────────────────
     SourceSpec(
