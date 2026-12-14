@@ -153,7 +153,9 @@ def test_registry_tiers_and_measures_are_valid():
     for expected in ("iom_dtm", "unhcr_refugees_mcp", "copernicus_ems", "ioda", "imf_portwatch"):
         assert expected in keys
     assert registry.get_source("iom_dtm").integrated is True
-    for declared in ("unhcr_refugees_mcp", "copernicus_ems", "ioda", "imf_portwatch"):
+    # Copernicus EMS activations are wired into the hourly hazard refresh.
+    assert registry.get_source("copernicus_ems").integrated is True
+    for declared in ("unhcr_refugees_mcp", "ioda", "imf_portwatch"):
         assert registry.get_source(declared).integrated is False
 
 
