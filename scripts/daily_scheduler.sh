@@ -81,7 +81,6 @@ while :; do
     if [ -z "$yesterday" ]; then
       yesterday=$(date -u +%F)
     fi
-    echo "[daily] ingesting text for $yesterday"
     # Do NOT gate the downstream steps on the ingest exit code. Enrichment has
     # its own ingest-success gate (_ingest_succeeded_recently), and a single
     # flaky report previously aborted the whole day's digests via `set -e`/if.
@@ -143,7 +142,11 @@ while :; do
     python -m datasources.indicators --purge || indicator_purge_rc=$?
     echo "[daily] indicator_purge rc=$indicator_purge_rc"
 
-    if python scripts/daily_ingest.py --date "$yesterday" --no-purge; then
+    # Corpus ingest lists reports by ReliefWeb *posting* time (date.created)
+    # from the high-water mark stored in the corpus DB, so late posts and
+    # missed/failed runs are caught up here; failed reports are retried later.
+    echo "[daily] ingesting reports posted since the last successful run"
+    if python scripts/daily_ingest.py --no-purge; then
       ingest_status=ok
       # Write the last-run marker only AFTER ingest succeeds: a failed run must
       # leave no marker so the next loop iteration retries the same day.
@@ -166,6 +169,16 @@ while :; do
       # briefly to avoid a hot retry loop against the API.
       echo "[daily] sleeping 300s before retry"
       sleep 300
+    fi
+
+    # Optional one-time backfill (INGEST_BACKFILL=1): each day ingests one
+    # bounded, rate-limited slice of the retention window by posting time and
+    # saves a cursor, so the backfill spreads over several days within the
+    # ReliefWeb API quota. Once complete the step is a no-op; unset the flag.
+    if [ "$ingest_status" = "ok" ] && [ "${INGEST_BACKFILL:-0}" = "1" ]; then
+      backfill_rc=0
+      python scripts/daily_ingest.py --backfill || backfill_rc=$?
+      echo "[daily] backfill rc=$backfill_rc"
     fi
 
     if [ "$ingest_status" = "ok" ] && [ -f scripts/daily_visual_pipeline.py ]; then

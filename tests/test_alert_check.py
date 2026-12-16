@@ -12,6 +12,10 @@ def _stub_source_freshness(monkeypatch):
         "source_freshness",
         lambda **kw: {"generated_at": "", "sources": [], "unavailable_stores": []},
     )
+    import reliefweb_api.ingest_status as ingest_status
+
+    # The ingest rule reads INGEST_STATUS_PATH; keep run() tests independent of it.
+    monkeypatch.setattr(ingest_status, "read_ingest_status", lambda path=None: {"status": "unknown"})
 
 
 @pytest.fixture()
@@ -259,3 +263,59 @@ def test_freshness_not_blind_when_one_tier1_fresh():
         _snap(_e("fts", "tier_1_core", "fresh", 10), _e("hdx", "tier_1_core", "never", None))
     )
     assert alerts == []
+
+
+# ── ReliefWeb corpus ingest rule ────────────────────────────────────────────
+
+
+def _ingest_status(**overrides):
+    base = {
+        "status": "completed",
+        "window_from": "2026-12-15T04:00:00+00:00",
+        "window_to": "2026-12-16T06:00:00+00:00",
+        "completed_at": "2026-12-16T06:20:00+00:00",
+        "listed": 90,
+        "deferred": 0,
+        "coverage": 1.0,
+        "min_coverage": 0.8,
+        "errors": 0,
+    }
+    base.update(overrides)
+    return base
+
+
+def _now():
+    from datetime import UTC, datetime
+
+    return datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+
+
+def test_ingest_rule_healthy_and_unknown_do_not_alert():
+    from scripts.alert_check import check_ingest
+
+    assert check_ingest(_ingest_status(), 30, now=_now()) is None
+    assert check_ingest({"status": "unknown"}, 30, now=_now()) is None
+
+
+def test_ingest_rule_failed_run_is_critical():
+    from scripts.alert_check import check_ingest
+
+    alert = check_ingest(_ingest_status(status="failed", error_type="RuntimeError"), 30, now=_now())
+    assert alert["key"] == "ingest" and alert["severity"] == "critical"
+    assert "RuntimeError" in alert["detail"]
+
+
+def test_ingest_rule_stale_run_is_critical():
+    from scripts.alert_check import check_ingest
+
+    alert = check_ingest(_ingest_status(completed_at="2026-12-14T06:20:00+00:00"), 30, now=_now())
+    assert alert["title"] == "ReliefWeb ingest stale"
+
+
+def test_ingest_rule_shortfall_warns_only_with_enough_reports():
+    from scripts.alert_check import check_ingest
+
+    alert = check_ingest(_ingest_status(coverage=0.51, errors=40, pending_retries=40), 30, now=_now())
+    assert alert["key"] == "ingest_shortfall" and alert["severity"] == "warning"
+    assert "51%" in alert["detail"]
+    assert check_ingest(_ingest_status(listed=10, coverage=0.5), 30, now=_now()) is None

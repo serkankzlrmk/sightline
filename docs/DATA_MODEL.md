@@ -119,6 +119,19 @@ this volume without revoking connections** — clients would have to re-authoriz
 
 ### Corpus retention (180 days)
 
+**Ingest window and state.** The scheduled run lists reports by ReliefWeb
+posting time (`date.created`), not original date: from the high-water mark in
+`ingest_state` (`key = 'high_water_mark'`, end of the last successful window)
+minus a 2 h overlap, up to now, in ≤24 h slices. The mark only moves after the
+listing succeeds, so a missed or failed run is caught up by the next one. Reports
+whose ingest fails go to `ingest_failures` (`report_id`, `attempts`,
+`first_failed_at`, `last_failed_at`, `last_error`, `gave_up`) and are retried on
+later runs (at most every 6 h, `INGEST_MAX_ATTEMPTS` = 5, then `gave_up = 1`;
+`--retry-gave-up` re-arms them). `--backfill` walks the retention window by
+posting time with a saved cursor (`backfill_cursor`, `backfill_end`) and a
+per-run budget. Both tables are created on first use (`CREATE TABLE IF NOT
+EXISTS`, `reliefweb_api/ingest_state.py`).
+
 `reports` and `chunks` are **purged after 180 days**: `PURGE_DAYS =
 config.CORPUS_RETENTION_DAYS` (default 180, env `CORPUS_RETENTION_DAYS`;
 `scripts/daily_ingest.py`), applied on `reports.date`. The daily ingest runs with

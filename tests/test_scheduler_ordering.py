@@ -93,7 +93,7 @@ def test_one_failed_source_cannot_abort_the_day():
         assert "||" in command and f"{source}_rc=$?" in command, f"{source} is unguarded"
     # The corpus ingest + purge steps still come after the source block.
     text = "\n".join(lines)
-    assert _index(lines, "--source fts") < _index(lines, "scripts/daily_ingest.py --date")
+    assert _index(lines, "--source fts") < _index(lines, "scripts/daily_ingest.py --no-purge")
     assert "ingest_status=ok" in text
     assert "ingest_status=failed" in text
     assert "[daily] sleeping 300s before retry" in text
@@ -103,7 +103,9 @@ def test_last_daily_run_marker_logic_is_intact():
     text = _text()
     assert "LAST_RUN_FILE=/app/data/.last_daily_run" in text
     assert "[ -w /app/data ] || LAST_RUN_FILE=/tmp/sightline-last-run-date" in text
-    assert 'if python scripts/daily_ingest.py --date "$yesterday" --no-purge; then' in text
+    # Scheduled ingest uses the high-water-mark window, never a fixed date.
+    assert "if python scripts/daily_ingest.py --no-purge; then" in text
+    assert "daily_ingest.py --date" not in text
     # Marker written only after a successful corpus ingest (same-day dedupe).
     assert 'echo "$(date -u +%F)" > "$LAST_RUN_FILE"' in text
     assert "catch-up" in text
