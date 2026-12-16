@@ -91,4 +91,4 @@ def test_scheduler_runs_indicator_purge_after_sources():
     text = (Path(__file__).resolve().parents[1] / "scripts" / "daily_scheduler.sh").read_text()
     purge = text.index("python -m datasources.indicators --purge || indicator_purge_rc=$?")
     assert purge > text.index("--source wfp_prices")
-    assert purge < text.index("scripts/daily_ingest.py --date")
+    assert purge < text.index("scripts/daily_ingest.py --no-purge")
