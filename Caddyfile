@@ -7,6 +7,7 @@
 #   /proposal*, /api/proposals*, /api/calls*, /api/proposal-v2*  → sightline:5001
 #   /mcp*, /oauth/*, /.well-known/oauth-*                          → sightline-mcp:8000
 #   Everything else                                               → sightline:5001
+#   feed.sightlinehumanitarian.com                                 → feed-web:3000
 #
 # SEO: www → apex 301 redirect so Google sees a single host (the canonical
 # tags and sitemap URLs hardcode the apex, non-www form).
@@ -105,6 +106,31 @@ sightlinehumanitarian.com {
             roll_size 100mb
             roll_keep 5
         }
+    }
+}
+
+# Sightline Feed (separate project, own containers feed-web/feed-api).
+# Caddy reaches feed-web on this network by name; if Feed
+# is down, only this host returns 502. No access log: Feed keeps no reader logs.
+feed.sightlinehumanitarian.com {
+    encode zstd gzip
+
+    header {
+        X-Frame-Options DENY
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        -Server
+    }
+
+    request_body {
+        max_size 64KB
+    }
+
+    reverse_proxy feed-web:3000 {
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
     }
 }
 
