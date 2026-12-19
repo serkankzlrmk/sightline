@@ -93,7 +93,7 @@ def test_one_failed_source_cannot_abort_the_day():
         assert "||" in command and f"{source}_rc=$?" in command, f"{source} is unguarded"
     # The corpus ingest + purge steps still come after the source block.
     text = "\n".join(lines)
-    assert _index(lines, "--source fts") < _index(lines, "scripts/daily_ingest.py --no-purge")
+    assert _index(lines, "--source fts") < _index(lines, "if python scripts/daily_ingest.py --no-purge; then")
     assert "ingest_status=ok" in text
     assert "ingest_status=failed" in text
     assert "[daily] sleeping 300s before retry" in text

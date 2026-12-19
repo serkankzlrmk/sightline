@@ -63,7 +63,7 @@ Statuses, in precedence order:
 4. `aging` - `age_s < hard_max_age_s`.
 5. `stale` - otherwise.
 
-Cadence note: live hazards (GDACS, NASA EONET, USGS, and NASA FIRMS when `FIRMS_MAP_KEY` is set) refresh hourly on their own loop in `scripts/daily_scheduler.sh` (`HAZARDS_REFRESH_INTERVAL_S`, default 3600; `0` moves the refresh back into the daily run). Their TTLs are 3 h fresh / 24 h hard max, so a stopped loop shows as `aging` within hours. ReliefWeb still refreshes once a day (26 h / 72 h). Each hazard refresh is recorded per feed in the run ledger (scope `global`, one window per UTC hour): a fetch error is `failed` (so the feed reads `failing`), and zero events is `empty`, a successful check whose `last_success_at` keeps the feed fresh even though no rows are written.
+Cadence note: live hazards (GDACS, NASA EONET, USGS, and NASA FIRMS when `FIRMS_MAP_KEY` is set) refresh hourly on their own loop in `scripts/daily_scheduler.sh` (`HAZARDS_REFRESH_INTERVAL_S`, default 3600; `0` moves the refresh back into the daily run). Their TTLs are 3 h fresh / 24 h hard max, so a stopped loop shows as `aging` within hours. ReliefWeb refreshes three times a day: in the 06:00 UTC daily cycle and in corpus-only runs at 12:05 and 18:05 UTC (`RELIEFWEB_EXTRA_INGEST_TIMES`); its TTLs stay 26 h / 72 h. Each hazard refresh is recorded per feed in the run ledger (scope `global`, one window per UTC hour): a fetch error is `failed` (so the feed reads `failing`), and zero events is `empty`, a successful check whose `last_success_at` keeps the feed fresh even though no rows are written.
 
 ## Declared sources (roadmap, not wired yet)
 

@@ -80,6 +80,15 @@ the scheduler runs today's ingest immediately instead of waiting a full day. The
 last run date is stored at `/app/data/.last_daily_run` so one day never runs
 twice. If the ingest log is silent, check that file first.
 
+On top of that cycle, the ReliefWeb corpus ingest alone runs again at 12:05 and
+18:05 UTC (`RELIEFWEB_EXTRA_INGEST_TIMES`, space-separated UTC `HH:MM` slots;
+empty disables them). These runs share the ingest lock with the daily cycle,
+skip the other sources, the purge and enrichment, and add only reports that
+are not stored yet (existing rows, including `ingested_at`, are left as is). A
+missed slot is not replayed: the next run's window starts at the high-water
+mark, so it picks up everything since. Their log lines start with
+`[reliefweb-extra]`.
+
 ## Backups
 
 The recovery point is the **nightly host backup**. It runs on the host (not in a

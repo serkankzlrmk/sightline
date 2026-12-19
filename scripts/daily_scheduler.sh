@@ -2,7 +2,9 @@
 set -eu
 
 # Run daily_ingest + daily visual enrichment once at 06:00 UTC, with catch-up,
-# plus an hourly live-hazards refresh loop (see hazards_loop).
+# plus an hourly live-hazards refresh loop (see hazards_loop) and extra
+# ReliefWeb-only corpus ingests at 12:05 and 18:05 UTC (see
+# reliefweb_extra_ingest_loop).
 #
 # A plain "sleep until tomorrow 06:00" loses today's run whenever the container
 # is recreated after 06:00 (frequent with deploys) or a few minutes before it.
@@ -48,6 +50,59 @@ hazards_loop() {
 if [ "$HAZARDS_REFRESH_INTERVAL_S" -gt 0 ]; then
   hazards_loop &
   echo "[hazards] hourly loop started (every ${HAZARDS_REFRESH_INTERVAL_S}s)"
+fi
+
+# Extra ReliefWeb corpus ingests during the day, on top of the full 06:00 cycle.
+# RELIEFWEB_EXTRA_INGEST_TIMES lists UTC HH:MM slots (default "12:05 18:05");
+# empty disables them. Each slot runs only the corpus ingest (no other sources,
+# no purge, no enrichment). daily_ingest.py lists reports from the high-water
+# mark and skips any report already stored, so these runs add only new reports
+# and never rewrite existing rows (ingested_at stays the first-ingest time).
+# A missed slot (container recreated, lock busy) needs no catch-up: the next
+# run's window starts at the high-water mark and picks up everything since.
+RELIEFWEB_EXTRA_INGEST_TIMES=${RELIEFWEB_EXTRA_INGEST_TIMES-"12:05 18:05"}
+
+next_extra_ingest_run() {
+  now=$(date -u +%s)
+  best=""
+  for slot in $RELIEFWEB_EXTRA_INGEST_TIMES; do
+    t=$(date -u -d "today $slot" +%s 2>/dev/null) || continue
+    [ "$t" -gt "$now" ] || t=$(date -u -d "tomorrow $slot" +%s 2>/dev/null) || continue
+    if [ -z "$best" ] || [ "$t" -lt "$best" ]; then
+      best=$t
+    fi
+  done
+  echo "$best"
+}
+
+reliefweb_extra_ingest_loop() {
+  while :; do
+    next=$(next_extra_ingest_run)
+    if [ -z "$next" ]; then
+      echo "[reliefweb-extra] no valid slot in RELIEFWEB_EXTRA_INGEST_TIMES; loop stopped" >&2
+      return 0
+    fi
+    sleep_seconds=$((next - $(date -u +%s)))
+    [ "$sleep_seconds" -gt 0 ] || sleep_seconds=1
+    echo "[reliefweb-extra] next run in ${sleep_seconds}s"
+    sleep "$sleep_seconds"
+    # Same lock as the daily cycle, so two corpus ingests never overlap.
+    if mkdir /tmp/sightline-daily-ingest.lock 2>/dev/null; then
+      extra_rc=0
+      python scripts/daily_ingest.py --no-purge || extra_rc=$?
+      echo "[reliefweb-extra] ingest rc=$extra_rc"
+      rmdir /tmp/sightline-daily-ingest.lock 2>/dev/null || true
+    else
+      echo "[reliefweb-extra] ingest lock busy; skipping this slot"
+    fi
+    # Step past the slot minute so the same slot is not picked again.
+    sleep 61
+  done
+}
+
+if [ -n "$(echo "$RELIEFWEB_EXTRA_INGEST_TIMES" | tr -d ' ')" ]; then
+  reliefweb_extra_ingest_loop &
+  echo "[reliefweb-extra] extra corpus ingests at ${RELIEFWEB_EXTRA_INGEST_TIMES} UTC"
 fi
 
 while :; do
@@ -189,5 +244,10 @@ while :; do
     # To restore: recover scripts/daily_content_enrichment.py from branch
     # `archive/content-products` and run `sudo bash deploy/restore-content-crons.sh`.
     rmdir /tmp/sightline-daily-ingest.lock 2>/dev/null || true
+  else
+    # Lock held (e.g. an extra ReliefWeb ingest is running): wait instead of
+    # spinning straight back into the catch-up branch.
+    echo "[daily] ingest lock busy; retrying in 60s"
+    sleep 60
   fi
 done
