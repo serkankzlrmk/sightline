@@ -342,7 +342,7 @@ def ingest_reports(
 
         errors += 1
         error_details.append({"report_id": rid, "error": err})
-        attempts = state.record_failure(rid, err, max_attempts) if state is not None else 0
+        attempts = state.record_failure(rid, err, max_attempts, now=_now()) if state is not None else 0
         if attempts and attempts >= max_attempts:
             log.error("[%d/%d] Failed %d (attempt %d, giving up): %s", i + 1, len(report_ids), rid, attempts, err)
         else:

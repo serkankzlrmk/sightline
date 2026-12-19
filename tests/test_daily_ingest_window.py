@@ -124,7 +124,7 @@ def env(tmp_path, monkeypatch):
     def age_failures(hours):
         state()  # make sure the table exists
         conn = sqlite3.connect(db_path)
-        stamp = (datetime.now(UTC) - timedelta(hours=hours)).isoformat(timespec="seconds")
+        stamp = (clock["now"] - timedelta(hours=hours)).isoformat(timespec="seconds")
         conn.execute("UPDATE ingest_failures SET last_failed_at = ?", (stamp,))
         conn.commit()
         conn.close()

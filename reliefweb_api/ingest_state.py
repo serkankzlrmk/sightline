@@ -108,9 +108,13 @@ class IngestState:
         self.set(key, to_iso(value))
 
     # ── per-report failures ────────────────────────────────────────────────
-    def record_failure(self, report_id: int, error: str, max_attempts: int) -> int:
-        """Count one more failed attempt; return the new attempt count."""
-        now = _now_iso()
+    def record_failure(self, report_id: int, error: str, max_attempts: int, now: datetime | None = None) -> int:
+        """Count one more failed attempt; return the new attempt count.
+
+        ``now`` is the ingest run's clock, so the retry interval in
+        ``daily_ingest._blocked_ids`` compares timestamps from the same clock.
+        """
+        now = to_iso(now) if now is not None else _now_iso()
         conn = self._connect()
         try:
             conn.execute(
