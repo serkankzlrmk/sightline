@@ -254,3 +254,22 @@ def test_public_pages_do_not_claim_verified_data(client):
         html = client.get(path).get_data(as_text=True)
         assert "Verified" not in html, path
         assert "verified evidence" not in html.lower(), path
+
+
+def test_privacy_policy_discloses_retention_and_required_sections(client):
+    """App-store reviews require categories, purposes, recipients, retention and controls."""
+    html = client.get("/privacy").data.decode()
+    for heading in (
+        "Information you provide",
+        "How we use personal data",
+        "Who receives personal data",
+        "How long we keep data",
+        "Your choices and controls",
+    ):
+        assert heading in html
+    import config
+
+    # The periods shown come from the same settings the deletion jobs enforce.
+    assert f"{config.MCP_EVENTS_RETENTION_DAYS} days" in html
+    assert f"{config.OBS_RETENTION_DAYS} days" in html
+    assert "{{" not in html

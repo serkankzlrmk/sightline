@@ -48,6 +48,54 @@ ALLOWED_ARG_FIELDS = {
 
 _DB_OVERRIDE: str | None = None
 
+# Retention for tool-call events and per-user daily quota counters, disclosed
+# on /privacy. Enforced here (the MCP role owns this DB) at most once a day.
+_PRUNE_INTERVAL_S = 86400
+_last_prune_at = 0.0
+
+
+def retention_days() -> int:
+    try:
+        return int(os.getenv("MCP_EVENTS_RETENTION_DAYS", "90"))
+    except ValueError:
+        return 90
+
+
+def prune(now: float | None = None, days: int | None = None) -> dict:
+    """Delete events and daily quota counters older than the retention window."""
+    now = time.time() if now is None else now
+    days = retention_days() if days is None else int(days)
+    out = {"mcp_events": 0, "mcp_quota_daily": 0}
+    if days <= 0:
+        return out
+    cutoff = now - days * 86400
+    conn = _connect()
+    try:
+        with conn:
+            out["mcp_events"] = conn.execute("DELETE FROM mcp_events WHERE ts < ?", (cutoff,)).rowcount
+            has_quota = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_quota_daily'"
+            ).fetchone()
+            if has_quota:
+                out["mcp_quota_daily"] = conn.execute(
+                    "DELETE FROM mcp_quota_daily WHERE day < ?",
+                    (time.strftime("%Y-%m-%d", time.gmtime(cutoff)),),
+                ).rowcount
+    finally:
+        conn.close()
+    return out
+
+
+def _maybe_prune(now: float) -> None:
+    global _last_prune_at
+    if now - _last_prune_at < _PRUNE_INTERVAL_S:
+        return
+    _last_prune_at = now
+    try:
+        prune(now=now)
+    except Exception as exc:  # noqa: BLE001 — retention must never break a call
+        logger.debug("audit prune failed: %s", exc)
+
 
 def configure(path: str) -> None:
     """Bind audit storage to a specific DB file (called by create_app)."""
@@ -176,6 +224,7 @@ def log_event(
                 )
         finally:
             conn.close()
+        _maybe_prune(now)
     except Exception as exc:  # noqa: BLE001 — auditing must never break a call
         logger.debug("audit write failed: %s", exc)
 

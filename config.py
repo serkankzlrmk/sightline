@@ -582,6 +582,14 @@ CARTO_API_KEY: str = os.getenv("CARTO_API_KEY", "").strip()
 # Per-IP cap for the SEO HTML routes (not /api/* — those have their own limiter).
 # Googlebot and known crawlers are exempt via user-agent allowlist.
 SEO_RATE_LIMIT_PER_MIN: int = int(os.getenv("SEO_RATE_LIMIT_PER_MIN", "300"))
+# ── Personal-data retention (enforced daily by observability/privacy_retention.py;
+# the periods are disclosed on /privacy, keep both in sync) ──────────────────
+EVENTS_RETENTION_DAYS: int = int(os.getenv("EVENTS_RETENTION_DAYS", "90"))
+AUDIT_EVENTS_RETENTION_DAYS: int = int(os.getenv("AUDIT_EVENTS_RETENTION_DAYS", "365"))
+GUEST_USAGE_RETENTION_DAYS: int = int(os.getenv("GUEST_USAGE_RETENTION_DAYS", "90"))
+GUEST_CHAT_RETENTION_DAYS: int = int(os.getenv("GUEST_CHAT_RETENTION_DAYS", "30"))
+MCP_EVENTS_RETENTION_DAYS: int = int(os.getenv("MCP_EVENTS_RETENTION_DAYS", "90"))
+LEADS_RETENTION_DAYS: int = int(os.getenv("LEADS_RETENTION_DAYS", "730"))
 SEO_RATE_WINDOW_SECONDS: int = int(os.getenv("SEO_RATE_WINDOW_SECONDS", "60"))
 
 # Optional off-server backup storage. Live reads and writes never use R2.

@@ -170,7 +170,26 @@ def privacy_policy():
         contact_email=CONTACT_EMAIL,
         analytics_id=GOOGLE_ANALYTICS_ID,
         analytics_enabled=bool(GOOGLE_ANALYTICS_ID),
+        retention=_privacy_retention_days(),
     )
+
+
+def _privacy_retention_days() -> dict:
+    """Retention periods shown on /privacy, read from the same settings that
+    observability.privacy_retention and the stores enforce."""
+    import config
+
+    return {
+        "events": config.EVENTS_RETENTION_DAYS,
+        "audit": config.AUDIT_EVENTS_RETENTION_DAYS,
+        "guest_usage": config.GUEST_USAGE_RETENTION_DAYS,
+        "guest_chats": config.GUEST_CHAT_RETENTION_DAYS,
+        "mcp_events": config.MCP_EVENTS_RETENTION_DAYS,
+        "leads": config.LEADS_RETENTION_DAYS,
+        "telemetry": config.OBS_RETENTION_DAYS,
+        "errors": config.ERRORS_RETENTION_DAYS,
+        "backups": config.R2_BACKUP_RETENTION_DAYS,
+    }
 
 
 @main_bp.route("/terms")

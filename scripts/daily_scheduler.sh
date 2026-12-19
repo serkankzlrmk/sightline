@@ -197,6 +197,12 @@ while :; do
     python -m datasources.indicators --purge || indicator_purge_rc=$?
     echo "[daily] indicator_purge rc=$indicator_purge_rc"
 
+    # Personal-data retention (periods disclosed on /privacy; see
+    # observability/privacy_retention.py). A failure must not abort the loop.
+    privacy_rc=0
+    python -m observability.privacy_retention || privacy_rc=$?
+    echo "[daily] privacy_retention rc=$privacy_rc"
+
     # Corpus ingest lists reports by ReliefWeb *posting* time (date.created)
     # from the high-water mark stored in the corpus DB, so late posts and
     # missed/failed runs are caught up here; failed reports are retried later.
