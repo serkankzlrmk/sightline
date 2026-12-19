@@ -185,7 +185,16 @@ def test_resolve_idmc_dataset(store):
     assert r["served_from"] == "local" and len(r["points"]) == 2
 
 
+class _FrozenDatetime(datetime):
+    """Pins ``datetime.now`` in local_first to NOW (try_local takes no clock)."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return NOW if tz is None else NOW.astimezone(tz)
+
+
 def test_try_local_serves_and_respects_flag(store, monkeypatch):
+    monkeypatch.setattr(local_first, "datetime", _FrozenDatetime)
     _seed("hdx_idps_total", timedelta(minutes=1), as_of="2026-12-08")
     monkeypatch.delenv("LOCAL_FIRST_TOOLS", raising=False)
     assert local_first.try_local("hdx_get_idps", "hdx.idps", "SDN", detail_hint=True) is None
