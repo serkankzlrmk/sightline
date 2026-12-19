@@ -60,9 +60,7 @@ def test_chats_db_purges_only_expired_rows(tmp_path):
     conn.commit()
     conn.close()
 
-    out = pr.purge_chats_db(
-        path, events_days=90, audit_days=365, guest_usage_days=90, guest_chat_days=30, now=NOW
-    )
+    out = pr.purge_chats_db(path, events_days=90, audit_days=365, guest_usage_days=90, guest_chat_days=30, now=NOW)
     assert out == {"events": 1, "audit_events": 1, "guest_usage": 1, "rate_limits": 1, "guest_chats": 1}
 
     conn = sqlite3.connect(path)
@@ -76,9 +74,12 @@ def test_chats_db_purges_only_expired_rows(tmp_path):
 
 def test_missing_databases_are_skipped_not_created(tmp_path):
     missing = tmp_path / "nope.db"
-    assert pr.purge_chats_db(
-        missing, events_days=90, audit_days=365, guest_usage_days=90, guest_chat_days=30, now=NOW
-    )["skipped"] == "missing"
+    assert (
+        pr.purge_chats_db(missing, events_days=90, audit_days=365, guest_usage_days=90, guest_chat_days=30, now=NOW)[
+            "skipped"
+        ]
+        == "missing"
+    )
     assert pr.purge_mcp_events_db(missing, days=90, now=NOW)["skipped"] == "missing"
     assert pr.purge_leads_db(missing, days=730, now=NOW)["skipped"] == "missing"
     assert not missing.exists()

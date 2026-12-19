@@ -150,9 +150,7 @@ def purge_leads_db(path: str | Path, *, days: int, now: float | None = None) -> 
         return out
     with closing(conn):
         if _has_table(conn, "leads"):
-            out["leads"] = conn.execute(
-                "DELETE FROM leads WHERE updated_at < ?", (_cutoff(days, now),)
-            ).rowcount
+            out["leads"] = conn.execute("DELETE FROM leads WHERE updated_at < ?", (_cutoff(days, now),)).rowcount
         conn.commit()
     return out
 
