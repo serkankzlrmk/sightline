@@ -1,0 +1,39 @@
+.profile-open { border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; font: inherit; font-size: 12px; padding: 7px; border-radius: 6px; }
+.profile-open:hover { background: var(--hover-bg-strong); color: var(--text); }
+.profile-dialog { position: fixed; inset: 0; margin: auto; width: min(620px, calc(100vw - 32px)); max-height: min(780px, calc(100dvh - 32px)); padding: 0; border: 1px solid var(--border); border-radius: 18px; color: var(--text); background: var(--surface); box-shadow: 0 24px 80px rgba(0,0,0,.24); overflow: auto; }
+.profile-dialog::backdrop { background: rgba(12, 22, 32, .55); }
+.profile-panel { padding: 28px; }
+.profile-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 22px; border-bottom: 1px solid var(--border); }
+.profile-eyebrow { color: var(--text-muted); font-size: 11px; letter-spacing: .11em; font-weight: 700; }
+.profile-heading h2 { margin: 5px 0 2px; font-size: 27px; line-height: 1.2; }
+.profile-heading p, .profile-section-head p, .profile-new-key p { margin: 5px 0 0; color: var(--text-secondary); line-height: 1.5; font-size: 14px; }
+.profile-close { border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; width: 40px; height: 40px; font-size: 26px; }
+.profile-section-head { padding: 23px 0 20px; }
+.profile-section-head h3 { margin: 0; font-size: 18px; }
+.profile-key-form label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 7px; }
+.profile-key-form label span { color: var(--text-muted); font-weight: 400; }
+.profile-create-row, .profile-secret-row { display: flex; gap: 8px; }
+.profile-create-row input, .profile-secret-row input { min-width: 0; flex: 1; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); padding: 11px 12px; font: inherit; }
+.profile-dialog button:not(.profile-close):not(.profile-open) { font: inherit; cursor: pointer; }
+.profile-primary, .profile-secret-row button { border: 0; border-radius: 9px; background: #0077b5; color: white; padding: 10px 16px; font-weight: 600 !important; white-space: nowrap; }
+.profile-dialog button:disabled { opacity: .55; cursor: not-allowed !important; }
+.profile-new-key { margin-top: 18px; padding: 16px; border: 1px solid #8bc9e4; border-radius: 10px; background: var(--surface); }
+.profile-new-key[hidden] { display: none; }
+.profile-secret-row { margin-top: 12px; }
+.profile-secret-row input { font-family: ui-monospace, monospace; font-size: 13px; }
+.profile-done, .profile-revoke, #profile-signout { border: 0; background: transparent; color: #0077b5; padding: 10px 0; font-weight: 600 !important; }
+.profile-status { min-height: 20px; margin: 12px 0 0; font-size: 13px; color: var(--text-secondary); }
+.profile-status.is-error { color: #b42318; }
+.profile-key-list { border-top: 1px solid var(--border); }
+.profile-key-row { display: flex; gap: 16px; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding: 14px 0; }
+.profile-key-details { min-width: 0; display: grid; gap: 4px; }
+.profile-key-details strong { overflow-wrap: anywhere; font-size: 14px; }
+.profile-key-details span, .profile-empty { color: var(--text-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.profile-revoke { color: #b42318; }
+.profile-footer { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding-top: 20px; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.profile-footer span { max-width: 370px; }
+.profile-dialog :focus-visible, .profile-open:focus-visible { outline: 3px solid #30a5df; outline-offset: 2px; }
+@media (max-width: 480px) { .profile-panel { padding: 20px; } .profile-create-row { flex-direction: column; } .profile-create-row button { min-height: 44px; } .profile-key-row { align-items: flex-start; } .profile-footer { align-items: flex-start; } }
+.sidebar-nav.collapsed .user-bar img { display: none !important; }
+.sidebar-nav.collapsed .user-bar .profile-open { display: block; font-size: 0; width: 40px; height: 40px; }
+.sidebar-nav.collapsed .user-bar .profile-open::after { content: 'P'; font-size: 14px; letter-spacing: 0; font-weight: 700; }

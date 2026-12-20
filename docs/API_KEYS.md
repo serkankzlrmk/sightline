@@ -6,7 +6,9 @@ OAuth is for interactive connectors (Claude, ChatGPT). API keys are for
 ## Getting a key
 
 1. Sign in at https://sightlinehumanitarian.com/app
-2. `POST /api/keys` (or the settings UI) with `{"label": "my-laptop"}`
+2. Open **Profile → API keys**, enter an optional name, and select **Create key**.
+   On mobile, tap your account in the bottom navigation. Programmatic clients may
+   instead call `POST /api/keys` with `{"label": "my-laptop"}`.
 3. The response contains the plaintext key **once**:
 
 ```json

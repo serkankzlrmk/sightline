@@ -28,6 +28,7 @@
   <link rel="stylesheet" href="/static/dist/style.css?v={{ v }}">
   <link rel="stylesheet" href="/static/connect-shared.css?v=4">
   <link rel="stylesheet" href="/static/connect-widget.css?v=5">
+  <link rel="stylesheet" href="/static/profile.css?v={{ v }}">
   {% include '_analytics_head.html' %}
 </head>
 <body class="app-shell">
@@ -169,6 +170,7 @@
         <span id="user-name"></span>
         <div class="user-bar-badges"></div>
       </div>
+      <button type="button" id="profile-open" class="profile-open" title="Profile and API keys" aria-label="Profile and API keys">Profile</button>
       <button id="user-logout" title="Logout" aria-label="Logout">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
       </button>
@@ -1243,6 +1245,31 @@
   </button>
 </nav>
 
+<dialog class="profile-dialog" id="profile-dialog" aria-labelledby="profile-title">
+  <div class="profile-panel">
+    <header class="profile-heading">
+      <div><span class="profile-eyebrow">YOUR ACCOUNT</span><h2 id="profile-title">Profile</h2><p>Manage your Sightline API keys.</p></div>
+      <button type="button" class="profile-close" id="profile-close" aria-label="Close profile">×</button>
+    </header>
+    <section aria-labelledby="profile-keys-title">
+      <div class="profile-section-head"><div><h3 id="profile-keys-title">API keys</h3><p>Use a key to connect a script, CLI or agent to Sightline.</p></div></div>
+      <form id="profile-key-form" class="profile-key-form">
+        <label for="profile-key-label">Key name <span>(optional)</span></label>
+        <div class="profile-create-row"><input id="profile-key-label" name="label" maxlength="80" autocomplete="off" placeholder="e.g. My laptop"><button type="submit" id="profile-key-create" class="profile-primary">Create key</button></div>
+      </form>
+      <div id="profile-new-key" class="profile-new-key" hidden>
+        <strong>Copy your key now</strong>
+        <p>For your security, this key is shown only once. Store it somewhere safe.</p>
+        <div class="profile-secret-row"><input id="profile-key-secret" type="text" readonly aria-label="Your new API key" autocomplete="off" spellcheck="false"><button type="button" id="profile-key-copy">Copy</button></div>
+        <button type="button" id="profile-key-done" class="profile-done">I saved my key</button>
+      </div>
+      <p id="profile-status" class="profile-status" role="status" aria-live="polite"></p>
+      <div id="profile-key-list" class="profile-key-list" aria-live="polite"></div>
+    </section>
+    <footer class="profile-footer"><span>Anyone with your key can access Sightline as you. Revoke keys you no longer use.</span><button type="button" id="profile-signout">Sign out</button></footer>
+  </div>
+</dialog>
+
 <!-- CDN libraries (defer — non-blocking, executes in order after HTML parse) -->
 <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin="anonymous" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js" crossorigin="anonymous" integrity="sha384-/TQbtLCAerC3jgaim+N78RZSDYV7ryeoBCVqTuzRrFec2akfBkHS7ACQ3PQhvMVi"></script>
@@ -1256,6 +1283,7 @@
 <script type="module" src="/static/auth.js?v={{ v }}"></script>
 <script defer src="/static/dist/app.js?v={{ v }}"></script>
 <script defer src="/static/connect-widget.js?v=3"></script>
+<script defer src="/static/profile.js?v={{ v }}"></script>
 
 <!-- ═══ Connect AI (MCP) wizard ═══════════════════════════════════════ -->
 {% import 'partials/connect_steps.html' as cs with context %}
