@@ -170,9 +170,12 @@ def main() -> int:
             if args.countries
             else DEFAULT_IPC_COUNTRIES
         )
-        res = run_ipc_hapi_source(codes)
+        # Through the run ledger, so the refresh shows in freshness and alarms.
+        from datasources import adapters
+
+        res = adapters.run_named("ipc", countries=codes)
         logger.info("IPC HAPI refresh complete: %s", res)
-        return 0
+        return 0 if res.get("status") in adapters.SUCCESS_STATUSES else 1
     return 0
 
 

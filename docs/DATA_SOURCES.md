@@ -115,29 +115,54 @@ SITREP prompt aware of it when it is a statistics source.
 
 ## Ingest run ledger (A04)
 
-The first instrumented feed is **OCHA FTS** (`python -m datasources.ingest --source
-fts`). Every run is recorded in `indicators.db` (`datasources/indicators.py` owns the
-schema; `datasources/source_runs.py` is the API):
+Every indicator feed runs through the ledger. Run state is recorded in `indicators.db`
+(`datasources/indicators.py` owns the schema; `datasources/source_runs.py` is the API),
+and `datasources/adapters.py` holds one adapter per feed plus the generic runner
+(`run_source`) that applies the contract below:
 
-- deterministic run key `fts:year=<YYYY>:<scheduled window YYYY-MM-DD>` + attempt;
+| CLI name (`--source`) | Ledger source / scope | Cadence |
+|---|---|---|
+| `fts` | `fts` / `year=<YYYY>` | daily |
+| `hdx_funding` | `hdx` / `funding` | daily |
+| `hdx` | `hdx` / `displacement` | weekly |
+| `unhcr` | `unhcr_population` / `global` | weekly |
+| `idmc` | `idmc` / `global` | weekly |
+| `dtm` | `iom_dtm` / `global` | weekly |
+| `ipc` (`python -m datasources.ipc_hapi --refresh`) | `ipc_hapi` / `global` | weekly |
+| `wfp_prices` (own runner, one page per country) | `wfp_vam` / per run | weekly |
+| hazards (`python -m datasources.hazards --refresh`) | one source per feed / `global` | hourly |
+
+The contract:
+
+- deterministic run key `<source>:<scope>:<scheduled window YYYY-MM-DD>` + attempt;
 - a single live lease per source/scope (expired leases are reclaimed and the
   interrupted attempt is marked); overlapping schedules are recorded as `blocked`;
 - atomic page + cursor commit (`source_run_pages`, `source_cursors`) — the cursor
   only advances after the rows are durable;
 - accepted / rejected / duplicate / corrected / collision counts, upstream status
   and a sanitised `error_class` (rate_limit, server, network, timeout | client,
-  parse, validation, identity_collision, ...);
+  parse, validation, no_data, identity_collision, ...);
 - bounded retries with backoff for retryable errors; permanent errors are not
   retried;
+- a repeat run of the same window replays the durable page without refetching
+  (`--force` refetches);
 - explicit `ok` / `empty` / `partial` / `failed` / `blocked` / `interrupted`
   outcomes; `last_attempt_at/status`, `last_success_at`, `cursor` and the stored
   `observation_max` are separate facts (broken download vs stale observation).
 
+Most fetchers return an empty list when the upstream call fails, so an adapter
+fetch that yields no rows is recorded as `failed` with `error_class=no_data`
+instead of a quiet success. FTS is the exception: a plan year with no plans yet
+is a legitimate `empty`.
+
 The existing quality report (`datasources/quality.py`), `/api/ingest/status`,
-`/api/admin/sources`, `/api/admin/sources/indicators` and the weekly quality
-artifact expose the run state; the corpus daily marker (`.last_daily_run`) is
-untouched. Paged feeds (HDX/UNHCR/DTM) are the follow-on adoption path; the
-ledger already carries page indexes/cursors.
+`/api/admin/sources`, `/api/admin/sources/indicators`, the freshness view and the
+weekly quality artifact expose the run state; the corpus daily marker
+(`.last_daily_run`) is untouched.
+
+To add a feed: write a fetch function that returns `IndicatorPoint`s, wrap it in a
+`SourceAdapter` factory in `datasources/adapters.py`, register it in `ADAPTERS`, and
+use the registry key as the adapter `key` so freshness overlays the run outcome.
 
 ## Candidate sources (owner research — fill priority here)
 
