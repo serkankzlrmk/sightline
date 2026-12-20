@@ -85,22 +85,22 @@ _warned_values: set[str] = set()
 
 
 def enabled(tool_name: str) -> bool:
-    """LOCAL_FIRST_TOOLS: empty/0/off disabled; 1/all/on every tool; else a comma list.
+    """LOCAL_FIRST_TOOLS: unset/empty/1/all/on every tool (default); 0/off disabled; else a comma list.
 
     A list entry that names no local-first tool (a typo such as "hdx_get_idp")
     is logged once per value instead of silently leaving the feature off.
     """
     raw = os.environ.get("LOCAL_FIRST_TOOLS", "").strip().lower()
-    if raw in ("", "0", "off"):
+    if raw in ("0", "off", "false", "none"):
         return False
-    if raw in ("1", "all", "on"):
+    if raw in ("", "1", "all", "on", "true"):
         return tool_name in TOOL_NAMES
     parts = {part.strip() for part in raw.split(",") if part.strip()}
     unknown = sorted(parts - set(TOOL_NAMES))
     if unknown and raw not in _warned_values:
         _warned_values.add(raw)
         logger.warning(
-            "LOCAL_FIRST_TOOLS has unrecognised value(s) %s; valid: 0/off, 1/all/on, or a comma list of %s",
+            "LOCAL_FIRST_TOOLS has unrecognised value(s) %s; valid: 0/off, 1/all/on (default), or a comma list of %s",
             ", ".join(unknown),
             ", ".join(TOOL_NAMES),
         )

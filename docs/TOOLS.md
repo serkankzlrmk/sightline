@@ -34,13 +34,13 @@ Observability > Tool Usage.
 ## Local-first tools
 
 Ten chat tools can answer from Sightline's local stores (indicator store and hazard store)
-instead of calling the live API. Enable them with the `LOCAL_FIRST_TOOLS` environment variable (default: off, so
-every tool behaves as before):
+instead of calling the live API. They fall back to the live API when local data is missing or past its
+freshness limit. The `LOCAL_FIRST_TOOLS` environment variable controls them (default: all on):
 
 | Value | Effect |
 |---|---|
-| unset, empty, `0`, `off` | Disabled (default) |
-| `1`, `all`, `on` | All ten tools |
+| unset, empty, `1`, `all`, `on` | All ten tools (default) |
+| `0`, `off` | Disabled: every tool calls the live API |
 | comma-separated tool names | Only the listed tools, e.g. `hdx_get_idps,unhcr_population` |
 
 The covered tools are `hdx_get_idps`, `hdx_get_refugees`, `hdx_get_ipc_phases`,
