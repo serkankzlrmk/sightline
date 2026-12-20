@@ -98,6 +98,7 @@ def test_list_and_revoke_via_http(store, monkeypatch):
     client = server.app.test_client()
     created = client.post("/api/keys", json={"label": "laptop"})
     assert created.status_code == 201, created.data
+    assert created.headers["Cache-Control"] == "no-store"
     body = created.get_json()
     key = body["key"]
     assert body["usage"]["endpoint"] == "/mcp"
