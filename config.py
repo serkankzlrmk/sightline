@@ -18,6 +18,12 @@ from dotenv import load_dotenv
 _ENV_PATH = Path(__file__).parent / ".env"
 load_dotenv(dotenv_path=_ENV_PATH, override=True)
 
+# Keep API keys out of logs (httpx logs request URLs; FIRMS has its key in the path).
+# Installed here because every entry point imports config.
+import log_redaction  # noqa: E402
+
+log_redaction.install()
+
 # ── .env Migration: auto-update model names ──────────────────────────────────
 # This ensures production .env stays in sync with config.py defaults.
 # Only updates keys that already exist in .env; does not add missing keys.
