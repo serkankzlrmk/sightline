@@ -9,7 +9,7 @@ Observability > Tool Usage.
 
 | Group | Count | Requirement | Purpose |
 |---|---|---|---|
-| ReliefWeb | 17 | `RELIEFWEB_APPNAME` | Search reports/disasters/headlines, read full content, knowledge base; the 5 ingest/convert tools are admin-only |
+| ReliefWeb | 11 | `RELIEFWEB_APPNAME` | `search_sitreps`, `search_knowledge_base`, `get_report` (summary, full text or PDF, by id or URL), `search_disasters` (by status or date range), `get_recent_updates` (headlines, analysis, summary), `search_sources`; plus 5 admin-only ingest/convert tools |
 | HDX | 5 | `HDX_APP_IDENTIFIER` | Country overview, data availability, IPC phases, conflict events, WFP food prices |
 | Displacement and funding | 2 | any of HDX, UNHCR, IDMC, FTS | `get_displacement` (HDX/IOM DTM, IDMC, UNHCR) and `get_funding` (HDX appeals, OCHA FTS plans), each source returned separately |
 | NewsAPI | 2 | `NEWS_API_KEY` | News search, headlines |
