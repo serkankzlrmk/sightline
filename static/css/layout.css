@@ -25,7 +25,8 @@
 .sidebar-nav.collapsed .sidebar-brand,
 .sidebar-nav.collapsed .sidebar-tab-label,
 .sidebar-nav.collapsed .user-bar-info,
-.sidebar-nav.collapsed .user-bar #user-logout { display: none; }
+.sidebar-nav.collapsed .user-bar #user-logout,
+.sidebar-nav.collapsed .user-bar .profile-open { display: none; }
 .sidebar-nav.collapsed .sidebar-tab { justify-content: center; padding: 10px; border-left: none; border-radius: var(--radius); }
 .sidebar-nav.collapsed .sidebar-tab.active { border-left: none; padding-left: 10px; }
 .sidebar-nav.collapsed .sidebar-nav-head { justify-content: center; padding: 16px 0 12px; }

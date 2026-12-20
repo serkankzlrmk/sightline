@@ -159,15 +159,6 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Mobile user button (logout)
-  const mobileUserBtn = document.getElementById('mobile-user-btn');
-  if (mobileUserBtn) {
-    mobileUserBtn.addEventListener('click', () => {
-      if (typeof signOut === 'function') {
-        if (confirm('Sign out of Sightline?')) signOut();
-      }
-    });
-  }
 
   // Agent DOM refs
   chatInput = document.getElementById('chat-input');
