@@ -190,190 +190,18 @@ def run_fts_source(
     Contract: deterministic run key from source+scope+scheduled window, lease,
     bounded retries, atomic page/cursor commit, explicit ok/empty/partial/failed
     outcome, replay of a durable page without refetching, and a persisted run
-    history that the quality report can read.
+    history that the quality report can read. The mechanics live in the generic
+    runner (``datasources.adapters.run_source``) shared by every indicator feed.
     """
-    from datasources import source_runs
+    from datasources import adapters
 
-    year = year or datetime.now(UTC).year
-    window = scheduled_for or datetime.now(UTC).date().isoformat()
-    scope = f"year={year}"
-    state = source_runs.source_state("fts", scope) or {}
-    cursor_before = state.get("cursor", "")
-    begin = source_runs.begin_run("fts", scope, window, cursor_before=cursor_before)
-    if begin.get("status") == source_runs.STATUS_BLOCKED:
-        return {
-            "source": "fts",
-            "status": source_runs.STATUS_BLOCKED,
-            "run_key": begin.get("run_key"),
-            "attempt": begin.get("attempt"),
-            "holder": begin.get("holder"),
-            "lease_expires_at": begin.get("lease_expires_at"),
-            "error_class": "lease_held",
-            "points": 0,
-        }
-    run_key = begin["run_key"]
-    attempt = begin["attempt"]
-    owner = begin["owner"]
-    try:
-        prior = source_runs.durable_page(run_key, before_attempt=attempt)
-        if prior is not None and not force:
-            prior_rejected = int(prior.get("rejected", 0))
-            prior_collisions = int(prior.get("collisions", 0))
-            replay_status = (
-                source_runs.STATUS_PARTIAL if (prior_rejected or prior_collisions) else source_runs.STATUS_OK
-            )
-            replay_error = "validation" if prior_rejected else ("identity_collision" if prior_collisions else "")
-            finished = source_runs.finish_run(
-                run_key,
-                attempt,
-                replay_status,
-                error_class=replay_error,
-                error_detail=(
-                    f"replayed a durable page that ended with {prior_rejected} rejected row(s)"
-                    if prior_rejected
-                    else (
-                        f"replayed a durable page with {prior_collisions} identity collision(s)"
-                        if prior_collisions
-                        else ""
-                    )
-                ),
-                pages=int(prior.get("page_index", 0)) + 1,
-            )
-            return {
-                "source": "fts",
-                "status": replay_status,
-                "replayed": True,
-                "run_key": run_key,
-                "attempt": attempt,
-                "pages": finished["pages"],
-                "points": 0,
-                "accepted": int(prior.get("accepted", 0)),
-                "rejected": int(prior.get("rejected", 0)),
-                "duplicates": int(prior.get("duplicates", 0)),
-                "corrected": int(prior.get("corrected", 0)),
-                "cursor_after": prior.get("cursor_after", ""),
-                "retry_attempts": 0,
-                "error_class": replay_error,
-            }
-
-        result, used_attempts = source_runs.call_with_retries(
-            lambda: _fetch_fts_page(year, client),
-            attempts=max_attempts,
-            sleep=sleep,
-        )
-        plans = result.get("data") or []
-        points, adapter_rejects = fts_points_and_rejects(plans, year, anchor_date=window)
-        truncated = bool(result.get("may_be_truncated"))
-        page_sha = source_runs.payload_sha256(plans)
-        cursor_after = json.dumps(
-            {
-                "year": year,
-                "page": 1,
-                "limit": result.get("limit"),
-                "plan_count": len(plans),
-                "may_be_truncated": truncated,
-                "payload_sha256": page_sha,
-            },
-            sort_keys=True,
-        )
-        counts = source_runs.record_page(
-            points,
-            run_key=run_key,
-            attempt=attempt,
-            page_index=0,
-            cursor_before=cursor_before,
-            cursor_after=cursor_after,
-            upstream_status=str(result.get("status_code") or "200"),
-            rows_seen=len(plans),
-            payload_sha256=page_sha,
-            rejected_extra=len(adapter_rejects),
-            rejected_extra_details=adapter_rejects,
-        )
-        collision_count = int(counts.get("collisions", 0))
-        rejected_count = int(counts.get("rejected", 0))
-        if not plans:
-            status = source_runs.STATUS_EMPTY
-        elif not points:
-            status = source_runs.STATUS_PARTIAL
-        elif truncated or collision_count or rejected_count:
-            status = source_runs.STATUS_PARTIAL
-        else:
-            status = source_runs.STATUS_OK
-        if truncated:
-            error_class = "truncated_page"
-            error_detail = "provider page reached the limit — plans may be truncated"
-        elif collision_count:
-            error_class = "identity_collision"
-            error_detail = f"{collision_count} provider row(s) collapsed onto an existing business key"
-        elif rejected_count:
-            error_class = "validation"
-            detail_sample = "; ".join(adapter_rejects[:3]) if adapter_rejects else "invalid point(s)"
-            error_detail = f"{rejected_count} provider row(s) rejected: {detail_sample}"
-        else:
-            error_class = ""
-            error_detail = ""
-        finished = source_runs.finish_run(
-            run_key,
-            attempt,
-            status,
-            error_class=error_class,
-            error_detail=error_detail,
-            upstream_status=str(result.get("status_code") or "200"),
-            pages=1,
-        )
-        return {
-            "source": "fts",
-            "status": status,
-            "run_key": run_key,
-            "attempt": attempt,
-            "pages": finished["pages"],
-            "points": len(points),
-            "rows_seen": len(plans),
-            "status_code": str(result.get("status_code") or "200"),
-            "retry_attempts": used_attempts,
-            "cursor_after": cursor_after,
-            **{key: counts[key] for key in ("accepted", "rejected", "duplicates", "corrected", "collisions")},
-        }
-    except source_runs.SourceFetchError as exc:
-        source_runs.finish_run(
-            run_key,
-            attempt,
-            source_runs.STATUS_FAILED,
-            error_class=exc.error_class,
-            error_detail=exc.detail,
-            upstream_status=exc.upstream_status,
-        )
-        return {
-            "source": "fts",
-            "status": source_runs.STATUS_FAILED,
-            "run_key": run_key,
-            "attempt": attempt,
-            "error_class": exc.error_class,
-            "error_detail": exc.detail,
-            "upstream_status": exc.upstream_status,
-            "retry_attempts": exc.attempts,
-            "points": 0,
-        }
-    except Exception as exc:  # noqa: BLE001 — record the interrupted attempt, then surface
-        error = source_runs.classify_exception(exc)
-        source_runs.finish_run(
-            run_key,
-            attempt,
-            source_runs.STATUS_INTERRUPTED,
-            error_class=error.error_class,
-            error_detail=error.detail,
-        )
-        return {
-            "source": "fts",
-            "status": source_runs.STATUS_INTERRUPTED,
-            "run_key": run_key,
-            "attempt": attempt,
-            "error_class": error.error_class,
-            "error_detail": error.detail,
-            "points": 0,
-        }
-    finally:
-        source_runs.release_lease("fts", scope, owner=owner)
+    return adapters.run_source(
+        adapters.fts_adapter(year=year, client=client),
+        scheduled_for=scheduled_for,
+        force=force,
+        max_attempts=max_attempts,
+        sleep=sleep,
+    )
 
 
 # ── IOM DTM (MCP) ──────────────────────────────────────────────────────────
@@ -1590,14 +1418,14 @@ def main(argv: list[str] | None = None) -> int:
     """python -m datasources.ingest --source fts --year 2026"""
     import argparse
 
-    from datasources.indicators import store_points
-
     parser = argparse.ArgumentParser(description="Ingest tiered indicators")
     parser.add_argument(
         "--source", required=True, choices=["fts", "dtm", "hdx", "hdx_funding", "unhcr", "idmc", "wfp_prices"]
     )
     parser.add_argument("--year", type=int, default=None)
-    parser.add_argument("--countries", default="", help="comma-separated ISO3 for dtm")
+    parser.add_argument(
+        "--countries", default="", help="comma-separated ISO3 (dtm, hdx, hdx_funding, unhcr, wfp_prices)"
+    )
     parser.add_argument("--as-of", default="", help="YYYY-MM-DD for dtm")
     parser.add_argument(
         "--scheduled-for",
@@ -1632,19 +1460,6 @@ def main(argv: list[str] | None = None) -> int:
                 )
         return 0
 
-    if args.source == "fts":
-        result = run_fts_source(
-            year=args.year,
-            scheduled_for=args.scheduled_for,
-            force=args.force,
-            max_attempts=args.max_attempts,
-        )
-        if args.json:
-            print(json.dumps(result, indent=2, sort_keys=True, default=str))
-        else:
-            print(result)
-        return 0 if result.get("status") in {"ok", "empty", "blocked"} else 1
-
     if args.source == "wfp_prices":
         countries = tuple(c.strip().upper() for c in args.countries.split(",") if c.strip()) or None
         result = run_wfp_prices_source(
@@ -1653,42 +1468,29 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
             max_attempts=args.max_attempts,
         )
-        if args.json:
-            print(json.dumps(result, indent=2, sort_keys=True, default=str))
-        else:
-            print(result)
-        return 0 if result.get("status") in {"ok", "empty", "blocked"} else 1
-
-    if args.source == "hdx":
-        points = hdx_displacement_points()
-    elif args.source == "hdx_funding":
-        points = hdx_funding_points()
-    elif args.source == "unhcr":
-        points = unhcr_displacement_points()
-    elif args.source == "idmc":
-        points = idmc_displacement_points()
     else:
-        from datetime import date
+        from datasources import adapters
 
-        countries = [c.strip() for c in args.countries.split(",") if c.strip()]
-        if not countries:
-            print("dtm: --countries required")
-            return 2
-        import mcp_integration
-
-        by_name = wait_for_mcp_tool(mcp_integration, "get_current_caseload", timeout_s=120)
-        if "get_current_caseload" not in by_name:
-            print("dtm: get_current_caseload tool not loaded (MCP not ready after 120s)")
-            return 2
-
-        def call_tool(name, call_args):
-            return by_name[name].invoke(call_args)
-
-        points = dtm_caseload_points(call_tool, countries, args.as_of or date.today().isoformat())
-
-    res = store_points(points)
-    print({"points": len(points), **res})
-    return 0 if res["stored"] else 1
+        kwargs: dict = {}
+        if args.source == "fts":
+            kwargs["year"] = args.year
+        countries = tuple(c.strip().upper() for c in args.countries.split(",") if c.strip())
+        if countries and args.source in {"dtm", "hdx", "hdx_funding", "unhcr"}:
+            kwargs["countries"] = countries
+        if args.source == "dtm" and args.as_of:
+            kwargs["as_of"] = args.as_of
+        result = adapters.run_named(
+            args.source,
+            scheduled_for=args.scheduled_for,
+            force=args.force,
+            max_attempts=args.max_attempts,
+            **kwargs,
+        )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True, default=str))
+    else:
+        print(result)
+    return 0 if result.get("status") in {"ok", "empty", "blocked"} else 1
 
 
 if __name__ == "__main__":

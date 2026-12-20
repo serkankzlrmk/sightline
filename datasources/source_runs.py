@@ -61,7 +61,7 @@ FAILING_STATUS_LABELS = frozenset({"failed", "partial", "missing", "interrupted"
 
 # Error classes: retryable vs permanent (outbound call failures).
 RETRYABLE_ERROR_CLASSES = frozenset({"rate_limit", "server", "network", "timeout"})
-PERMANENT_ERROR_CLASSES = frozenset({"client", "parse", "validation", "config", "unknown"})
+PERMANENT_ERROR_CLASSES = frozenset({"client", "parse", "validation", "config", "no_data", "unknown"})
 ERROR_CLASSES = (
     RETRYABLE_ERROR_CLASSES
     | PERMANENT_ERROR_CLASSES
@@ -720,6 +720,8 @@ def summary(sources: Iterable[str] | None = None, *, now: datetime | None = None
 
 
 def classify_exception(exc: BaseException) -> SourceFetchError:
+    if isinstance(exc, SourceFetchError):
+        return exc
     name = type(exc).__name__.lower()
     if "timeout" in name:
         return SourceFetchError("timeout", str(exc)[:300] or name)
