@@ -102,7 +102,7 @@ def idmc_stub(monkeypatch):
 
 def test_flag_off_keeps_live_path(store, monkeypatch, hdx_stub):
     _seed("hdx_idps_total", "hdx", "2026-11-30")
-    monkeypatch.delenv("LOCAL_FIRST_TOOLS", raising=False)
+    monkeypatch.setenv("LOCAL_FIRST_TOOLS", "0")
     out = hdx_tools.hdx_get_idps.invoke({"country_code": "SDN"})
     assert hdx_stub.calls == ["idps"] and "served_from" not in out
 

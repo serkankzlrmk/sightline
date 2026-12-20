@@ -45,7 +45,8 @@ def _seed(indicator, age, *, source="hdx", country="SDN", value=1000.0, as_of="2
 
 def test_enabled_parsing(monkeypatch):
     for raw, tool, expected in [
-        ("", "hdx_get_idps", False),
+        ("", "hdx_get_idps", True),
+        ("false", "hdx_get_idps", False),
         ("off", "hdx_get_idps", False),
         ("0", "hdx_get_idps", False),
         ("ALL", "idmc_displacement", True),
@@ -57,9 +58,10 @@ def test_enabled_parsing(monkeypatch):
         assert local_first.enabled(tool) is expected
 
 
-def test_enabled_unset(monkeypatch):
+def test_enabled_unset_defaults_on(monkeypatch):
     monkeypatch.delenv("LOCAL_FIRST_TOOLS", raising=False)
-    assert local_first.enabled("hdx_get_idps") is False
+    assert local_first.enabled("hdx_get_idps") is True
+    assert local_first.enabled("search_sitreps") is False
 
 
 def test_resolve_local_fresh(store):
@@ -196,7 +198,7 @@ class _FrozenDatetime(datetime):
 def test_try_local_serves_and_respects_flag(store, monkeypatch):
     monkeypatch.setattr(local_first, "datetime", _FrozenDatetime)
     _seed("hdx_idps_total", timedelta(minutes=1), as_of="2026-12-08")
-    monkeypatch.delenv("LOCAL_FIRST_TOOLS", raising=False)
+    monkeypatch.setenv("LOCAL_FIRST_TOOLS", "0")
     assert local_first.try_local("hdx_get_idps", "hdx.idps", "SDN", detail_hint=True) is None
     monkeypatch.setenv("LOCAL_FIRST_TOOLS", "hdx_get_idps")
     out = json.loads(local_first.try_local("hdx_get_idps", "hdx.idps", "sdn", detail_hint=True))
@@ -231,7 +233,7 @@ def test_known_values_do_not_warn(monkeypatch, caplog):
 
 
 def test_unavailable_fallback_serves_stored_totals_even_with_flag_off(store, monkeypatch):
-    monkeypatch.delenv("LOCAL_FIRST_TOOLS", raising=False)
+    monkeypatch.setenv("LOCAL_FIRST_TOOLS", "0")
     _seed("hdx_idps_total", timedelta(minutes=1), as_of="2026-12-08")
     out = json.loads(local_first.unavailable_fallback("hdx_get_idps", {"country_code": "SDN"}))
     assert out["served_from"] in ("local", "local_stale") and out["points"]

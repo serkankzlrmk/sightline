@@ -18,6 +18,8 @@ os.environ.setdefault("DEV_AUTH_BYPASS", "true")
 # The shared upstream budget (datasources/budget.py) writes a state file next to
 # the indicator store; tests opt in explicitly (tests/test_upstream_budget.py).
 os.environ.setdefault("UPSTREAM_BUDGET_ENABLED", "0")
+# Tool tests exercise the live path unless they opt in to local-first serving.
+os.environ.setdefault("LOCAL_FIRST_TOOLS", "0")
 
 import pytest
 
