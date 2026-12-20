@@ -233,3 +233,35 @@ def test_single_graph_definition_and_lazy_singleton(monkeypatch):
         assert len(calls) == 2
     finally:
         ra.relief_agent.reset()
+
+
+class TestAdminOnlyTools:
+    """Tools that write to the corpus or the output folder are offered to admins only."""
+
+    WRITE_TOOLS = {
+        "ingest_report_from_api",
+        "ingest_reports_batch",
+        "convert_report_to_markdown",
+        "convert_report_to_json",
+        "convert_reports_batch",
+    }
+
+    def test_free_and_premium_users_cannot_write(self):
+        from agent.relief_agent import get_tools_for_mode
+
+        for role in ("free", "premium"):
+            names = {t.name for t in get_tools_for_mode(mode="analyst", role=role)}
+            assert not names & self.WRITE_TOOLS, (role, names & self.WRITE_TOOLS)
+
+    def test_admin_keeps_write_tools(self):
+        from agent.relief_agent import ADMIN_ONLY_TOOLS, all_tools, get_tools_for_mode
+
+        assert self.WRITE_TOOLS == set(ADMIN_ONLY_TOOLS)
+        registered = {t.name for t in all_tools}
+        names = {t.name for t in get_tools_for_mode(mode="analyst", role="admin")}
+        assert (self.WRITE_TOOLS & registered) <= names
+
+    def test_news_sources_is_not_offered(self):
+        from agent.relief_agent import all_tools
+
+        assert "news_sources" not in {t.name for t in all_tools}
