@@ -265,6 +265,49 @@ def _country_clause(countries: list[str]) -> tuple[str, list]:
     return " AND (" + " OR ".join(clauses) + ")", params
 
 
+def _fts_stages(query: str, *, widen: bool = True) -> list[tuple[str, str]]:
+    """Ordered (stage, FTS5 MATCH expression) pairs for a user query.
+
+    Neutralises FTS5 MATCH syntax: user text must never reach the index as
+    query operators — bare quotes, NOT/NEAR/column filters raise
+    "fts5: syntax error", which used to silently drop the query to the
+    LIKE fallback (a full-table scan) and let the caller's text act as
+    query syntax. Every token is quoted as an FTS5 phrase, so operators
+    become inert text. Multi-word semantics are preserved: plain tokens
+    keep the implicit AND of a bare MATCH query, and an explicit OR
+    between tokens stays an OR branch (SITREP bundle section search
+    relies on OR queries so one unmatched word cannot empty a section).
+    """
+    clauses: list[list[str]] = [[]]
+    for tok in query.split():
+        if tok.upper() == "OR" and clauses[-1]:
+            clauses.append([])  # start a new OR branch
+        elif tok and any(c.isalnum() for c in tok):  # punctuation-only -> empty phrase
+            clauses[-1].append(tok)
+    clauses = [toks for toks in clauses if toks]
+    branches = [" AND ".join(_phrase(t) for t in toks) for toks in clauses]
+    fts_query = " OR ".join(f"({b})" for b in branches) or '""'
+
+    # Widening for natural-language queries: an all-words AND over one chunk
+    # returns almost nothing for a long question. Only a plain query (one
+    # branch, no explicit OR, first page) is widened, and strict matches
+    # always come first: 1) every word, 2) every content word (stopwords
+    # dropped), 3) any content word, ranked by BM25 so chunks matching more
+    # words rank higher. Each item says which stage matched it.
+    stages: list[tuple[str, str]] = [("all_terms", fts_query)]
+    if widen and len(clauses) == 1:
+        content: list[str] = []
+        for tok in clauses[0]:
+            norm = _norm_token(tok)
+            if norm and norm not in _STOPWORDS and norm not in {_norm_token(c) for c in content}:
+                content.append(tok)
+        if content and len(content) < len(clauses[0]):
+            stages.append(("content_terms", " AND ".join(_phrase(t) for t in content)))
+        if len(content) > 1:
+            stages.append(("any_term", " OR ".join(_phrase(t) for t in content)))
+    return stages
+
+
 def search(
     query: str,
     *,
@@ -311,42 +354,7 @@ def search(
             filter_params.extend(filters.sources)
 
         mode = "fts"
-        # Neutralise FTS5 MATCH syntax: user text must never reach the index as
-        # query operators — bare quotes, NOT/NEAR/column filters raise
-        # "fts5: syntax error", which used to silently drop the query to the
-        # LIKE fallback (a full-table scan) and let the caller's text act as
-        # query syntax. Every token is quoted as an FTS5 phrase, so operators
-        # become inert text. Multi-word semantics are preserved: plain tokens
-        # keep the implicit AND of a bare MATCH query, and an explicit OR
-        # between tokens stays an OR branch (SITREP bundle section search
-        # relies on OR queries so one unmatched word cannot empty a section).
-        clauses: list[list[str]] = [[]]
-        for tok in query.split():
-            if tok.upper() == "OR" and clauses[-1]:
-                clauses.append([])  # start a new OR branch
-            elif tok and any(c.isalnum() for c in tok):  # punctuation-only -> empty phrase
-                clauses[-1].append(tok)
-        clauses = [toks for toks in clauses if toks]
-        branches = [" AND ".join(_phrase(t) for t in toks) for toks in clauses]
-        fts_query = " OR ".join(f"({b})" for b in branches) or '""'
-
-        # Widening for natural-language queries: an all-words AND over one chunk
-        # returns almost nothing for a long question. Only a plain query (one
-        # branch, no explicit OR, first page) is widened, and strict matches
-        # always come first: 1) every word, 2) every content word (stopwords
-        # dropped), 3) any content word, ranked by BM25 so chunks matching more
-        # words rank higher. Each item says which stage matched it.
-        stages: list[tuple[str, str]] = [("all_terms", fts_query)]
-        if len(clauses) == 1 and offset == 0:
-            content: list[str] = []
-            for tok in clauses[0]:
-                norm = _norm_token(tok)
-                if norm and norm not in _STOPWORDS and norm not in {_norm_token(c) for c in content}:
-                    content.append(tok)
-            if content and len(content) < len(clauses[0]):
-                stages.append(("content_terms", " AND ".join(_phrase(t) for t in content)))
-            if len(content) > 1:
-                stages.append(("any_term", " OR ".join(_phrase(t) for t in content)))
+        stages = _fts_stages(query, widen=(offset == 0))
 
         select_fts = f"""
                 SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content,
@@ -404,6 +412,7 @@ def search(
                     **cite,
                     "title": (row["title"] or "")[:300],
                     "report_id": row["report_id"],
+                    "chunk_id": row["chunk_id"],
                     "chunk_index": row["chunk_index"],
                     "countries": _json_list(row["countries"]),
                     "themes": _json_list(row["themes"]),

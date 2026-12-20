@@ -12,6 +12,7 @@ required_tools:
   - get_country_brief
   - search_evidence
   - get_report
+  - get_report_passages
   - check_ethics_guardrail
 ---
 
@@ -22,7 +23,7 @@ Use this workflow whenever interpreting food security reports, nutrition surveys
 ## 1. Mandatory Tool Sequence
 
 1. **Verify recency:** Call `get_index_status` to check corpus freshness.
-2. **Pull country context & reports:** Call `get_country_brief`, then `search_evidence` specifically for `"IPC"`, `"FEWS NET"`, `"CARI"`, `"GAM"`, `"acute food insecurity"`, and `"nutrition"` in the target country, and inspect full details with `get_report`.
+2. **Pull country context & reports:** Call `get_country_brief`, then `search_evidence` specifically for `"IPC"`, `"FEWS NET"`, `"CARI"`, `"GAM"`, `"acute food insecurity"`, and `"nutrition"` in the target country, and inspect full details with `get_report_passages`.
 3. **Load quantitative cutoffs on demand:** Call `get_skill("ipc-food-security-analysis", reference="ipc_v3_cutoffs.md")` (or `load_humanitarian_skill` in Chat) before interpreting FCS, rCSI, HHS, FIES, GAM, or CDR thresholds.
 4. **Run ethics check:** Always call `check_ethics_guardrail` before delivering the final output.
 

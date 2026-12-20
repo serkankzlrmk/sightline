@@ -117,7 +117,8 @@ search, every indicator row — through curated read-only tools:
 |---|---|
 `browse_corpus` | every report, newest first, with filters (country, publisher, theme, dates), pagination and corpus stats |
 `search_evidence` | every chunk (BM25 over 241k chunks) with citations |
-`get_report` | the full text of any report by id |
+`get_report` | metadata, URL and chunk count of one report by id |
+`get_report_passages` | the stored text of one report in order, or only the passages matching a query, with chunk ids for citation |
 `list_indicators` | every tiered indicator row (funding, IDPs, refugees, returnees) |
 `get_country_brief`, `get_funding_and_displacement`, `list_sitreps`, `get_sitrep` | country cards, indicator summaries, existing analyses |
 `build_sitrep_bundle` | the evidence bundle for a report, with visible pipeline steps |

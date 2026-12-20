@@ -120,6 +120,7 @@ def test_search_returns_cited_passages(corpus_db):
     assert item["source_name"] == "OCHA"
     assert item["url"].startswith("https://")
     assert item["report_id"] == 1
+    assert all(isinstance(i["chunk_id"], int) for i in result["items"])
     assert len(item["snippet"]) <= 400
 
 
