@@ -14,6 +14,7 @@ Usage:
 """
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -50,6 +51,8 @@ from .reliefweb_utils import (
     validate_date,
     validate_limit,
 )
+
+logger = logging.getLogger(__name__)
 
 # ========================================================================
 # LOCAL DB HELPERS — read from SQLite before hitting the external API
@@ -1303,6 +1306,109 @@ def convert_reports_batch(report_ids: list, output_dir: str = "output", format_t
 # ========================================================================
 
 
+def kb_backend() -> str:
+    """CHAT_KB_BACKEND: "fts" (default; full corpus, same index as MCP) or "chroma"."""
+    value = os.getenv("CHAT_KB_BACKEND", "fts").strip().lower()
+    return value if value in {"fts", "chroma"} else "fts"
+
+
+def _kb_visual_hits(query: str, n_results: int, country, source_org, report_ids: set) -> list:
+    """Page/chart caption hits from the vector store for reports already surfaced.
+
+    Visual captions exist only in Chroma; they are an optional extra on top of
+    the full-text results and never a reason to fail the search.
+    """
+    if not report_ids:
+        return []
+    try:
+        from .vector_store import CHROMA_DIR, VectorStore
+
+        vs = VectorStore(CHROMA_DIR)
+        hits = vs.search(query, n_results=n_results, country=country, source=source_org, modality="visual")
+    except Exception as exc:  # noqa: BLE001 — optional enrichment
+        logger.debug("visual caption search unavailable: %s", exc)
+        return []
+    return [v for v in hits if v.get("report_id") in report_ids][: max(1, n_results // 2)]
+
+
+def _search_knowledge_base_fts(query: str, n_results: int, country, source_org) -> str:
+    from sightline_read import corpus
+
+    filters = corpus.SearchFilters(
+        countries=[country] if country else None,
+        sources=[source_org] if source_org else None,
+    )
+    found = corpus.search(query, filters=filters, limit=max(1, min(int(n_results or 5), 10)))
+    index = found.get("index") or {}
+    if found.get("mode") == "unavailable" or (index and not index.get("chunks")):
+        return format_response(
+            {
+                "message": "Knowledge base is empty or unavailable. Use search_sitreps for live ReliefWeb results.",
+                "backend": "fts",
+                "text_results": [],
+                "visual_results": [],
+            }
+        )
+    text_results = []
+    for rank, item in enumerate(found.get("items") or [], start=1):
+        text_results.append(
+            {
+                "rank": rank,
+                "report_id": item.get("report_id"),
+                "title": item.get("title"),
+                "date": item.get("published_at"),
+                "source": item.get("source_name"),
+                "countries": item.get("countries"),
+                "url": item.get("url"),
+                "chunk_preview": item.get("snippet") or item.get("text") or "",
+                "match": item.get("match"),
+                "retrieved_at": item.get("retrieved_at"),
+            }
+        )
+    report_ids = {r["report_id"] for r in text_results if r.get("report_id")}
+    payload = {
+        "backend": "fts",
+        "total_chunks_in_db": index.get("chunks"),
+        "text_results": text_results,
+        "visual_results": _kb_visual_hits(query, n_results, country, source_org, report_ids),
+    }
+    if found.get("widened"):
+        payload["note"] = "Fewer passages matched every word; partial matches fill the list (see each match field)."
+    return format_response(payload)
+
+
+def _search_knowledge_base_chroma(query: str, n_results: int, country, source_org) -> str:
+    from .vector_store import CHROMA_DIR, VectorStore
+
+    vs = VectorStore(CHROMA_DIR)
+    stats = vs.get_stats()
+
+    if stats["total_chunks"] == 0:
+        return format_response(
+            {
+                "message": "Knowledge base is empty. Download some reports first.",
+                "backend": "chroma",
+                "text_results": [],
+                "visual_results": [],
+            }
+        )
+
+    text_results = vs.search(query, n_results=n_results, country=country, source=source_org)
+    # Also retrieve visual caption hits so the agent can cite pages/charts.
+    visual_results = vs.search(query, n_results=n_results, country=country, source=source_org, modality="visual")
+    # Prefer visual hits tied to reports already surfaced in text_results.
+    text_report_ids = {r.get("report_id") for r in text_results if r.get("report_id")}
+    visual_results = [v for v in visual_results if v.get("report_id") in text_report_ids][: max(1, n_results // 2)]
+    return format_response(
+        {
+            "backend": "chroma",
+            "total_chunks_in_db": stats["total_chunks"],
+            "text_results": text_results,
+            "visual_results": visual_results,
+        }
+    )
+
+
 @tool
 def search_knowledge_base(
     query: str,
@@ -1311,61 +1417,37 @@ def search_knowledge_base(
     source_org: str | None = None,
 ) -> str:
     """
-    Search the local vector knowledge base (ChromaDB) for relevant content
-    from previously downloaded reports using semantic similarity.
+    Search Sightline's local report corpus (every ingested ReliefWeb report from
+    the retention window) for relevant passages. Full-text BM25 search over the
+    same index the MCP server uses; long questions are widened to partial
+    matches when no passage contains every word.
 
     Use this BEFORE calling search_sitreps when the user asks a question
-    that might be answered from already-downloaded data.
+    that might be answered from already-ingested reports.
 
     Args:
-        query: Natural language question or topic (e.g., 'Sudan flooding health impact')
-        n_results: Number of relevant chunks to return (default 5)
-        country: Optional country filter — exact match on primary country
-                 (e.g., 'Sudan', 'Iran', 'Pakistan')
-        source_org: Optional source org filter (e.g., 'UNHCR', 'WHO', 'WFP')
+        query: Keywords or a short question (e.g., 'Sudan flooding health impact')
+        n_results: Number of passages to return (default 5, max 10)
+        country: Optional country filter (name or ISO3; aliases are matched,
+                 e.g., 'Syria', 'SYR', 'Türkiye')
+        source_org: Optional publishing organization (e.g., 'UNHCR', 'WHO', 'WFP')
 
     Returns:
-        JSON with two result groups:
-        - text_results: relevant text chunks from reports
-        - visual_results: page caption/description hits (page_number, visual_type,
-          asset_key) for reports that have been visually enriched
-        Each report's visual context is included when the user asks for details
-        about a specific report.
+        JSON with:
+        - text_results: passages with report_id, title, date, source, url and
+          chunk_preview (cite the url)
+        - visual_results: page caption hits (page_number, visual_type,
+          asset_key) for surfaced reports that have been visually enriched
 
     Examples:
         search_knowledge_base.invoke({"query": "health situation Sudan"})
         search_knowledge_base.invoke({"query": "displacement figures", "country": "Sudan"})
-        search_knowledge_base.invoke({"query": "what does the Venezuela earthquake report say", "source_org": "OCHA"})
+        search_knowledge_base.invoke({"query": "Venezuela earthquake", "source_org": "OCHA"})
     """
     try:
-        from .vector_store import CHROMA_DIR, VectorStore
-
-        vs = VectorStore(CHROMA_DIR)
-        stats = vs.get_stats()
-
-        if stats["total_chunks"] == 0:
-            return format_response(
-                {
-                    "message": "Knowledge base is empty. Download some reports first.",
-                    "text_results": [],
-                    "visual_results": [],
-                }
-            )
-
-        text_results = vs.search(query, n_results=n_results, country=country, source=source_org)
-        # Also retrieve visual caption hits so the agent can cite pages/charts.
-        visual_results = vs.search(query, n_results=n_results, country=country, source=source_org, modality="visual")
-        # Prefer visual hits tied to reports already surfaced in text_results.
-        text_report_ids = {r.get("report_id") for r in text_results if r.get("report_id")}
-        visual_results = [v for v in visual_results if v.get("report_id") in text_report_ids][: max(1, n_results // 2)]
-        return format_response(
-            {
-                "total_chunks_in_db": stats["total_chunks"],
-                "text_results": text_results,
-                "visual_results": visual_results,
-            }
-        )
-
+        if kb_backend() == "chroma":
+            return _search_knowledge_base_chroma(query, n_results, country, source_org)
+        return _search_knowledge_base_fts(query, n_results, country, source_org)
     except Exception as e:
         return format_error("SearchError", str(e))
 
