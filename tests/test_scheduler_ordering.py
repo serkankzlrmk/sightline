@@ -10,13 +10,10 @@ command from the script is executed.
 
 from __future__ import annotations
 
-import re
 import subprocess
 from pathlib import Path
 
 SCHEDULER = Path(__file__).resolve().parents[1] / "scripts" / "daily_scheduler.sh"
-SOURCES = ("fts", "hdx_funding", "hdx", "unhcr", "idmc", "dtm")
-SUNDAY_SOURCES = ("hdx", "unhcr", "idmc", "dtm")
 
 
 def _lines() -> list[str]:
@@ -34,15 +31,6 @@ def _index(lines: list[str], needle: str, start: int = 0) -> int:
     raise AssertionError(f"{needle!r} not found in {SCHEDULER.name}")
 
 
-def _source_index(lines: list[str], source: str) -> int:
-    """Line of `--source <source>` as a whole token (`hdx` must not match `hdx_funding`)."""
-    pattern = re.compile(rf"--source {re.escape(source)}(\s|$)")
-    for i, line in enumerate(lines):
-        if pattern.search(line):
-            return i
-    raise AssertionError(f"--source {source!r} not found in {SCHEDULER.name}")
-
-
 def _sunday_block(lines: list[str]) -> str:
     """The body of the Sunday-only ``if [ "$(date +%u)" = "7" ]`` block."""
     start = _index(lines, 'if [ "$(date +%u)" = "7" ]; then')
@@ -57,43 +45,49 @@ def test_scheduler_shell_syntax_is_valid():
     assert result.returncode == 0, result.stderr
 
 
-def test_weekly_quality_report_runs_after_every_sunday_source():
+def test_indicator_feeds_run_through_the_per_source_scheduler():
+    text = _text()
+    # No fixed per-source slots remain: the scheduler owns every indicator feed.
+    for source in ("fts", "hdx_funding", "hdx", "unhcr", "idmc", "dtm", "wfp_prices"):
+        assert f"--source {source}" not in text, f"{source} must be run by datasources.scheduler"
+    assert "datasources.ipc_hapi --refresh" not in text
+    # The daily cycle waits for the sync loop and runs anything still due.
+    assert "python -m datasources.scheduler run-due --wait || sync_rc=$?" in text
+
+
+def test_weekly_quality_report_runs_after_the_daily_sync_on_sundays():
     block = _sunday_block(_lines())
-    weekly = block.index("weekly_quality_report.py --write")
-    for source in SUNDAY_SOURCES:
-        assert block.index(f"--source {source}") < weekly, f"{source} must run before the weekly quality report"
-    # DTM is the last (slowest) source and specifically must precede the report.
-    assert block.index("--source dtm") < weekly
-    # And the report is not in the middle of the source list.
-    assert block.index("--source dtm") < block.index("--countries") < weekly
-
-
-def test_each_source_exit_code_is_captured():
-    lines = _lines()
-    text = "\n".join(lines)
-    assert text.startswith("#!/bin/sh\nset -eu")
-    for source in SOURCES:
-        idx = _source_index(lines, source)
-        window = "\n".join(lines[idx : idx + 3])
-        assert f"{source}_rc=0" in text, f"{source}: rc must be initialised to 0"
-        assert f"{source}_rc=$?" in window, f"{source}: exit code not captured"
-        # `|| true` hides the code and would defeat the ledger/quality signal.
-        assert "|| true" not in window, f"{source}: failures must not be swallowed with || true"
-    # The weekly report's own non-zero exit is captured too (non-fatal).
-    assert "weekly_rc=0" in text and "weekly_rc=$?" in text
+    assert "weekly_quality_report.py --write || weekly_rc=$?" in block
+    text = _text()
+    assert text.index("scheduler run-due --wait") < text.index("weekly_quality_report.py --write")
     assert "weekly_quality_report rc=$weekly_rc" in text
 
 
-def test_one_failed_source_cannot_abort_the_day():
+def test_sync_loop_runs_in_the_background_and_survives_failures():
+    text = _text()
+    assert "SYNC_INTERVAL_S=${SYNC_INTERVAL_S:-900}" in text
+    assert "''|*[!0-9]*) SYNC_INTERVAL_S=900 ;;" in text
+    loop = text.index("sync_loop() {")
+    main_loop = text.index("while :; do\n  today=$(date -u +%F)")
+    assert loop < main_loop
+    body = text[loop : text.index("\n}\n", loop)]
+    assert "python -m datasources.scheduler run-due || sync_rc=$?" in body
+    assert 'sleep "$SYNC_INTERVAL_S"' in body
+    assert "  sync_loop &\n" in text
+
+
+def test_daily_sync_failure_cannot_abort_the_day():
     lines = _lines()
-    for source in SOURCES:
-        idx = _source_index(lines, source)
-        command = "\n".join(lines[idx : idx + 3])
-        # Every source command must survive failure under `set -eu`.
-        assert "||" in command and f"{source}_rc=$?" in command, f"{source} is unguarded"
-    # The corpus ingest + purge steps still come after the source block.
     text = "\n".join(lines)
-    assert _index(lines, "--source fts") < _index(lines, "if python scripts/daily_ingest.py --no-purge; then")
+    assert text.startswith("#!/bin/sh\nset -eu")
+    assert "sync_rc=0" in text
+    assert (
+        "|| true" not in text[text.index("scheduler run-due --wait") - 80 : text.index("scheduler run-due --wait") + 80]
+    )
+    # The corpus ingest + purge steps still come after the indicator sync.
+    assert _index(lines, "scheduler run-due --wait") < _index(
+        lines, "if python scripts/daily_ingest.py --no-purge; then"
+    )
     assert "ingest_status=ok" in text
     assert "ingest_status=failed" in text
     assert "[daily] sleeping 300s before retry" in text

@@ -2,9 +2,9 @@
 set -eu
 
 # Run daily_ingest + daily visual enrichment once at 06:00 UTC, with catch-up,
-# plus an hourly live-hazards refresh loop (see hazards_loop) and extra
-# ReliefWeb-only corpus ingests at 12:05 and 18:05 UTC (see
-# reliefweb_extra_ingest_loop).
+# plus an hourly live-hazards refresh loop (see hazards_loop), a per-source
+# indicator sync loop (see sync_loop) and extra ReliefWeb-only corpus ingests at
+# 12:05 and 18:05 UTC (see reliefweb_extra_ingest_loop).
 #
 # A plain "sleep until tomorrow 06:00" loses today's run whenever the container
 # is recreated after 06:00 (frequent with deploys) or a few minutes before it.
@@ -50,6 +50,32 @@ hazards_loop() {
 if [ "$HAZARDS_REFRESH_INTERVAL_S" -gt 0 ]; then
   hazards_loop &
   echo "[hazards] hourly loop started (every ${HAZARDS_REFRESH_INTERVAL_S}s)"
+fi
+
+# Per-source indicator sync. datasources/scheduler.py decides from the run
+# ledger which feeds are due (FTS and HDX funding daily; HDX displacement,
+# UNHCR, IDMC, IOM DTM, IPC and WFP prices weekly) and retries a failed feed
+# with backoff instead of waiting for its next slot. SYNC_INTERVAL_S (default
+# 900) sets how often it checks; 0 disables the loop, and the daily cycle's own
+# run-due call below then remains the only trigger. A failing check is logged
+# and retried on the next tick; it never stops the loop.
+SYNC_INTERVAL_S=${SYNC_INTERVAL_S:-900}
+case "$SYNC_INTERVAL_S" in
+  ''|*[!0-9]*) SYNC_INTERVAL_S=900 ;;
+esac
+
+sync_loop() {
+  while :; do
+    sync_rc=0
+    python -m datasources.scheduler run-due || sync_rc=$?
+    echo "[sync] run-due rc=$sync_rc"
+    sleep "$SYNC_INTERVAL_S"
+  done
+}
+
+if [ "$SYNC_INTERVAL_S" -gt 0 ]; then
+  sync_loop &
+  echo "[sync] per-source indicator sync loop started (every ${SYNC_INTERVAL_S}s)"
 fi
 
 # Extra ReliefWeb corpus ingests during the day, on top of the full 06:00 cycle.
@@ -139,15 +165,14 @@ while :; do
     # Do NOT gate the downstream steps on the ingest exit code. Enrichment has
     # its own ingest-success gate (_ingest_succeeded_recently), and a single
     # flaky report previously aborted the whole day's digests via `set -e`/if.
-    # Tier-1 funding indicators (keyless OCHA FTS plans) — daily.
-    fts_rc=0
-    python -m datasources.ingest --source fts || fts_rc=$?
-    echo "[daily] fts rc=$fts_rc"
-    # Funds received per appeal (HDX HAPI, sourced from FTS): the "funded" side
-    # of the funding gap, which FTS's public API no longer serves — daily.
-    hdx_funding_rc=0
-    python -m datasources.ingest --source hdx_funding || hdx_funding_rc=$?
-    echo "[daily] hdx_funding rc=$hdx_funding_rc"
+    # Indicator feeds (FTS, HDX funding, HDX displacement, UNHCR, IDMC, IOM DTM,
+    # IPC, WFP prices) run on their own cadences through the run ledger
+    # (datasources/source_runs.py). The sync loop above normally runs them; this
+    # call waits for that loop and then runs anything still due, so the daily
+    # cycle and the weekly report below always see this cycle's outcomes.
+    sync_rc=0
+    python -m datasources.scheduler run-due --wait || sync_rc=$?
+    echo "[daily] indicator sync rc=$sync_rc"
     # Keyless live hazards (GDACS + NASA EONET + USGS) refresh on their own
     # hourly loop (hazards_loop below). Only when that loop is disabled
     # (HAZARDS_REFRESH_INTERVAL_S=0) do they fall back to this daily step.
@@ -156,35 +181,11 @@ while :; do
       python -m datasources.hazards --refresh || hazards_rc=$?
       echo "[daily] hazards rc=$hazards_rc"
     fi
-    # FTS run outcomes are recorded durably by the run ledger (datasources/source_runs.py).
 
-    # Displacement is slower and rate-limited: weekly, Sundays only. Each source
-    # captures its own exit code (`|| <name>_rc=$?` is `set -eu`-safe) so one
-    # failing source can never abort the others or the corpus ingest below.
+    # Weekly quality aggregation (Sundays), after the indicator sync above so
+    # the artefact reflects this week's source outcomes; a failed fetch gate is
+    # counted in its exit code but never aborts the day.
     if [ "$(date +%u)" = "7" ]; then
-      hdx_rc=0
-      python -m datasources.ingest --source hdx || hdx_rc=$?
-      echo "[daily] hdx rc=$hdx_rc"
-      unhcr_rc=0
-      python -m datasources.ingest --source unhcr || unhcr_rc=$?
-      echo "[daily] unhcr rc=$unhcr_rc"
-      idmc_rc=0
-      python -m datasources.ingest --source idmc || idmc_rc=$?
-      echo "[daily] idmc rc=$idmc_rc"
-      dtm_rc=0
-      python -m datasources.ingest --source dtm \
-        --countries "${DTM_INGEST_COUNTRIES:-AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN}" || dtm_rc=$?
-      echo "[daily] dtm rc=$dtm_rc"
-      wfp_rc=0
-      python -m datasources.ingest --source wfp_prices \
-        --countries "${WFP_PRICES_INGEST_COUNTRIES:-SDN,YEM,SOM,SSD,ETH,AFG,SYR,COD,NGA,HTI}" || wfp_rc=$?
-      echo "[daily] wfp_prices rc=$wfp_rc"
-      ipc_rc=0
-      python -m datasources.ipc_hapi --refresh || ipc_rc=$?
-      echo "[daily] ipc_hapi rc=$ipc_rc"
-      # Weekly quality aggregation runs AFTER the intended source runs so the
-      # artefact reflects this week's hdx/unhcr/idmc/dtm/wfp_prices outcomes; a failed
-      # fetch gate is counted in its exit code but never aborts the day.
       weekly_rc=0
       python scripts/weekly_quality_report.py --write || weekly_rc=$?
       echo "[daily] weekly_quality_report rc=$weekly_rc"

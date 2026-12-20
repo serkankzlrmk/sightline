@@ -1,0 +1,179 @@
+"""Per-source scheduler (datasources/scheduler.py): due logic, backoff and run-due."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from datasources import adapters, indicators, ingest, scheduler, source_runs
+from datasources.indicators import IndicatorPoint
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    db_path = tmp_path / "indicators.db"
+    monkeypatch.setenv("INDICATORS_DB_PATH", str(db_path))
+    monkeypatch.setenv("SOURCE_RUN_BACKOFF_BASE_SECONDS", "0")
+    monkeypatch.setenv("SOURCE_RUN_MAX_ATTEMPTS", "1")
+    monkeypatch.setenv("SYNC_LOCK_PATH", str(tmp_path / "sync.lock"))
+    monkeypatch.delenv("SYNC_DISABLED", raising=False)
+    indicators.configure(str(db_path))
+    yield
+    indicators.configure("")
+    indicators.reset_schema_cache()
+
+
+def _job(name="idmc"):
+    return next(job for job in scheduler.jobs() if job.name == name)
+
+
+def _point(code="SDN"):
+    return IndicatorPoint(
+        source="idmc",
+        indicator="idmc_idps_conflict",
+        country_iso3=code,
+        value=5.0,
+        unit="individuals",
+        as_of_date="2025-12-31",
+        reference_period_start="2025-01-01",
+        reference_period_end="2025-12-31",
+    )
+
+
+def test_never_run_feed_is_due():
+    state = scheduler.job_state(_job())
+    assert state["due"] is True
+    assert state["reason"] == "never run"
+
+
+def test_successful_feed_waits_for_its_cadence(monkeypatch):
+    monkeypatch.setattr(ingest, "idmc_displacement_points", lambda client=None: [_point()])
+    assert adapters.run_named("idmc")["status"] == "ok"
+    now = datetime.now(UTC)
+    assert scheduler.job_state(_job(), now)["due"] is False
+    # Weekly cadence with one hour of slack.
+    assert scheduler.job_state(_job(), now + timedelta(days=6, hours=23, minutes=5))["due"] is True
+
+
+def test_failed_feed_is_retried_with_exponential_backoff(monkeypatch):
+    monkeypatch.setattr(ingest, "idmc_displacement_points", lambda client=None: [])
+    adapters.run_named("idmc")
+    now = datetime.now(UTC)
+    first = scheduler.job_state(_job(), now)
+    assert first["consecutive_failures"] == 1
+    assert first["due"] is False
+    assert scheduler.job_state(_job(), now + timedelta(minutes=61))["due"] is True
+    adapters.run_named("idmc", force=True)
+    second = scheduler.job_state(_job(), datetime.now(UTC) + timedelta(minutes=61))
+    assert second["consecutive_failures"] == 2
+    assert second["due"] is False  # second retry waits two hours
+    assert scheduler.job_state(_job(), datetime.now(UTC) + timedelta(minutes=121))["due"] is True
+
+
+def test_backoff_is_capped_at_the_cadence(monkeypatch):
+    monkeypatch.setenv("SYNC_CADENCE_HOURS_IDMC", "2")
+    monkeypatch.setattr(ingest, "idmc_displacement_points", lambda client=None: [])
+    for _ in range(6):
+        adapters.run_named("idmc", force=True)
+    state = scheduler.job_state(_job(), datetime.now(UTC) + timedelta(hours=2, minutes=1))
+    assert state["consecutive_failures"] == 6
+    assert state["due"] is True
+
+
+def test_cadence_override_and_disable(monkeypatch):
+    monkeypatch.setenv("SYNC_CADENCE_HOURS_HDX", "72")
+    monkeypatch.setenv("SYNC_DISABLED", "dtm,ipc")
+    names = {job.name: job for job in scheduler.jobs()}
+    assert names["hdx"].cadence_h == 72
+    assert "dtm" not in names and "ipc" not in names
+
+
+def test_run_due_runs_only_due_feeds_and_reports_failures(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(
+        scheduler,
+        "jobs",
+        lambda: [
+            scheduler.Job("idmc", "idmc", "global", 168, lambda: calls.append("idmc") or {"status": "ok"}),
+            scheduler.Job(
+                "unhcr", "unhcr_population", "global", 168, lambda: calls.append("unhcr") or {"status": "failed"}
+            ),
+        ],
+    )
+    summary = scheduler.run_due()
+    assert calls == ["idmc", "unhcr"]
+    assert summary["status"] == "failed"
+    assert summary["failed"] == ["unhcr"]
+
+
+def test_run_due_dry_run_and_only(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(
+        scheduler,
+        "jobs",
+        lambda: [
+            scheduler.Job("idmc", "idmc", "global", 168, lambda: calls.append("idmc") or {"status": "ok"}),
+            scheduler.Job("ipc", "ipc_hapi", "global", 168, lambda: calls.append("ipc") or {"status": "ok"}),
+        ],
+    )
+    dry = scheduler.run_due(dry_run=True)
+    assert [item["name"] for item in dry["ran"]] == ["idmc", "ipc"]
+    assert calls == []
+    scheduler.run_due(only={"ipc"})
+    assert calls == ["ipc"]
+
+
+def test_a_crashing_job_does_not_stop_the_others(monkeypatch):
+    calls: list[str] = []
+
+    def boom():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(
+        scheduler,
+        "jobs",
+        lambda: [
+            scheduler.Job("idmc", "idmc", "global", 168, boom),
+            scheduler.Job("ipc", "ipc_hapi", "global", 168, lambda: calls.append("ipc") or {"status": "ok"}),
+        ],
+    )
+    summary = scheduler.run_due()
+    assert calls == ["ipc"]
+    assert summary["failed"] == ["idmc"]
+
+
+def test_max_runtime_skips_remaining_jobs(monkeypatch):
+    ticks = iter([0.0, 0.0, 0.0, 100.0, 100.0, 100.0])
+    monkeypatch.setattr(
+        scheduler,
+        "jobs",
+        lambda: [
+            scheduler.Job("idmc", "idmc", "global", 168, lambda: {"status": "ok"}),
+            scheduler.Job("ipc", "ipc_hapi", "global", 168, lambda: {"status": "ok"}),
+        ],
+    )
+    summary = scheduler.run_due(max_runtime_s=50, clock=lambda: next(ticks))
+    assert [item["name"] for item in summary["ran"]] == ["idmc"]
+    assert summary["skipped"] == ["ipc"]
+
+
+def test_second_scheduler_is_busy_without_wait(monkeypatch):
+    with scheduler._process_lock(scheduler.lock_path(), wait=False) as held:
+        assert held
+        assert scheduler.run_due()["status"] == "busy"
+
+
+def test_partial_run_with_rows_counts_as_success(monkeypatch):
+    begin = source_runs.begin_run("idmc", "global", "2026-12-20")
+    source_runs.record_page([_point()], run_key=begin["run_key"], attempt=begin["attempt"])
+    source_runs.finish_run(begin["run_key"], begin["attempt"], "partial", error_class="country_skipped")
+    state = scheduler.job_state(_job())
+    assert state["last_attempt_status"] == "partial_ok"
+    assert state["due"] is False
+
+
+def test_status_cli(capsys):
+    assert scheduler.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "fts" in out and "wfp_prices" in out
