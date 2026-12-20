@@ -403,6 +403,12 @@ else:
 _tool_groups.append(SQL_TOOLS)
 _tool_labels.append(f"{len(SQL_TOOLS)} SQL")
 
+# One tool per question for displacement and funding: get_displacement and
+# get_funding replace the per-source tools (which they call internally).
+from reliefweb_api.composite_tools import consolidate as _consolidate_tools
+
+_tool_groups, _tool_labels = _consolidate_tools(_tool_groups, _tool_labels)
+
 all_tools = []
 for group in _tool_groups:
     all_tools.extend(group)
