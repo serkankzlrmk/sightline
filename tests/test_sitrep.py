@@ -11,6 +11,8 @@ Verifies that:
 7. _safe_name and _filter_hash are deterministic
 """
 
+import importlib.util
+
 import pytest
 
 
@@ -95,6 +97,10 @@ class TestSITREPUtilityFunctions:
 # ── Test: SITREP API endpoints ────────────────────────────────────────────────
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("chromadb") is None,
+    reason="SITREP theme/country/chunk endpoints read the optional chromadb vector store",
+)
 class TestSITREPEndpoints:
     """Test SITREP API endpoint auth requirements."""
 

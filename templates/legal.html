@@ -26,22 +26,63 @@
   <main>
     <nav aria-label="Legal pages"><a href="/">Sightline</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
     <h1>{{ page_title }}</h1>
-    <p class="updated">Last updated: 28 November 2026</p>
+    <p class="updated">Last updated: {% if document == 'privacy' %}19 December 2026{% else %}28 November 2026{% endif %}</p>
 
     {% if document == 'privacy' %}
-      <p>This policy explains what Sightline processes when you browse public crisis information or use authenticated product features.</p>
+      <p>This policy explains what personal data Sightline processes when you browse public crisis information, use the web application, or connect an AI assistant (such as a ChatGPT or Claude connector) to Sightline. It covers the categories of data we collect, why we use them, who receives them, how long we keep them, and the controls available to you.</p>
 
       <h2>Information you provide</h2>
-      <p>When you sign in, Firebase Authentication processes your Google account identifier, email address, display name and profile image. Sightline stores the account identifier, role and service activity needed to provide chats, reports, proposals and rate limits.</p>
+      <p><strong>Account data.</strong> When you sign in, Firebase Authentication (Google) processes your Google account identifier, email address, display name and profile image. Sightline stores the account identifier, email address, role, sign-up source and first/last activity timestamps.</p>
+      <p><strong>Content you create.</strong> Chat messages you send in the Sightline web application, the assistant's answers, and the reports and proposals you generate are stored so that you can return to them. If assistant memory is in use, short facts distilled from your conversations are stored to personalise later answers.</p>
+      <p><strong>Contact and waitlist forms.</strong> If you submit a form, Sightline stores the email address, name and organisation you enter, the form you used, campaign parameters and your consent.</p>
 
       <h2>Your own AI key</h2>
       <p>If you connect a personal AI provider key (OpenRouter, OpenAI or Google AI Studio), Sightline stores it encrypted (AES-256-GCM) and uses it solely to send your chat and memory requests to the provider you selected. The key is validated with a minimal provider request when you save it, is never displayed back in full, and is deleted when you disconnect it. Usage under your key is billed by your provider under your own account and follows that provider's terms; as with any chat request, your message content is transmitted to the provider to generate responses.</p>
 
       <h2>Service and security data</h2>
-      <p>The service may process request timestamps, IP-based rate-limit counters, authentication events and technical logs to operate the platform, prevent abuse and investigate failures.</p>
+      <p>The service processes request timestamps, product usage events (for example "chat message sent"), per-account daily usage counters, a salted hash of the IP address for guest preview limits, authentication events, and error records in which account identifiers are pseudonymised. Chat telemetry records the model used, latency, token counts, tools invoked and any rating you give an answer.</p>
 
       <h2>AI assistant connections (MCP)</h2>
-      <p>You can connect an AI assistant that supports the Model Context Protocol (for example a Claude or ChatGPT connector) to read Sightline data. When you do, Sightline receives and logs the <strong>tool calls</strong> made through that connection — the tool name, the parameters (such as a country code or a truncated query length) and the result size — to enforce quotas, prevent abuse and understand which data is useful. Sightline does <strong>not</strong> receive your conversation with that assistant, your prompts, or the text the assistant writes. Access is read-only, you approve the connection on a consent screen, and you can disconnect it at any time in Settings.</p>
+      <p>You can connect an AI assistant that supports the Model Context Protocol (for example a Claude or ChatGPT connector) to read Sightline data. When you do, Sightline receives and logs the <strong>tool calls</strong> made through that connection — the tool name, an allowlisted summary of the parameters (such as a country code, or only the <em>length</em> of a search query, never its text) and the result size — to enforce quotas, prevent abuse and understand which data is useful. Sightline does <strong>not</strong> receive your conversation with that assistant, your prompts, or the text the assistant writes. Access is read-only, you approve the connection on a consent screen, and you can disconnect it at any time in Settings. Access tokens are stored only in hashed form.</p>
+
+      <h2>How we use personal data</h2>
+      <ul>
+        <li>To provide the service: sign-in, chats, reports, proposals, assistant connections and your saved history.</li>
+        <li>To run AI features: your chat messages are sent to the AI model provider that generates the answer.</li>
+        <li>To keep the service secure and fair: rate limits, quotas, abuse prevention and investigating failures.</li>
+        <li>To improve quality: aggregate usage, answer-quality telemetry and your optional ratings.</li>
+        <li>To respond to you: replying to forms and support requests you send.</li>
+      </ul>
+      <p>Sightline does not sell personal data and does not use it for advertising.</p>
+
+      <h2>Who receives personal data</h2>
+      <ul>
+        <li><strong>Authentication provider:</strong> Google (Firebase Authentication) for sign-in.</li>
+        <li><strong>AI model providers:</strong> the content of chat requests is sent to the model provider that answers them (by default through OpenRouter, or the provider of the key you connected). Their handling of that content is governed by their own terms and retention policies.</li>
+        <li><strong>Hosting and backup providers:</strong> the servers that run Sightline (Hetzner) and, where enabled, encrypted off-site backup storage (Cloudflare R2).</li>
+        <li><strong>Analytics provider:</strong> Google Analytics, only if you accept analytics cookies.</li>
+        <li><strong>Authorities:</strong> where disclosure is required by applicable law.</li>
+      </ul>
+      <p>The AI assistant you connect through MCP receives the Sightline data its tool calls request; that assistant is operated by its own provider under its own terms.</p>
+
+      <h2>How long we keep data</h2>
+      <ul>
+        <li><strong>Account data:</strong> while your account is active; deleted within 30 days of a verified deletion request.</li>
+        <li><strong>Chats, reports and proposals:</strong> until you delete them in the app or ask us to delete your account.</li>
+        <li><strong>Assistant memory:</strong> until you ask us to delete it or your account.</li>
+        <li><strong>Guest preview chats</strong> that are never linked to an account: {{ retention.guest_chats }} days.</li>
+        <li><strong>Connected AI keys:</strong> until you disconnect the key or delete your account.</li>
+        <li><strong>MCP connection tokens:</strong> access tokens expire after one hour and refresh tokens after 30 days; expired or revoked tokens are deleted within one day.</li>
+        <li><strong>MCP tool-call logs and daily quota counters:</strong> {{ retention.mcp_events }} days.</li>
+        <li><strong>Product usage events, usage counters and hashed guest IP data:</strong> {{ retention.events }} days.</li>
+        <li><strong>Chat telemetry and answer ratings:</strong> {{ retention.telemetry }} days.</li>
+        <li><strong>Error records:</strong> {{ retention.errors }} days.</li>
+        <li><strong>Administrator audit records:</strong> {{ retention.audit }} days.</li>
+        <li><strong>Contact and waitlist submissions:</strong> until you ask us to remove them, and at most {{ retention.leads }} days.</li>
+        <li><strong>Encrypted backups</strong> (where enabled): overwritten on a rolling basis within {{ retention.backups }} days, so deleted data disappears from backups within that period.</li>
+        <li><strong>Google Analytics data</strong> (only if accepted): no longer than 14 months, under the retention setting of Sightline's Analytics property.</li>
+      </ul>
+      <p>These periods are enforced by automated daily deletion jobs. We may keep specific records longer only where needed to investigate abuse or a security incident, or where the law requires it, and only for as long as that need lasts.</p>
 
       <h2>Analytics</h2>
       {% if analytics_enabled %}
@@ -53,11 +94,20 @@
       <h2>Humanitarian source data</h2>
       <p>Public crisis information is derived from external humanitarian sources such as ReliefWeb, HDX, GDACS and the World Bank. Source publishers retain responsibility for their original material.</p>
 
-      <h2>Your choices and requests</h2>
-      <p>You can decline optional Analytics, reopen your privacy choices below, and request access or deletion by contacting <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>. Some security and account records may be retained when necessary to protect the service or meet applicable obligations.</p>
+      <h2>Your choices and controls</h2>
+      <ul>
+        <li>Delete individual chats at any time in the app.</li>
+        <li>Disconnect a personal AI key in Settings; the key is deleted immediately.</li>
+        <li>Disconnect an AI assistant connection in Settings, or revoke it from the assistant; its tokens stop working immediately.</li>
+        <li>Decline or withdraw Analytics consent with the button below.</li>
+        <li>Request a copy of your data, its correction, or the deletion of your account and associated data by emailing <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>. We respond within 30 days.</li>
+      </ul>
       <div class="choice">
         <button type="button" data-privacy-choices>Review analytics choices</button>
       </div>
+
+      <h2>Changes and contact</h2>
+      <p>We will update the date at the top of this page when this policy changes. Questions about privacy can be sent to <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.</p>
     {% else %}
       <p>By accessing Sightline, you agree to these terms. If you do not agree, do not use the service.</p>
 

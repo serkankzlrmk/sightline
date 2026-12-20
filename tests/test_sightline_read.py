@@ -123,6 +123,48 @@ def test_search_returns_cited_passages(corpus_db):
     assert len(item["snippet"]) <= 400
 
 
+def test_search_widens_long_natural_language_questions(corpus_db):
+    # No single chunk holds every word of the question, so the strict AND finds nothing.
+    question = "What is the latest on cholera vaccination campaigns in Khartoum?"
+    result = corpus.search(question, limit=5)
+    assert result["items"], "a long question must not come back empty"
+    assert result["widened"] == ["any_term"]
+    matches = [item["match"] for item in result["items"]]
+    assert set(matches) == {"any_term"}
+    # Chunks that match more of the content words rank first.
+    assert result["items"][0]["report_id"] == 1
+
+
+def test_search_strict_matches_come_first_and_are_labelled(corpus_db):
+    result = corpus.search("cholera vaccination campaigns", limit=5)
+    assert result["items"][0]["match"] == "all_terms"
+    assert "vaccination" in result["items"][0]["snippet"]
+    # The page is then filled with partial matches, never duplicates.
+    chunk_keys = [(i["report_id"], i["chunk_index"]) for i in result["items"]]
+    assert len(chunk_keys) == len(set(chunk_keys))
+
+
+def test_search_drops_stopwords_before_widening_to_any_term(corpus_db):
+    result = corpus.search("cholera in Khartoum", limit=1)
+    assert [i["match"] for i in result["items"]] == ["all_terms"]
+    result = corpus.search("what about cholera in Khartoum", limit=5)
+    # "what"/"about"/"in" are not in the chunk; the content words are.
+    assert result["items"][0]["match"] == "content_terms"
+
+
+def test_search_full_page_of_strict_matches_is_not_widened(corpus_db):
+    result = corpus.search("cholera", limit=1)
+    assert "widened" not in result
+    assert result["items"][0]["match"] == "all_terms"
+
+
+def test_search_explicit_or_is_never_widened(corpus_db):
+    result = corpus.search("cholera OR nonexistentword", limit=10)
+    assert "widened" not in result
+    assert {i["match"] for i in result["items"]} == {"all_terms"}
+    assert all("holera" in i["snippet"] for i in result["items"])
+
+
 def test_search_snippet_is_capped(corpus_db):
     long_text = "cholera " * 300
     conn = sqlite3.connect(str(corpus_db))
@@ -341,6 +383,53 @@ def test_country_brief_rejects_unknown_iso3(monkeypatch):
     assert "unknown ISO3" in result["error"]
 
 
+@pytest.mark.parametrize(
+    ("given", "iso", "name"),
+    [
+        ("Sudan", "SDN", "Sudan"),
+        ("sudan", "SDN", "Sudan"),
+        ("  South   Sudan ", "SSD", "South Sudan"),
+        ("sdn", "SDN", "Sudan"),
+        ("Syrian Arab Republic", "SYR", None),
+        ("DRC", "COD", None),
+    ],
+)
+def test_country_brief_accepts_country_names(monkeypatch, given, iso, name):
+    from sightline_read import briefs
+
+    seen = {}
+
+    def fake_generate(country_name, force_hdx=False):
+        seen["name"] = country_name
+        return {"country": country_name, "summary": "fixture"}
+
+    monkeypatch.setattr("sitrep.country_summary.generate_country_summary", fake_generate)
+    monkeypatch.setattr("sightline_read.indicators.series", lambda q: {"points": [], "tier_note": ""})
+    monkeypatch.setattr("datasources.hazards.get_active_hazards", lambda **k: [])
+    briefs._CACHE.clear()
+    result = briefs.country_brief(given)
+    assert result["ok"] is True, result
+    assert result["country"] == iso
+    if name:
+        assert seen["name"] == name
+
+
+def test_country_brief_rejects_unknown_names_with_a_usable_hint(monkeypatch):
+    from sightline_read import briefs
+
+    monkeypatch.setattr(
+        "sitrep.country_summary.generate_country_summary",
+        lambda *a, **k: {"should": "not be called"},
+    )
+    briefs._CACHE.clear()
+    for given in ("Atlantis", ""):
+        result = briefs.country_brief(given)
+        assert result["ok"] is False
+        assert "ISO3 code (e.g. SDN)" in result["error"]
+        assert "country name (e.g. Sudan)" in result["error"]
+    assert "unknown country 'Atlantis'" in briefs.country_brief("Atlantis")["error"]
+
+
 def test_sitrep_list_ignores_raw_chunk_dumps(tmp_path, monkeypatch):
     """output/reports also holds multi-MB *_chunks_raw.json arrays; they must be
     ignored instead of crashing the listing (production failure 2026-12-02)."""
@@ -502,9 +591,11 @@ def test_country_brief_wraps_generator(monkeypatch):
     assert calls["n"] == 1  # cached
 
 
-def test_country_brief_validates_iso3():
-    assert briefs.country_brief("Sudan")["ok"] is False
-    assert "ISO3" in briefs.country_brief("Sudan")["error"]
+def test_country_brief_validates_country():
+    # Names are accepted now (see test_country_brief_accepts_country_names);
+    # input that is neither an ISO3 code nor a known name is still rejected.
+    assert briefs.country_brief("Narnia")["ok"] is False
+    assert "ISO3" in briefs.country_brief("Narnia")["error"]
 
 
 def test_country_brief_failure_is_structured(monkeypatch):
@@ -562,3 +653,29 @@ def test_cursor_roundtrip_and_garbage():
     assert response.decode_cursor(response.encode_cursor(42)) == 42
     assert response.decode_cursor("not-base64") == 0
     assert response.decode_cursor(None) == 0
+
+
+def test_series_points_carry_provenance(indicator_store):
+    for pt in indicators.series(indicators.SeriesQuery(country_iso3="SDN"))["points"]:
+        assert pt["source_url"].startswith("https://")
+        assert set(pt["reference_period"]) == {"start", "end"}
+        assert pt["fetched_at"] and pt["provenance_complete"] is True
+
+
+def test_series_falls_back_for_legacy_rows(indicator_store):
+    conn = indicator_store.connect()
+    try:
+        # Simulates a row written by an older (pre-provenance) image after the migration.
+        conn.execute(
+            "UPDATE indicator_points SET source_url='', reference_period_start='', "
+            "reference_period_end='', fetched_at='' WHERE source='fts'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    pts = indicators.series(indicators.SeriesQuery(country_iso3="SDN", indicators=("fts_requirements_revised",)))
+    (pt,) = pts["points"]
+    assert pt["provenance_complete"] is False
+    assert pt["source_url"] == "https://fts.unocha.org/"
+    assert pt["reference_period"] == {"start": "2026-12-31", "end": "2026-12-31"}
+    assert pt["fetched_at"]  # falls back to ingested_at

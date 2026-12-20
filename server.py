@@ -488,7 +488,7 @@ def add_security_headers(response):
 # Exempt: / (index), static files. The SITREP stream uses nonce auth + is
 # long-lived, so we exempt it too (it has its own auth gate).
 # NOTE: the authoritative exemption list lives inline in _apply_api_rate_limit
-# below (health, sitrep streams, public/map/country, admin, client-errors).
+# below (health, sitrep streams, public/map/country, admin, client-errors, status).
 
 
 @app.before_request
@@ -498,6 +498,7 @@ def _apply_api_rate_limit():
     if not path.startswith("/api/"):
         return None
     # Exempt: health (Docker healthcheck), stream (long-lived SSE), public endpoints,
+    # cached status endpoints (uptime monitors poll them),
     # and admin (auth-gated; the observability dashboard polls several endpoints
     # and would otherwise exhaust the per-IP 100/day API budget by itself).
     if (
@@ -508,6 +509,7 @@ def _apply_api_rate_limit():
         or path.startswith("/api/country/summaries")
         or path.startswith("/api/admin/")
         or path.startswith("/api/client-errors")
+        or path.startswith("/api/status/")
     ):
         return None
     ok, remaining = _check_api_rate_limit()

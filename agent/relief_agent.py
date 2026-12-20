@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sys
+import time
 from datetime import date as _date
 
 # ============================================================================
@@ -1110,11 +1111,20 @@ def build_agent(
                 )
                 continue
 
+            started = time.monotonic()
             observation = invoke_tool(fn, args, name)
+            duration_ms = int((time.monotonic() - started) * 1000)
             text = _truncate_tool_output(str(observation), max_output_chars)
             seen_calls[key] = text
             remaining -= 1
-            results.append(ToolMessage(content=text, tool_call_id=call_id, name=name))
+            # Tools in one step run one after another and stream out together when the
+            # step ends; carry each tool's own run time so the UI does not show the
+            # whole step's time on every tool.
+            results.append(
+                ToolMessage(
+                    content=text, tool_call_id=call_id, name=name, additional_kwargs={"duration_ms": duration_ms}
+                )
+            )
         return {"messages": results}
 
     builder = StateGraph(MessagesState)

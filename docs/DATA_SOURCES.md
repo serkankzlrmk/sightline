@@ -19,8 +19,8 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | Key | Label | Category | Auth | Rate limit | Feeds |
 |---|---|---|---|---|---|
 | `reliefweb` | ReliefWeb | corpus | `RELIEFWEB_APPNAME` | 1000 req/day | Report corpus (SQLite + chunks) — the ingestion channel; `reports.source` stores the publishing org |
-| `hdx` | HDX (HAPI) | statistics | `HDX_APP_IDENTIFIER` | 10 req/min | Refugees, IDPs, funding, conflict, food, risk. Indicator cache: `hdx_idps_total`, `hdx_refugees_hosted`, `hdx_refugees_origin`, `hdx_returnees_total` (tier_1 stock, weekly). Per-source freshness windows: FTS 45d, HDX/DTM 420d (`DQ_SOURCE_STALE_DAYS`). |
-| `wfp_vam` | WFP VAM (via HDX HAPI) | statistics | `HDX_APP_IDENTIFIER` | 10 req/min (HDX HAPI) | Staple commodity market prices (`wfp_price_<commodity>_<currency>_<unit>`, tier_1 index, median across reporting markets); direct WFP DataBridges OAuth2 optional |
+| `hdx` | HDX (HAPI) | statistics | `HDX_APP_IDENTIFIER` | 60 req/min client limit | Refugees, IDPs, funding, conflict, food, risk. Indicator cache: `hdx_idps_total`, `hdx_refugees_hosted`, `hdx_refugees_origin` (tier_1 stock, weekly); `hdx_returnees_total` (tier_1 **flow**: returns during the year, split by population group in meta; weekly); per-appeal `hdx_funding_required_usd`, `hdx_funding_received_usd`, `hdx_funding_gap_usd`, `hdx_funding_coverage_pct` (tier_1, `round` = appeal code, daily: the funded side FTS's public API no longer serves). Per-source freshness windows: FTS 45d, HDX/DTM 420d (`DQ_SOURCE_STALE_DAYS`). |
+| `wfp_vam` | WFP VAM (via HDX HAPI) | statistics | `HDX_APP_IDENTIFIER` | 60 req/min client limit (HDX HAPI) | Staple commodity market prices (`wfp_price_<commodity>_<currency>_<unit>`, tier_1 index, median across reporting markets); direct WFP DataBridges OAuth2 optional |
 | `calp_network` | CALP Network | reference | keyless | — (curated pack + ReliefWeb) | CVA Minimum Standards (2024), Glossary, MEB decision guidance (`skills/cva-targeting-market-rigor/references/`) |
 | `acled` | ACLED | statistics | `ACLED_EMAIL`+`ACLED_PASSWORD` | plan quota | Conflict events/fatalities |
 | `fts` | OCHA FTS | statistics | keyless | generous | Funding plans vs funded |
@@ -36,10 +36,34 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | `who_gho` | WHO Global Health Observatory | statistics | keyless | — (24 h cache) | Life expectancy, under-5 mortality, physicians |
 | `ifrc_go` | IFRC GO | statistics | keyless | — (30 min cache) | Emergency appeals, requested/funded amounts, beneficiaries |
 | `idmc` | IDMC GIDD | statistics | keyless | — (1 week cache) | IDPs and new displacements (conflict/disaster), official reference dataset |
+| `iom_dtm` | IOM DTM Data (MCP) | statistics | keyless (remote MCP) | — | Admin-2 IDP baseline (`dtm_idp_caseload`, tier_1 stock); rounds are never summed |
+| `ipc_hapi` | IPC (via HDX HAPI) | statistics | `HDX_APP_IDENTIFIER` | 60 req/min client limit (HDX HAPI) | IPC food-insecurity phase populations (tier_1 stock) from HDX HAPI; the direct `ipc` API stays declared |
 | `frankfurter` | Frankfurter FX | statistics | keyless | — (1 h cache) | ECB reference FX for MPCA/procurement; aggregated keyless fallback for currencies the ECB does not cover (SDG, SOS, AFN…), labelled tier_2 |
 | `eonet` | NASA EONET | context | keyless | — (15 min cache) | Satellite natural events — tier_3 early warning only |
 | `imf_datamapper` | IMF DataMapper | statistics | keyless | — (24 h cache) | GDP growth, GDP, inflation, population (projections separated); IMF's WAF requires a contact-URL bot user agent |
 
+
+## Freshness SLA
+
+Every locally stored source gets a freshness verdict from its **sync clock** (`fetched_at` for indicators and hazards, `ingested_at` for the ReliefWeb corpus), computed by `datasources/freshness.py`. The observation date (as-of / event / report date) is reported as `latest_observation` and never changes the status. TTLs live on `SourceSpec` (`freshness_ttl_s`, `hard_max_age_s`); `0/0` means the source is not tracked.
+
+| Source key | `freshness_ttl_s` | `hard_max_age_s` |
+|---|---|---|
+| `fts` | 86400 (24 h) | 259200 (72 h) |
+| `hdx`, `unhcr_population`, `idmc`, `iom_dtm`, `ipc_hapi` | 604800 (7 d) | 2592000 (30 d) |
+| `wfp_vam` | 604800 (7 d) | 1814400 (21 d) |
+| `gdacs`, `eonet` | 93600 (26 h) | 259200 (72 h) |
+| `reliefweb` | 93600 (26 h) | 259200 (72 h) |
+
+Statuses, in precedence order:
+
+1. `failing` - the run ledger's last attempt for the source was `failed` or `partial` (overrides age; `last_error_class` carries the class only).
+2. `never` - no fetch recorded (or an unparseable timestamp, or the store could not be read).
+3. `fresh` - `age_s < freshness_ttl_s`.
+4. `aging` - `age_s < hard_max_age_s`.
+5. `stale` - otherwise.
+
+Cadence note: live hazards (GDACS, NASA EONET, USGS, and NASA FIRMS when `FIRMS_MAP_KEY` is set) refresh hourly on their own loop in `scripts/daily_scheduler.sh` (`HAZARDS_REFRESH_INTERVAL_S`, default 3600; `0` moves the refresh back into the daily run). Their TTLs are 3 h fresh / 24 h hard max, so a stopped loop shows as `aging` within hours. ReliefWeb refreshes three times a day: in the 06:00 UTC daily cycle and in corpus-only runs at 12:05 and 18:05 UTC (`RELIEFWEB_EXTRA_INGEST_TIMES`); its TTLs stay 26 h / 72 h. Each hazard refresh is recorded per feed in the run ledger (scope `global`, one window per UTC hour): a fetch error is `failed` (so the feed reads `failing`), and zero events is `empty`, a successful check whose `last_success_at` keeps the feed fresh even though no rows are written.
 
 ## Declared sources (roadmap, not wired yet)
 
@@ -47,16 +71,12 @@ Declared in the registry so the admin view and docs show the target shape; each 
 
 | Key | Tier | Transport | Access |
 |---|---|---|---|
-| `iom_dtm` | tier_1_core | mcp | keyless (remote MCP) |
 | `unhcr_refugees_mcp` | tier_1_core | mcp | keyless (open-source MCP) |
 | `ipc` | tier_1_core | rest | `IPC_API_KEY` (application) |
 | `ucdp` | tier_1_core | rest | `UCDP_API_TOKEN` |
 | `copernicus_ems` | tier_1_core | rest | keyless |
-| `ifrc_go` | tier_1_core | rest | keyless |
-| `idmc` | tier_1_core | rest | keyless (HDX CSV) |
 | `acaps` | tier_2_context | rest | `ACAPS_API_KEY` |
 | `imf_portwatch` | tier_2_context | rest | keyless (ArcGIS) |
-| `who_gho` | tier_2_context | mcp | keyless (OData) |
 | `iati` | tier_2_context | rest | `IATI_API_KEY` |
 | `fewsnet` | tier_2_context | rest | `FEWSNET_TOKEN` |
 | `cloudflare_radar` | tier_3_telemetry | mcp | `CLOUDFLARE_RADAR_TOKEN` (CC BY-NC) |
@@ -143,7 +163,7 @@ scraping last (fragile and often disallowed).
 | **Geography & grain** | Country-level (`country_iso3`, e.g. `SDN`) median across reporting sub-national markets (`admin1`/`admin2`/`market_name` retained in `meta.markets`, `meta.markets_reporting`, `meta.observations`). |
 | **Series identity & tier** | `tier_1_core`, `measure_type="index"`, canonical key `wfp_price_<commodity>_<currency>_<unit>` (e.g. `wfp_price_sorghum_sdg_3_kg`). Currency and unit are part of the key so `SDG/KG`, `USD/KG`, `SDG/3 KG`, and `SDG/90 KG` never collide on `indicator_points.UNIQUE`. |
 | **Dates & pagination** | Readers follow HDX HAPI offsets in pages of 10,000 and keep all matching rows at the newest `reference_period_end`. A failed continuation leaves stored observations intact and marks the run partial (`period_start` and `period_end` stored in `meta`). |
-| **Cadence & budget** | Upstream WFP Market Monitor updates monthly; recommended scheduled ingest is **weekly** (not daily) respecting HDX HAPI's 10 req/min budget and 30s request timeout. Not enabled in the daily scheduler until weekly cadence is approved. |
+| **Cadence & budget** | Upstream WFP Market Monitor updates monthly; recommended scheduled ingest is **weekly** (not daily) within the HDX client's rate limit (`HDX_RATE_LIMIT_REQUESTS`, default 60/min) and 30s request timeout. Enabled weekly in `scripts/daily_scheduler.sh` (`--source wfp_prices`); reads are bounded by a 365-day `start_date` window and market-level rows are kept 12 months in `wfp_market_prices`. |
 | **Credentials & rollback** | Reuses `HDX_APP_IDENTIFIER` (no secrets logged). Missing credentials or upstream outage record `status="failed"` in A04 `source_runs` while preserving the **last good observation** with its original `as_of_date`. Rollback disables `wfp_prices` independently without affecting FTS/HDX/UNHCR. |
 | **Revision & missing data** | Corrected upstream prices update the matching `(source, indicator, country_iso3, as_of_date)` row idempotently; rows with `price is None` or `price <= 0` are skipped (never coerced to `0`). Legacy `wfp_price_<commodity>` rows are migrated by `reconcile_wfp_price_series()`. |
 | **Read paths & citation** | Internal Chat tool `hdx_get_wfp_food_prices` and indicator store reader `query_indicators` (both surface `period_start`, `period_end`, `currency`, `unit`, `aggregation`, `markets_reporting`, `markets`, `resource_hdx_id`, and resolvable `source_url`). |

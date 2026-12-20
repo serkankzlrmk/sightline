@@ -153,7 +153,9 @@ def test_registry_tiers_and_measures_are_valid():
     for expected in ("iom_dtm", "unhcr_refugees_mcp", "copernicus_ems", "ioda", "imf_portwatch"):
         assert expected in keys
     assert registry.get_source("iom_dtm").integrated is True
-    for declared in ("unhcr_refugees_mcp", "copernicus_ems", "ioda", "imf_portwatch"):
+    # Copernicus EMS activations are wired into the hourly hazard refresh.
+    assert registry.get_source("copernicus_ems").integrated is True
+    for declared in ("unhcr_refugees_mcp", "ioda", "imf_portwatch"):
         assert registry.get_source(declared).integrated is False
 
 
@@ -323,6 +325,9 @@ def test_indicator_summary_and_quality(ind):
             ),
             _point(
                 source="legacy_src",
+                # Not a registry source, so it needs its own citation URL
+                # (provenance contract, datasources/provenance.py).
+                source_url="https://example.org/legacy",
                 indicator="new_displacements",
                 measure_type="flow",
                 unit="individuals",

@@ -87,6 +87,19 @@ writes upsert, so re-ingesting a feed never duplicates rows.
 | `measure_type` | `stock` / `flow` / `index` / `signal` / `rate` |
 | `source_tier` | `tier_1_core` / `tier_2_context` / `tier_3_telemetry` |
 | `as_of_date`, `round`, `unit`, `value`, `value_text`, `meta` | observation date, survey round, unit, payload |
+| `source_url` | https citation URL (point-level, else the registry `citation_url`); never carries credentials |
+| `reference_period_start`, `reference_period_end` | YYYY-MM-DD validity window (defaults to `as_of_date`) |
+| `fetched_at` | ISO 8601 UTC, when the upstream last confirmed the value (sync/freshness clock) |
+| `ingested_at` | ISO timestamp of the local write |
+
+Migration v2 (`indicator_provenance`, `PRAGMA user_version=2`) adds the four
+provenance columns with `ALTER TABLE ... ADD COLUMN ... NOT NULL DEFAULT ''`
+and backfills them once: `fetched_at` from `ingested_at`, the reference period
+from `meta.period_start`/`period_end` (else `as_of_date`), and `source_url`
+from a safe `meta.source_url` (else the registry citation URL). It is additive:
+an older image can still read and write the table; rows it writes are filled
+on read and flagged `provenance_complete: false`. Rules:
+[DATA_INTEGRATION_PLAN.md §2](DATA_INTEGRATION_PLAN.md#2-mandatory-metadata-per-data-point).
 
 Indexes: `idx_ind_lookup(indicator, country_iso3, as_of_date DESC)`,
 `idx_ind_source`, `idx_ind_tier`, `idx_ind_country`.
@@ -104,10 +117,24 @@ this volume without revoking connections** — clients would have to re-authoriz
 
 ## Retention and backup
 
-### Corpus retention (90 days)
+### Corpus retention (180 days)
 
-`reports` and `chunks` are **purged after 90 days**: `PURGE_DAYS = 90`
-(`scripts/daily_ingest.py`), applied on `reports.date`. The daily ingest runs with
+**Ingest window and state.** The scheduled run lists reports by ReliefWeb
+posting time (`date.created`), not original date: from the high-water mark in
+`ingest_state` (`key = 'high_water_mark'`, end of the last successful window)
+minus a 2 h overlap, up to now, in ≤24 h slices. The mark only moves after the
+listing succeeds, so a missed or failed run is caught up by the next one. Reports
+whose ingest fails go to `ingest_failures` (`report_id`, `attempts`,
+`first_failed_at`, `last_failed_at`, `last_error`, `gave_up`) and are retried on
+later runs (at most every 6 h, `INGEST_MAX_ATTEMPTS` = 5, then `gave_up = 1`;
+`--retry-gave-up` re-arms them). `--backfill` walks the retention window by
+posting time with a saved cursor (`backfill_cursor`, `backfill_end`) and a
+per-run budget. Both tables are created on first use (`CREATE TABLE IF NOT
+EXISTS`, `reliefweb_api/ingest_state.py`).
+
+`reports` and `chunks` are **purged after 180 days**: `PURGE_DAYS =
+config.CORPUS_RETENTION_DAYS` (default 180, env `CORPUS_RETENTION_DAYS`;
+`scripts/daily_ingest.py`), applied on `reports.date`. The daily ingest runs with
 `--no-purge` and the scheduler then runs the purge as its own step —
 `python scripts/daily_ingest.py --purge-only` — followed by a
 `wal_checkpoint(TRUNCATE)` so freed pages reach the main file. The purge deletes
@@ -116,6 +143,18 @@ ChromaDB. There is no `VACUUM`: purged pages stay in the freelist (~34 MB measur
 on the 2026-12-05 artifact). `--purge-days` can override the window manually, but
 the scheduled default is fixed in code; changing the retention horizon is an
 owner decision that has not been made.
+
+### Indicator retention (12 months)
+
+`indicator_points` in `indicators.db` keeps a rolling **365-day window** on
+`as_of_date` (`INDICATOR_RETENTION_DAYS`, default 365; `0` disables). The
+scheduler runs `python -m datasources.indicators --purge` daily after the
+indicator sources. A point is deleted only when it is older than the cutoff
+**and** a newer point exists for the same source, indicator, country and admin
+area, so the latest reading of a slow-moving series (annual UNHCR or IDMC
+figures, for example) is always kept. `--dry-run` reports the count without
+deleting. WFP market prices have their own 365-day purge in
+`datasources/wfp_markets.py`.
 
 There is **no stored report body**. `chunks.content` is the only copy of the
 extracted text, and `reports.source_object_key` is NULL for every ingested row
@@ -193,6 +232,5 @@ PII, so the backup directory is root-only and offsite objects are encrypted.
   corpus Chroma collection neither grows nor shrinks reliably.
 - `errors.db` uses `ERRORS_RETENTION_DAYS=90`; its `prune()` runs opportunistically
   when the store is first used in a process, not on a schedule.
-- Raising/lowering the 90-day corpus window and the archival horizon are owner
-  decisions still pending; the current code only implements the 90-day hot
-  corpus.
+- The corpus window is 180 days (`CORPUS_RETENTION_DAYS`); the archival horizon
+  is not implemented.

@@ -7,6 +7,9 @@ touching the production vector store.
 
 import pytest
 
+# The vector store is optional (requirements-vector.txt); skip cleanly without it.
+pytest.importorskip("chromadb")
+
 
 class TestVectorStoreInit:
     def test_init_creates_collection(self, tmp_path):

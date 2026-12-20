@@ -240,6 +240,30 @@ def test_guardrail_enforces_famine_attribution_and_neutrality():
     assert any(f["rule"] == "non_neutral_language" for f in partisan["findings"])
 
 
+def test_guardrail_flags_terrorist_labels_in_the_writers_own_voice():
+    labelled = check_ethics_guardrail("Famine has been confirmed in Kadugli. The RSF terrorists blocked the convoy.")
+    neutral = [f for f in labelled["findings"] if f["rule"] == "non_neutral_language"]
+    assert [f["excerpt"] for f in neutral] == ["RSF terrorists"]
+    assert neutral[0]["severity"] == "warning"
+
+    for text in ("Terrorists attacked the market in Gao.", "A terror group claimed the attack."):
+        result = check_ethics_guardrail(text)
+        assert any(f["rule"] == "non_neutral_language" for f in result["findings"]), text
+
+
+def test_guardrail_allows_quoted_attributed_or_designated_terrorist_labels():
+    allowed = (
+        "Al-Shabaab, designated a terrorist organization by the United States, controls the area.",
+        'Residents said "the terrorists came at night".',
+        "The government described the RSF as terrorists.",
+        "Counter-terrorism legislation restricts aid to areas held by the group.",
+        "Armed men attacked the convoy near El Fasher.",
+    )
+    for text in allowed:
+        result = check_ethics_guardrail(text)
+        assert result["risk_level"] == "clear", (text, result["findings"])
+
+
 def test_guardrail_via_mcp_tool(mcp_app):
     res = _call_mcp_tool(
         mcp_app,
@@ -301,7 +325,7 @@ def test_wfp_food_prices_adapter_and_tool(monkeypatch):
     ]
 
     class _FakeHDX:
-        def get_food_prices_sync(self, location_code=None, limit=100):
+        def get_food_prices_sync(self, location_code=None, limit=100, **_kw):
             return SimpleNamespace(success=True, data=sample_rows)
 
     pts = wfp_food_price_points(countries=("SDN",), client=_FakeHDX())
@@ -314,6 +338,10 @@ def test_wfp_food_prices_adapter_and_tool(monkeypatch):
     assert by_ind["wfp_price_sorghum_sdg_kg"].unit == "SDG/KG"
     assert by_ind["wfp_price_sorghum_sdg_kg"].meta["markets_reporting"] == 2
     assert by_ind["wfp_price_sorghum_sdg_kg"].meta["aggregation"] == "median_across_markets"
+    sorghum = by_ind["wfp_price_sorghum_sdg_kg"]
+    assert sorghum.source_url == sorghum.meta["source_url"]
+    assert sorghum.reference_period_start == sorghum.meta["period_start"]
+    assert sorghum.reference_period_end == sorghum.meta["period_end"] == sorghum.as_of_date
 
     assert any(t.name == "hdx_get_wfp_food_prices" for t in hdx_tools.HDX_TOOLS)
     monkeypatch.setattr(hdx_tools, "get_hdx_client", lambda: _FakeHDX())
@@ -422,7 +450,7 @@ def test_wfp_price_series_identity_reverse_order_correction_and_reconcile(tmp_pa
             def __init__(self, rows):
                 self._rows = rows
 
-            def get_food_prices_sync(self, location_code=None, limit=10000):
+            def get_food_prices_sync(self, location_code=None, limit=10000, **_kw):
                 return SimpleNamespace(success=True, data=list(self._rows))
 
         # 1. Forward ingest
@@ -535,7 +563,7 @@ def test_wfp_prices_a04_ledger_replay_outage_and_last_good_observation(tmp_path,
         calls = {"n": 0}
 
         class _OkClient:
-            def get_food_prices_sync(self, location_code=None, limit=10000):
+            def get_food_prices_sync(self, location_code=None, limit=10000, **_kw):
                 calls["n"] += 1
                 return SimpleNamespace(success=True, status_code=200, data=rows)
 
@@ -559,7 +587,7 @@ def test_wfp_prices_a04_ledger_replay_outage_and_last_good_observation(tmp_path,
 
         # 3. Provider outage on next window fails loudly while preserving last good observations
         class _OutageClient:
-            def get_food_prices_sync(self, location_code=None, limit=10000):
+            def get_food_prices_sync(self, location_code=None, limit=10000, **_kw):
                 return SimpleNamespace(success=False, status_code=503, error="HTTP 503 Service Unavailable", data=None)
 
         r3 = run_wfp_prices_source(
@@ -610,7 +638,7 @@ def test_wfp_latest_period_spans_pages_and_partial_fetch_preserves_snapshot(tmp_
     fail_continuation = False
 
     class Paged:
-        def get_food_prices_sync(self, location_code, limit, offset=0):
+        def get_food_prices_sync(self, location_code, limit, offset=0, **_kw):
             assert location_code == "SDN"
             offsets.append(offset)
             if offset and fail_continuation:
@@ -629,27 +657,41 @@ def test_wfp_latest_period_spans_pages_and_partial_fetch_preserves_snapshot(tmp_
 
     indicators.configure(str(tmp_path / "prices.db"))
     try:
-        summary = read_chat()["series_summary"][0]
+        # Nothing ingested yet: the chat tool reads HDX live, across pages.
+        live = read_chat()
+        summary = live["series_summary"][0]
+        assert live["served_from"] == "live"
         assert offsets == [0, 2, 4]
         assert (summary["period_end"], summary["median_price"], summary["markets"]) == ("2026-11-01", 20, ["M1", "M2"])
+
+        # A live read that fails mid-way reports a partial error, never a half summary.
+        fail_continuation = True
+        error = read_chat()
+        assert error["error"] and error["details"]["partial"] and "series_summary" not in error
+        fail_continuation = False
+
         offsets.clear()
         run = ingest("2026-12-01")
         assert offsets == [0, 2, 4]
         assert (run["status"], run["rows_seen"], run["accepted"]) == ("ok", 4, 1)
+        assert run["market_rows_stored"] == 4
         saved = indicators.latest(country_iso3="SDN", source="wfp_vam")
         assert len(saved) == 1 and saved[0]["value"] == 20
         assert saved[0]["as_of_date"] == "2026-11-01"
 
+        # After the ingest the chat tool answers from our DB, even while HDX fails.
         fail_continuation = True
-        error = read_chat()
-        assert error["error"] and error["details"]["partial"] and "series_summary" not in error
+        offsets.clear()
+        local = read_chat()
+        assert offsets == []
+        assert local["served_from"] == "local" and local["local_fetched_at"]
+        assert local["series_summary"][0]["median_price"] == 20
         partial_run = ingest("2026-12-02")
         assert (partial_run["status"], partial_run["points"]) == ("partial", 0)
         assert indicators.latest(country_iso3="SDN", source="wfp_vam") == saved
 
         fail_continuation = False
         source[2] = dict(latest, market_name="M2", price=40, reference_period_end="2026-12-01")
-        assert read_chat()["latest_period_end"] == "2026-12-01"
         assert ingest("2026-12-02")["accepted"] == 1
     finally:
         indicators.configure("")

@@ -11,6 +11,12 @@ Checks:
 - nightly backup health from the artifact manifest written by
   ``scripts/backup_run.py``: missing/unreadable manifest, run status ``failed``,
   age above ``ALERT_BACKUP_MAX_AGE_HOURS`` (default 26) or a failed offsite copy
+- source freshness: a tier-1 source whose sync clock is past its hard max age
+  (age-based, any status, in ``datasources.freshness``)
+- ReliefWeb corpus ingest: the last run (``INGEST_STATUS_PATH``, written by
+  ``scripts/daily_ingest.py``) failed, is older than ``ALERT_INGEST_MAX_AGE_HOURS``
+  (default 30), or left far fewer reports in the DB than ReliefWeb listed for
+  its window (coverage below the run's ``min_coverage``)
 
 The backup rule reads ``BACKUP_MANIFEST_PATH`` (default
 ``/opt/reliefagent/backups/latest.json``). A missing manifest is an alert, not an
@@ -125,6 +131,54 @@ def _backup_alert(severity: str, title: str, detail: str) -> dict:
     return {"key": "backup", "severity": severity, "title": title, "detail": detail}
 
 
+def check_source_freshness(snapshot: dict) -> list[dict]:
+    """Return freshness alerts for a ``source_freshness`` snapshot (empty list = none).
+
+    Age-based: a ``tier_1_core`` source whose sync clock is at or past its hard
+    max alerts regardless of status (a ``failing`` source must not hide an old
+    one). The detail lists ``<source> <age>d (max <hard max>d)``, sorted by
+    source. A second ``source_freshness_blind`` alert fires when the check cannot
+    see the data stores (unavailable stores, or every tier-1 source reads ``never``).
+    """
+    alerts: list[dict] = []
+    sources = snapshot.get("sources", []) or []
+    tier1 = [e for e in sources if e.get("tier") == "tier_1_core"]
+    old = [
+        e
+        for e in tier1
+        if e.get("age_s") is not None and e.get("hard_max_age_s") is not None and e["age_s"] >= e["hard_max_age_s"]
+    ]
+    if old:
+        parts = [
+            f"{e['source']} {e['age_s'] / 86400:.1f}d (max {e['hard_max_age_s'] / 86400:.1f}d)"
+            for e in sorted(old, key=lambda e: e["source"])
+        ]
+        alerts.append(
+            {
+                "key": "source_freshness",
+                "severity": "warning",
+                "title": "Tier-1 source past hard max age",
+                "detail": ", ".join(parts),
+            }
+        )
+    blind_detail = ""
+    unavailable = snapshot.get("unavailable_stores") or []
+    if unavailable:
+        blind_detail = "unavailable stores: " + ", ".join(sorted(unavailable))
+    elif tier1 and all(e.get("status") == "never" for e in tier1):
+        blind_detail = "every tier-1 source reads never — check DB_PATH / INDICATORS_DB_PATH for the alert_check cron"
+    if blind_detail:
+        alerts.append(
+            {
+                "key": "source_freshness_blind",
+                "severity": "warning",
+                "title": "Source freshness check cannot see the data stores",
+                "detail": blind_detail,
+            }
+        )
+    return alerts
+
+
 def check_backup(manifest_path: str, max_age_hours: float) -> dict | None:
     """Return an alert for an unhealthy nightly backup manifest, or None.
 
@@ -217,6 +271,62 @@ def check_backup(manifest_path: str, max_age_hours: float) -> dict | None:
     else:
         title = "Offsite backup upload failed"
     return _backup_alert("critical" if critical else "warning", title, detail)
+
+
+DEFAULT_INGEST_MAX_AGE_HOURS = 30.0
+
+
+def ingest_max_age_hours() -> float:
+    try:
+        return float(_setting("ALERT_INGEST_MAX_AGE_HOURS", str(DEFAULT_INGEST_MAX_AGE_HOURS)))
+    except ValueError:
+        return DEFAULT_INGEST_MAX_AGE_HOURS
+
+
+def check_ingest(status: dict, max_age_hours: float, now: datetime | None = None) -> dict | None:
+    """Return an alert for an unhealthy corpus ingest status, or None.
+
+    ``status`` is ``read_ingest_status()``. An ``unknown`` status (no file) does
+    not alert: hosts that never run the ingest have no status file.
+    """
+    state = str(status.get("status") or "unknown")
+    if state == "unknown":
+        return None
+    window = f"{status.get('window_from') or status.get('target_date') or '?'} → {status.get('window_to') or '?'}"
+    finished = _parse_timestamp(status.get("completed_at") or status.get("started_at"))
+    age = ((now or datetime.now(UTC)) - finished).total_seconds() / 3600 if finished else None
+
+    if state == "failed":
+        return {
+            "key": "ingest",
+            "severity": "critical",
+            "title": "ReliefWeb ingest failed",
+            "detail": f"window {window}; error {status.get('error_type') or 'unknown'} — the next run catches up from the high-water mark",
+        }
+    if age is None or age > max_age_hours:
+        age_text = "unknown" if age is None else f"{age:.1f} h"
+        return {
+            "key": "ingest",
+            "severity": "critical",
+            "title": "ReliefWeb ingest stale",
+            "detail": f"last run finished {status.get('completed_at') or 'never'} (age {age_text}, limit {max_age_hours:g} h)",
+        }
+    coverage = status.get("coverage")
+    min_coverage = status.get("min_coverage")
+    listed = int(status.get("listed") or 0) - int(status.get("deferred") or 0)
+    if isinstance(coverage, (int, float)) and isinstance(min_coverage, (int, float)) and listed >= 20:
+        if coverage < min_coverage:
+            return {
+                "key": "ingest_shortfall",
+                "severity": "warning",
+                "title": "ReliefWeb ingest shortfall",
+                "detail": (
+                    f"only {coverage:.0%} of {listed} listed reports are in the DB for {window} "
+                    f"(threshold {min_coverage:.0%}); {status.get('errors', 0)} failed, "
+                    f"{status.get('pending_retries', 0)} queued for retry, {status.get('gave_up', 0)} gave up"
+                ),
+            }
+    return None
 
 
 def collect_metrics(minutes: int = 15) -> dict:
@@ -374,6 +484,33 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
         )
     if backup_alert:
         alerts.append(backup_alert)
+    try:
+        from datasources import freshness
+
+        freshness_alerts = check_source_freshness(freshness.source_freshness())
+    except Exception:  # the freshness rule must never take the other alerts down
+        freshness_alerts = [
+            {
+                "key": "source_freshness",
+                "severity": "warning",
+                "title": "Source freshness check error",
+                "detail": "the freshness snapshot could not be evaluated — inspect the alert_check output",
+            }
+        ]
+    alerts.extend(freshness_alerts)
+    try:
+        from reliefweb_api.ingest_status import read_ingest_status
+
+        ingest_alert = check_ingest(read_ingest_status(), ingest_max_age_hours())
+    except Exception:  # the ingest rule must never take the other alerts down
+        ingest_alert = {
+            "key": "ingest",
+            "severity": "warning",
+            "title": "Ingest check error",
+            "detail": "the ingest status could not be evaluated — inspect the alert_check output",
+        }
+    if ingest_alert:
+        alerts.append(ingest_alert)
     fired = []
     for alert in alerts:
         allowed = dry_run or error_tracking.alert_allowed(alert["key"], cooldown_seconds=config.ALERT_COOLDOWN_MIN * 60)
@@ -386,6 +523,8 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
         "metrics": metrics,
         "health": health,
         "backup": backup_alert,
+        "freshness": freshness_alerts,
+        "ingest": ingest_alert,
         "alerts": fired,
         "suppressed": len(alerts) - len(fired),
         "delivery": delivery,

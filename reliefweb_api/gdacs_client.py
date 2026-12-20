@@ -146,6 +146,12 @@ ALERT_LEVELS = {"Green", "Orange", "Red"}
 # ============================================================================
 
 
+# GDACS sits behind a WAF that rejects the default "python-httpx" agent
+# ("The requested URL was rejected"). Identify as a bot with a contact URL,
+# as the IMF client does.
+USER_AGENT = "SightlineBot/1.3 (+https://sightlinehumanitarian.com)"
+
+
 class GDACSClient:
     DEFAULT_BASE_URL = "https://www.gdacs.org/xml/rss.xml"
 
@@ -190,7 +196,7 @@ class GDACSClient:
 
     def _get_sync_client(self) -> httpx.Client:
         if self._sync_client is None or self._sync_client.is_closed:
-            self._sync_client = httpx.Client(timeout=self.timeout)
+            self._sync_client = httpx.Client(timeout=self.timeout, headers={"User-Agent": USER_AGENT})
         return self._sync_client
 
     def close(self) -> None:
@@ -332,10 +338,12 @@ class GDACSClient:
     # Core Fetch
     # =========================================================================
 
-    def _fetch_alerts(self) -> list[dict[str, Any]]:
-        """GDACS RSS feed'ini cekip parse eder. Cache'ler.
+    def fetch_alerts_strict(self) -> list[dict[str, Any]]:
+        """Fetch and parse the GDACS RSS feed, raising on network, HTTP or parse errors.
 
-        Network/XML hatasinda bos liste doner ve warning loglar.
+        Used by the scheduled hazard ingest, which must tell an unreachable
+        feed apart from a feed with no active alerts. Results are cached the
+        same way as ``_fetch_alerts``.
         """
         cache_key = "__all_alerts__"
         cached = self.cache.get(cache_key)
@@ -344,22 +352,30 @@ class GDACSClient:
             return cached
 
         self._check_rate_limit()
-
+        client = self._get_sync_client()
+        response = client.get(self.base_url)
+        response.raise_for_status()
         try:
-            client = self._get_sync_client()
-            response = client.get(self.base_url)
-            response.raise_for_status()
-            xml_text = response.text
+            root = ET.fromstring(response.text or "")
+        except ET.ParseError as exc:
+            raise ValueError(f"GDACS feed is not valid XML: {exc}") from exc
+        if root.find("channel") is None:
+            raise ValueError("GDACS feed has no <channel> element")
+        alerts = self._parse_rss(response.text)
+        if not alerts:
+            logger.warning("GDACS: parsed 0 alerts (feed may be empty)")
+        self.cache.set(cache_key, alerts)
+        self._last_alerts = alerts
+        self._last_fetch_ts = time.time()
+        return alerts
 
-            alerts = self._parse_rss(xml_text)
-            if not alerts:
-                logger.warning("GDACS: parsed 0 alerts (feed may be empty)")
+    def _fetch_alerts(self) -> list[dict[str, Any]]:
+        """GDACS RSS feed'ini cekip parse eder. Cache'ler.
 
-            self.cache.set(cache_key, alerts)
-            self._last_alerts = alerts
-            self._last_fetch_ts = time.time()
-            return alerts
-
+        Network/XML hatasinda bos liste doner ve warning loglar.
+        """
+        try:
+            return self.fetch_alerts_strict()
         except httpx.HTTPStatusError as e:
             logger.error(f"GDACS HTTP error: {e.response.status_code} - {e.response.text[:200]}")
             return []

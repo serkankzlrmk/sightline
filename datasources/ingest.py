@@ -8,6 +8,7 @@ them unit-testable without network access and lets the same code run locally
 
 Adapters in this file:
     fts_plan_points(year, client=None)      OCHA FTS funding requirements
+    hdx_funding_points(client=None)         appeal requirements vs. funds received (HDX HAPI)
     dtm_caseload_points(call_tool, iso3s)   IOM DTM IDP caseload (MCP)
 
 Honesty rules baked in (see docs/DATA_INTEGRATION_PLAN.md):
@@ -27,7 +28,7 @@ import time
 from datetime import UTC, datetime
 from functools import partial
 
-from datasources.indicators import IndicatorPoint
+from datasources.indicators import FLOW_RETURN_INDICATORS, IndicatorPoint
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,10 @@ def fts_points_and_rejects(
                     as_of_date=as_of,
                     round=round_value,
                     meta=meta,
+                    # Plan page when the id is known; otherwise the registry citation.
+                    source_url=f"https://fts.unocha.org/plans/{plan_id}/summary" if plan_id else "",
+                    reference_period_start=f"{year}-01-01",
+                    reference_period_end=period_end,
                 )
             )
         if plan_points == 0:
@@ -379,7 +384,10 @@ def unhcr_displacement_points(
     client=None,
     year_offset: int = 1,
 ) -> list[IndicatorPoint]:
-    """Official UNHCR displacement figures as tier_1 stock (keyless population API).
+    """Official UNHCR displacement figures as tier_1 points (keyless population API).
+
+    Populations (refugees, IDPs, stateless...) are end-of-year stocks; returned
+    refugees and returned IDPs are returns during the year, stored as `flow`.
 
     Pages through the newest year with data for each country. Fields stored:
     refugees, asylum-seekers, IDPs, returned refugees, returned IDPs, stateless
@@ -453,12 +461,17 @@ def unhcr_displacement_points(
                     source="unhcr_population",
                     indicator=indicator,
                     country_iso3=code,
-                    measure_type="stock",
+                    # Returns are counted within the year (flow); the rest are
+                    # end-of-year populations (stock).
+                    measure_type="flow" if indicator in FLOW_RETURN_INDICATORS else "stock",
                     value=value,
                     unit="individuals",
                     source_tier="tier_1_core",
                     as_of_date=f"{used_year}-12-31",
                     meta={"note": "UNHCR Refugee Data Finder (public population API)", "year": used_year},
+                    source_url=f"https://api.unhcr.org/population/v1/population/?year={used_year}&coo_iso={code}",
+                    reference_period_start=f"{used_year}-01-01",
+                    reference_period_end=f"{used_year}-12-31",
                 )
             )
     logger.info("UNHCR population: %d points for %d countries", len(points), len(countries))
@@ -519,6 +532,9 @@ def idmc_displacement_points(client=None) -> list[IndicatorPoint]:
                     source_tier="tier_1_core",
                     as_of_date=f"{year}-12-31" if year else "",
                     meta={"note": "IDMC GIDD curated annual figures", "year": year},
+                    # Dataset-level source: the registry citation_url is the citation.
+                    reference_period_start=f"{year}-01-01" if year else "",
+                    reference_period_end=f"{year}-12-31" if year else "",
                 )
             )
     logger.info("IDMC: %d points for %d countries", len(points), len(latest))
@@ -552,7 +568,52 @@ DEFAULT_HDX_COUNTRIES = (
 )
 
 
+_ALL_SLICE = ("all", "")
+
+
+def _is_all(value) -> bool:
+    return str(value if value is not None else "").strip().lower() in _ALL_SLICE
+
+
+def _non_overlapping_rows(rows: list[dict]) -> list[dict]:
+    """Keep one disaggregation level per population group, so nothing is counted twice.
+
+    HDX HAPI can publish a group's headline row (gender='all', age_range='all')
+    next to its gender and/or age breakdowns. Summing every row then counts the
+    same people two or three times. Per population group the coarsest level that
+    is present wins: the all/all total, else one breakdown axis, else the full
+    gender x age grid. A "group" is the population group within one
+    origin/asylum pair, so a total for one origin never hides another origin's
+    breakdown. Rows without demographic fields are a single level.
+    """
+    by_group: dict[tuple[str, str, str], list[dict]] = {}
+    for r in rows:
+        key = (
+            str(r.get("population_group") or ""),
+            str(r.get("origin_location_code") or ""),
+            str(r.get("asylum_location_code") or ""),
+        )
+        by_group.setdefault(key, []).append(r)
+    kept: list[dict] = []
+    for group_rows in by_group.values():
+        levels: dict[tuple[bool, bool], list[dict]] = {}
+        for r in group_rows:
+            levels.setdefault((_is_all(r.get("gender")), _is_all(r.get("age_range"))), []).append(r)
+        # Coarsest first: total, then age-only or gender-only breakdowns, then the full grid.
+        for level in ((True, True), (True, False), (False, True), (False, False)):
+            if level in levels:
+                kept.extend(levels[level])
+                break
+    return kept
+
+
 def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
+    """Compatibility wrapper around `_hdx_latest_breakdown` (date, total, rows)."""
+    latest, total, count, _by_group, _start = _hdx_latest_breakdown(call, code)
+    return (latest, total, count)
+
+
+def _hdx_latest_breakdown(call, code: str) -> tuple[str, float, int, dict[str, float], str]:
     """Newest-period total for one country filter from HDX HAPI.
 
     HDX HAPI caps a response at 10,000 rows and — in practice — its `offset`
@@ -562,19 +623,21 @@ def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
 
     Rows are demographic slices; the newest reference period is summed, country
     level only (admin1/admin2 breakdowns would double count).
+
+    Returns (period_end, total, rows, period_start); empty result ("", 0.0, 0, "").
     """
     result = call(code, limit=10000)
     if not getattr(result, "success", False):
-        return ("", 0.0, 0)
+        return ("", 0.0, 0, {}, "")
     data = result.data or []
     rows = data if isinstance(data, list) else data.get("data") or []
     rows = [r for r in rows if isinstance(r, dict)]
     if not rows:
-        return ("", 0.0, 0)
+        return ("", 0.0, 0, {}, "")
 
     latest = max((str(r.get("reference_period_end") or "")[:10] for r in rows), default="")
     if not latest:
-        return ("", 0.0, 0)
+        return ("", 0.0, 0, {}, "")
     # Country level only (admin1/admin2 breakdowns would double count). There
     # is no fallback to sub-national rows: a fallback that drops the
     # admin_level=0 filter silently switches to a different (incompatible)
@@ -586,7 +649,7 @@ def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
         and str(r.get("admin_level", "0")) in ("0", "", "None")
     ]
     if not scoped:
-        return ("", 0.0, 0)
+        return ("", 0.0, 0, {}, "")
     # One resource per (country, newest period): two resources covering the
     # same caseload would otherwise both be summed. Deterministically pick the
     # resource with the most rows; ties break on the resource id.
@@ -594,12 +657,18 @@ def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
     for r in scoped:
         by_resource.setdefault(str(r.get("resource_hdx_id") or ""), []).append(r)
     resource_id, chosen = min(by_resource.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    chosen = _non_overlapping_rows(chosen)
+    starts = sorted(str(r.get("reference_period_start") or "")[:10] for r in chosen if r.get("reference_period_start"))
+    period_start = starts[0] if starts else ""
     seen: set[tuple] = set()
     total = 0.0
     count = 0
+    by_group: dict[str, float] = {}
     for row in chosen:
         key = (
             row.get("population_group"),
+            row.get("origin_location_code"),
+            row.get("asylum_location_code"),
             row.get("gender"),
             row.get("age_range"),
             row.get("admin1_code"),
@@ -610,25 +679,49 @@ def _hdx_latest_totals(call, code: str) -> tuple[str, float, int]:
             continue
         seen.add(key)
         try:
-            total += float(row.get("population") or 0)
-            count += 1
+            value = float(row.get("population") or 0)
         except (TypeError, ValueError):
             continue
+        total += value
+        count += 1
+        group = str(row.get("population_group") or "")
+        if group:
+            by_group[group] = by_group.get(group, 0.0) + value
     logger.debug("HDX %s: resource %s contributes %d rows", latest, resource_id, count)
-    return (latest, total, count)
+    return (latest, total, count, by_group, period_start)
+
+
+def _wait_out_rate_limit(client) -> None:
+    """Make a batch HDX client wait for its rate-limit window instead of failing fast.
+
+    The client fails fast once a request would wait more than a few seconds.
+    Interactive callers want that; a batch over many countries does not: every
+    request past the limit came back as a silent failure. Only the client this
+    module built for a batch is changed, never an injected one.
+    """
+    client.max_rate_limit_wait = max(
+        float(getattr(client, "max_rate_limit_wait", 0) or 0),
+        float(getattr(client, "rate_limit_period", 60.0) or 60.0) + 5.0,
+    )
 
 
 def hdx_displacement_points(client=None, countries: tuple[str, ...] | None = None) -> list[IndicatorPoint]:
-    """Displacement population from HDX HAPI (UNHCR/IOM curated) as tier_1 stock.
+    """Displacement population from HDX HAPI (UNHCR/IOM curated) as tier_1 points.
 
-    Per country (curated list, env-tunable), three indicators in individuals:
-      hdx_idps_total        IDPs present in the country
-      hdx_refugees_hosted   refugees/persons of concern hosted by the country
-      hdx_refugees_origin   persons of concern originating from the country
-                            (fills gaps for hosts that do not report, e.g. UKR)
+    Per country (curated list, env-tunable), four indicators in individuals:
+      hdx_idps_total        IDPs present in the country (stock)
+      hdx_refugees_hosted   refugees/persons of concern hosted by the country (stock)
+      hdx_refugees_origin   persons of concern originating from the country (stock;
+                            fills gaps for hosts that do not report, e.g. UKR)
+      hdx_returnees_total   people who RETURNED during the reference period (flow).
+                            UNHCR returnee figures count returns within a year;
+                            they are not a population present at a date, so they
+                            are never labelled `stock` and never added to stocks.
+                            meta.by_population_group splits returned refugees from
+                            returned IDPs.
 
-    HDX HAPI returns demographic slices and paginates; the newest reference
-    period per country is summed (refugees + asylum-seekers groups).
+    HDX HAPI returns demographic slices; the newest reference period per country
+    is summed at one disaggregation level per group (`_non_overlapping_rows`).
     """
     if client is None:
         from reliefweb_api.hdx_client import HDXClient
@@ -638,58 +731,227 @@ def hdx_displacement_points(client=None, countries: tuple[str, ...] | None = Non
         except Exception as exc:  # noqa: BLE001 — missing key is a normal deployment state
             logger.warning("HDX client unavailable: %s", exc)
             return []
+        _wait_out_rate_limit(client)
 
     if countries is None:
         raw = os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES)
         countries = tuple(c.strip().upper() for c in raw.split(",") if c.strip())
 
     points: list[IndicatorPoint] = []
+    # (indicator, call, note, measure type, HAPI endpoint path, country filter parameter).
+    # The citation URL names the public endpoint + country filter only — never
+    # the app identifier (datasources/provenance.py rejects credential params).
     jobs = (
         (
             "hdx_idps_total",
             lambda c, **kw: client.get_idps_sync(location_code=c, **kw),
             "IDPs present",
+            "stock",
+            "idps",
+            "location_code",
         ),
         (
             "hdx_refugees_hosted",
             lambda c, **kw: client.get_refugees_sync(asylum_location_code=c, **kw),
             "refugees/persons of concern hosted",
+            "stock",
+            "refugees-persons-of-concern",
+            "asylum_location_code",
         ),
         (
             "hdx_refugees_origin",
             lambda c, **kw: client.get_refugees_sync(origin_location_code=c, **kw),
             "persons of concern originating from the country",
+            "stock",
+            "refugees-persons-of-concern",
+            "origin_location_code",
         ),
         (
             "hdx_returnees_total",
             lambda c, **kw: client.get_returnees_sync(origin_location_code=c, **kw),
-            "returnees whose origin is the country",
+            "people who returned to the country during the reference period "
+            "(annual flow, not a population present at a date)",
+            "flow",
+            "returnees",
+            "origin_location_code",
         ),
     )
     for code in countries:
-        for indicator, call, note in jobs:
-            latest, total, rows = _hdx_latest_totals(call, code)
+        for indicator, call, note, measure_type, endpoint, param in jobs:
+            latest, total, rows, by_group, period_start = _hdx_latest_breakdown(call, code)
             if not latest or total <= 0 or rows == 0:
                 continue
+            meta = {
+                "note": f"HDX HAPI {note}; newest period, one demographic level per group",
+                "confidence": "reported",
+                "rows": rows,
+            }
+            if by_group:
+                meta["by_population_group"] = by_group
+            if measure_type == "flow" and period_start:
+                meta["period_start"] = period_start
             points.append(
                 IndicatorPoint(
                     source="hdx",
                     indicator=indicator,
                     country_iso3=code,
-                    measure_type="stock",
+                    measure_type=measure_type,
                     value=total,
                     unit="individuals",
                     source_tier="tier_1_core",
                     as_of_date=latest,
-                    meta={
-                        "note": f"HDX HAPI {note}; newest period summed across demographic rows",
-                        "confidence": "reported",
-                        "rows": rows,
-                    },
+                    meta=meta,
+                    source_url=f"https://hapi.humdata.org/api/v2/affected-people/{endpoint}?{param}={code}",
+                    reference_period_start=period_start or latest,
+                    reference_period_end=latest,
                 )
             )
     logger.info("HDX displacement: %d points for %d countries", len(points), len(countries))
     return points
+
+
+# Appeal funding (requirements vs. funds received) from HDX HAPI. OCHA FTS
+# removed its public flow endpoint, so HAPI's coordination-context/funding
+# dataset (sourced from FTS) is the keyless route to the "funded" side.
+FUNDING_INDICATORS = (
+    "hdx_funding_required_usd",
+    "hdx_funding_received_usd",
+    "hdx_funding_gap_usd",
+    "hdx_funding_coverage_pct",
+)
+
+
+def hdx_funding_points(
+    client=None,
+    countries: tuple[str, ...] | None = None,
+    anchor_date: str | None = None,
+) -> list[IndicatorPoint]:
+    """Per-appeal funding for the newest plan year, as tier_1 points.
+
+    One set of points per appeal (round = appeal code), never summed across
+    appeals: a country can have an HRP, a flash appeal and a regional refugee
+    plan whose amounts overlap. For each appeal:
+
+      hdx_funding_required_usd   requirements (flow, USD)
+      hdx_funding_received_usd   funds received to date (flow, USD)
+      hdx_funding_gap_usd        required - received, floored at 0 (flow, USD)
+      hdx_funding_coverage_pct   received / required x 100 (rate, percent)
+
+    The as-of date is the ingest date capped at the plan period end: funding is
+    "received to date", and a plan's period end (often 31 December) lies in the
+    future while the plan runs.
+    """
+    if client is None:
+        from reliefweb_api.hdx_client import HDXClient
+
+        try:
+            client = HDXClient.from_env()
+        except Exception as exc:  # noqa: BLE001 — missing key is a normal deployment state
+            logger.warning("HDX client unavailable: %s", exc)
+            return []
+        _wait_out_rate_limit(client)
+
+    if countries is None:
+        raw = os.getenv("HDX_FUNDING_COUNTRIES", os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES))
+        countries = tuple(c.strip().upper() for c in raw.split(",") if c.strip())
+    anchor = anchor_date or datetime.now(UTC).date().isoformat()
+
+    points: list[IndicatorPoint] = []
+    skipped: dict[str, str] = {}
+    for code in countries:
+        result = client.get_funding_sync(location_code=code, limit=1000)
+        if not getattr(result, "success", False):
+            skipped[code] = f"request failed: {getattr(result, 'error', '') or 'no error text'}"
+            logger.warning("HDX funding %s: %s", code, skipped[code])
+            continue
+        data = result.data or []
+        rows = data if isinstance(data, list) else data.get("data") or []
+        rows = [r for r in rows if isinstance(r, dict)]
+        if not rows:
+            skipped[code] = "no funding rows returned"
+            logger.info("HDX funding %s: %s", code, skipped[code])
+            continue
+        with_requirements = [r for r in rows if _as_float(r.get("requirements_usd"))]
+        if not with_requirements:
+            skipped[code] = f"{len(rows)} rows, none with requirements_usd"
+            logger.warning("HDX funding %s: %s", code, skipped[code])
+            continue
+        rows = with_requirements
+        # A null reference_period_end (allowed by HAPI) on every row used to
+        # drop the whole country; _plan_year falls back to the period start.
+        newest_year = max(_plan_year(r) for r in rows)
+        if not newest_year:
+            skipped[code] = f"{len(rows)} rows, none with a reference period"
+            logger.warning("HDX funding %s: %s", code, skipped[code])
+            continue
+        by_appeal: dict[str, dict] = {}
+        for r in rows:
+            if _plan_year(r) != newest_year:
+                continue
+            appeal = str(r.get("appeal_code") or "").strip()
+            if not appeal:
+                continue
+            prev = by_appeal.get(appeal)
+            # Duplicate rows for one appeal: keep the one with the most funding reported.
+            if prev is None or (_as_float(r.get("funding_usd")) or 0) > (_as_float(prev.get("funding_usd")) or 0):
+                by_appeal[appeal] = r
+        for appeal, r in sorted(by_appeal.items()):
+            required = _as_float(r.get("requirements_usd")) or 0.0
+            if required <= 0:
+                continue
+            received = max(0.0, _as_float(r.get("funding_usd")) or 0.0)
+            period_end = str(r.get("reference_period_end") or "")[:10] or f"{newest_year}-12-31"
+            as_of = min(anchor, period_end)
+            meta = {
+                "appeal_code": appeal,
+                "appeal_name": r.get("appeal_name") or "",
+                "appeal_type": r.get("appeal_type") or "",
+                "period_start": str(r.get("reference_period_start") or "")[:10],
+                "period_end": period_end,
+                "note": "HDX HAPI coordination-context/funding (source: OCHA FTS); received = funds to date",
+            }
+            values = (
+                ("hdx_funding_required_usd", required, "USD", "flow"),
+                ("hdx_funding_received_usd", received, "USD", "flow"),
+                ("hdx_funding_gap_usd", max(0.0, required - received), "USD", "flow"),
+                ("hdx_funding_coverage_pct", round(received / required * 100, 1), "percent", "rate"),
+            )
+            for indicator, value, unit, measure_type in values:
+                points.append(
+                    IndicatorPoint(
+                        source="hdx",
+                        indicator=indicator,
+                        country_iso3=code,
+                        measure_type=measure_type,
+                        value=value,
+                        unit=unit,
+                        source_tier="tier_1_core",
+                        as_of_date=as_of,
+                        round=appeal,
+                        meta=meta,
+                    )
+                )
+    logger.info(
+        "HDX funding: %d points for %d countries (%d skipped%s)",
+        len(points),
+        len(countries),
+        len(skipped),
+        ": " + "; ".join(f"{c} {why}" for c, why in sorted(skipped.items())) if skipped else "",
+    )
+    return points
+
+
+def _plan_year(row: dict) -> str:
+    """Plan year of a HAPI funding row: period end, else period start ("" if neither).
+
+    The end year keeps a running multi-year plan current; the start is the
+    fallback because HAPI declares reference_period_end nullable.
+    """
+    for key in ("reference_period_end", "reference_period_start"):
+        year = str(row.get(key) or "")[:4]
+        if year.isdigit():
+            return year
+    return ""
 
 
 def _slugify_commodity(name: str) -> str:
@@ -800,14 +1062,16 @@ def wfp_food_price_points(
         except Exception as exc:  # noqa: BLE001 — missing key is a normal deployment state
             logger.warning("HDX client unavailable for WFP food prices: %s", exc)
             return []
+        _wait_out_rate_limit(client)
 
     if countries is None:
         raw = os.getenv("HDX_DISPLACEMENT_COUNTRIES", DEFAULT_HDX_COUNTRIES)
         countries = tuple(c.strip().upper() for c in raw.split(",") if c.strip())
 
+    start = wfp_prices.window_start(wfp_prices.INGEST_WINDOW_DAYS)
     points: list[IndicatorPoint] = []
     for code in countries:
-        period = wfp_prices.latest_period(partial(wfp_prices.fetch_page, client, code))
+        period = wfp_prices.latest_period(partial(wfp_prices.fetch_page, client, code, start_date=start))
         if period["ok"]:
             points.extend(_wfp_period_points(code, period["data"], max_commodities))
         else:
@@ -886,6 +1150,9 @@ def _wfp_period_points(code: str, rows: list[dict], max_commodities: int) -> lis
                     "source_url": source_url,
                     "note": "WFP VAM Market Monitor median price via HDX HAPI",
                 },
+                source_url=source_url,
+                reference_period_start=starts[0] if starts else latest,
+                reference_period_end=latest,
             )
         )
     return points
@@ -908,7 +1175,7 @@ def run_wfp_prices_source(
     series reconciliation, and preservation of the last good observation on
     provider outage or missing credentials.
     """
-    from datasources import source_runs
+    from datasources import source_runs, wfp_markets
     from reliefweb_api import wfp_prices
 
     if countries is None:
@@ -917,6 +1184,7 @@ def run_wfp_prices_source(
     else:
         countries = tuple(c.strip().upper() for c in countries if c and c.strip())
 
+    start_date = wfp_prices.window_start(wfp_prices.INGEST_WINDOW_DAYS)
     window = scheduled_for or datetime.now(UTC).date().isoformat()
     scope = f"countries={','.join(sorted(countries))[:120]}" if countries else "countries=default"
     state = source_runs.source_state("wfp_vam", scope) or {}
@@ -980,6 +1248,7 @@ def run_wfp_prices_source(
                     f"HDX client unavailable (set HDX_APP_IDENTIFIER): {exc}",
                     retryable=False,
                 ) from exc
+            _wait_out_rate_limit(client)
 
         reconcile_wfp_price_series()
 
@@ -993,7 +1262,9 @@ def run_wfp_prices_source(
             nonlocal used_attempts, incomplete
             try:
                 page, attempts = source_runs.call_with_retries(
-                    lambda: wfp_prices.fetch_page(client, code, offset), attempts=max_attempts, sleep=sleep
+                    lambda: wfp_prices.fetch_page(client, code, offset, start_date=start_date),
+                    attempts=max_attempts,
+                    sleep=sleep,
                 )
             except source_runs.SourceFetchError:
                 incomplete = offset > 0 or rows_seen > 0
@@ -1001,12 +1272,33 @@ def run_wfp_prices_source(
             used_attempts += attempts
             return page
 
+        market_rows_stored = 0
+        # One country's upstream failure (e.g. an HDX 500 on a malformed row) must not
+        # abort the others: record it, keep going, and mark the run partial.
+        failed: dict[str, source_runs.SourceFetchError] = {}
         for code in countries:
-            period = wfp_prices.latest_period(partial(read_page, code))
-            rows_seen += period["rows_seen"]
-            last_status_code = period["status_code"]
-            period_hashes[code] = source_runs.payload_sha256(period["data"])
-            all_points.extend(_wfp_period_points(code, period["data"], max_commodities))
+            try:
+                window_rows = wfp_prices.all_rows(partial(read_page, code))
+                if not window_rows["ok"]:
+                    raise source_runs.SourceFetchError(
+                        window_rows.get("error_class", "network"),
+                        f"WFP prices for {code}: {window_rows.get('error', '')}",
+                        retryable=False,
+                    )
+            except source_runs.SourceFetchError as exc:
+                logger.warning("WFP prices skipped %s: %s", code, exc.detail)
+                failed[code] = exc
+                continue
+            rows_seen += window_rows["rows_seen"]
+            last_status_code = window_rows["status_code"]
+            latest = wfp_prices.latest_rows(window_rows["data"])
+            period_hashes[code] = source_runs.payload_sha256(latest)
+            all_points.extend(_wfp_period_points(code, latest, max_commodities))
+            # Market-level rows for the chat tool's local-first read (12-month window).
+            market_rows_stored += wfp_markets.replace_country(code, window_rows["data"])
+        if failed and len(failed) == len(countries):
+            raise next(reversed(failed.values()))
+        wfp_markets.purge()
 
         page_sha = source_runs.payload_sha256(period_hashes)
         cursor_after = json.dumps(
@@ -1031,18 +1323,24 @@ def run_wfp_prices_source(
         )
         collision_count = int(counts.get("collisions", 0))
         rejected_count = int(counts.get("rejected", 0))
-        if rows_seen == 0:
+        if failed:
+            status = source_runs.STATUS_PARTIAL
+        elif rows_seen == 0:
             status = source_runs.STATUS_EMPTY
         elif not all_points or collision_count or rejected_count:
             status = source_runs.STATUS_PARTIAL
         else:
             status = source_runs.STATUS_OK
         error_class = "identity_collision" if collision_count else ("validation" if rejected_count else "")
+        if failed and not error_class:
+            error_class = "country_skipped"
+        failed_detail = "; ".join(f"{code}: {exc.error_class}" for code, exc in failed.items())
         finished = source_runs.finish_run(
             run_key,
             attempt,
             status,
             error_class=error_class,
+            error_detail=f"countries failed: {failed_detail}" if failed else "",
             upstream_status=last_status_code,
             pages=1,
         )
@@ -1057,6 +1355,8 @@ def run_wfp_prices_source(
             "rows_seen": rows_seen,
             "status_code": last_status_code,
             "retry_attempts": used_attempts,
+            "market_rows_stored": market_rows_stored,
+            "failed_countries": sorted(failed),
             "cursor_after": cursor_after,
             **{key: counts[key] for key in ("accepted", "rejected", "duplicates", "corrected", "collisions")},
         }
@@ -1134,6 +1434,9 @@ def dtm_caseload_points(call_tool, iso3s: list[str], as_of_date: str) -> list[In
                 as_of_date=as_of,
                 round=str(round_id or ""),
                 meta={"tool": "get_current_caseload"},
+                # Remote-MCP source without a record URL: registry citation_url applies.
+                reference_period_start=as_of,
+                reference_period_end=as_of,
             )
         )
     logger.info("DTM: %d caseload points", len(points))
@@ -1290,7 +1593,9 @@ def main(argv: list[str] | None = None) -> int:
     from datasources.indicators import store_points
 
     parser = argparse.ArgumentParser(description="Ingest tiered indicators")
-    parser.add_argument("--source", required=True, choices=["fts", "dtm", "hdx", "unhcr", "idmc", "wfp_prices"])
+    parser.add_argument(
+        "--source", required=True, choices=["fts", "dtm", "hdx", "hdx_funding", "unhcr", "idmc", "wfp_prices"]
+    )
     parser.add_argument("--year", type=int, default=None)
     parser.add_argument("--countries", default="", help="comma-separated ISO3 for dtm")
     parser.add_argument("--as-of", default="", help="YYYY-MM-DD for dtm")
@@ -1356,6 +1661,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.source == "hdx":
         points = hdx_displacement_points()
+    elif args.source == "hdx_funding":
+        points = hdx_funding_points()
     elif args.source == "unhcr":
         points = unhcr_displacement_points()
     elif args.source == "idmc":

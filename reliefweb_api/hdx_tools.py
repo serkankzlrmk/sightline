@@ -26,6 +26,7 @@ from langchain.tools import tool
 from reliefweb_api import wfp_prices
 from reliefweb_api.hdx_client import HDXClient
 from reliefweb_api.reliefweb_utils import format_error, format_response
+from sightline_read.local_first import try_local
 
 logger = logging.getLogger(__name__)
 
@@ -324,7 +325,7 @@ def hdx_get_data_availability(country_code: str) -> str:
 
 
 @tool
-def hdx_get_refugees(country_code: str, limit: int = 10) -> str:
+def hdx_get_refugees(country_code: str, limit: int = 10, detail: bool = False) -> str:
     """Get refugee and persons of concern data from HDX for a specific country.
 
     Returns refugee counts, demographics, and origin/destination breakdowns
@@ -334,7 +335,12 @@ def hdx_get_refugees(country_code: str, limit: int = 10) -> str:
     Args:
         country_code: ISO 3166-1 alpha-3 country code (e.g., 'SYR', 'TUR', 'AFG')
         limit: Maximum number of records to return (default 10, max 50)
+        detail: Set detail=true for breakdowns (admin areas, demographics, per-phase rows); by default country totals may be served from Sightline's local store.
     """
+    if not detail:
+        local = try_local("hdx_get_refugees", "hdx.refugees", country_code, detail_hint=True)
+        if local is not None:
+            return local
     hdx = get_hdx_client()
     if not hdx:
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
@@ -347,7 +353,7 @@ def hdx_get_refugees(country_code: str, limit: int = 10) -> str:
 
 
 @tool
-def hdx_get_idps(country_code: str, limit: int = 10) -> str:
+def hdx_get_idps(country_code: str, limit: int = 10, detail: bool = False) -> str:
     """Get internally displaced persons (IDP) data from HDX for a specific country.
 
     Returns IDP counts, locations, and displacement patterns. Use for questions
@@ -356,7 +362,12 @@ def hdx_get_idps(country_code: str, limit: int = 10) -> str:
     Args:
         country_code: ISO 3166-1 alpha-3 country code (e.g., 'SYR', 'UKR', 'SDN')
         limit: Maximum number of records to return (default 10, max 50)
+        detail: Set detail=true for breakdowns (admin areas, demographics, per-phase rows); by default country totals may be served from Sightline's local store.
     """
+    if not detail:
+        local = try_local("hdx_get_idps", "hdx.idps", country_code, detail_hint=True)
+        if local is not None:
+            return local
     hdx = get_hdx_client()
     if not hdx:
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
@@ -369,7 +380,7 @@ def hdx_get_idps(country_code: str, limit: int = 10) -> str:
 
 
 @tool
-def hdx_get_ipc_phases(country_code: str, limit: int = 10) -> str:
+def hdx_get_ipc_phases(country_code: str, limit: int = 10, detail: bool = False) -> str:
     """Get food security IPC phases data from HDX for a specific country.
 
     Returns IPC phase classifications (1=Minimal, 2=Stress, 3=Crisis,
@@ -380,7 +391,12 @@ def hdx_get_ipc_phases(country_code: str, limit: int = 10) -> str:
     Args:
         country_code: ISO 3166-1 alpha-3 country code (e.g., 'SDN', 'SOM', 'YEM')
         limit: Maximum number of records to return (default 10, max 50)
+        detail: Set detail=true for breakdowns (admin areas, demographics, per-phase rows); by default country totals may be served from Sightline's local store.
     """
+    if not detail:
+        local = try_local("hdx_get_ipc_phases", "ipc.phase3plus", country_code, detail_hint=True)
+        if local is not None:
+            return local
     hdx = get_hdx_client()
     if not hdx:
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
@@ -454,15 +470,39 @@ def hdx_get_wfp_food_prices(country_code: str, commodity: str = "", limit: int =
     """
     from statistics import median
 
-    hdx = get_hdx_client()
-    if not hdx:
-        return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
+    iso3 = (country_code or "").strip().upper()
+    served_from = "local"
+    fetched_at = ""
+    # Local-first: the weekly WFP ingest keeps 12 months of market rows in our DB.
     try:
-        iso3 = country_code.upper()
-        period = wfp_prices.latest_period(lambda offset: wfp_prices.fetch_page(hdx, iso3, offset), commodity)
+        from datasources import wfp_markets
+
+        stored = wfp_markets.country_rows(iso3)
+    except Exception as exc:  # noqa: BLE001 — a broken local store falls back to live
+        logger.warning("WFP local store unavailable for %s: %s", iso3, exc)
+        stored = None
+    if stored is not None:
+        fetched_at = stored["fetched_at"]
+        latest_rows = wfp_prices.latest_rows(stored["rows"], commodity)
+    else:
+        hdx = get_hdx_client()
+        if not hdx:
+            return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
+        served_from = "live"
+        try:
+            start = wfp_prices.window_start(wfp_prices.LIVE_WINDOW_DAYS)
+            period = wfp_prices.latest_period(
+                lambda offset: wfp_prices.fetch_page(hdx, iso3, offset, start_date=start),
+                commodity,
+                max_pages=wfp_prices.LIVE_MAX_PAGES,
+            )
+        except Exception as e:
+            logger.error(f"HDX WFP food prices error for {country_code}: {e}")
+            return format_error("HDXError", f"Failed to get WFP food prices for {country_code}: {str(e)}")
         if not period["ok"]:
             return format_error("HDXError", period["error"], {"partial": period["rows_seen"] > 0})
         latest_rows = period["data"]
+    try:
         latest_end = str(latest_rows[0]["reference_period_end"])[:10] if latest_rows else ""
 
         # Build per-(commodity, currency, unit) summary without mixing currencies/units.
@@ -523,6 +563,13 @@ def hdx_get_wfp_food_prices(country_code: str, commodity: str = "", limit: int =
                 "country_code": iso3,
                 "commodity_filter": commodity or None,
                 "latest_period_end": latest_end or None,
+                "served_from": served_from,
+                "local_fetched_at": fetched_at or None,
+                "note": (
+                    None
+                    if latest_rows
+                    else f"No recent WFP market prices for {iso3}" + (f" matching '{commodity}'." if commodity else ".")
+                ),
                 "series_summary": series_summary,
                 "count": len(out_rows),
                 "data": out_rows,

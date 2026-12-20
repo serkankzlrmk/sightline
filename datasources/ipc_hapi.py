@@ -107,6 +107,7 @@ def fetch_country_ipc_phase3_plus(iso3: str, client: httpx.Client | None = None)
     period_start = str(latest.get("reference_period_start") or "")[:10]
     pop = float(latest["population_in_phase"])
     frac = latest.get("population_fraction_in_phase")
+    source_url = "https://hapi.humdata.org/docs#/Food%20Security%2C%20Nutrition%20%26%20Poverty"
     note = f"IPC Phase 3+ current ({period_start}..{as_of})"
     if frac is not None:
         note += f", {round(float(frac) * 100, 1)}% of analysed population"
@@ -127,8 +128,11 @@ def fetch_country_ipc_phase3_plus(iso3: str, client: httpx.Client | None = None)
             "period_start": period_start,
             "period_end": as_of,
             "population_fraction_in_phase": frac,
-            "source_url": "https://hapi.humdata.org/docs#/Food%20Security%2C%20Nutrition%20%26%20Poverty",
+            "source_url": source_url,
         },
+        source_url=source_url,
+        reference_period_start=period_start or as_of,
+        reference_period_end=as_of,
     )
 
 

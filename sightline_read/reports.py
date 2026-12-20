@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sightline_read.corpus import _json_list, connect
+from sightline_read.corpus import country_variants as _country_variants
 from sightline_read.response import citation
 
 logger = logging.getLogger(__name__)
@@ -61,8 +62,9 @@ def list_reports(
     sql = "SELECT * FROM reports WHERE 1=1"
     params: list = []
     if country:
-        sql += " AND countries LIKE ?"
-        params.append(f"%{country}%")
+        variants = _country_variants(country)
+        sql += " AND (" + " OR ".join("countries LIKE ?" for _ in variants) + ")"
+        params.extend(f"%{v}%" for v in variants)
     if publisher:
         sql += " AND source LIKE ?"
         params.append(f"%{publisher}%")
@@ -110,8 +112,10 @@ def browse_corpus(
         where = " WHERE 1=1"
         params: list = []
         if country:
-            where += " AND (countries LIKE ? OR countries LIKE ?)"
-            params.extend([f"%{country}%", f"%{country.upper()}%"])
+            variants = _country_variants(country)
+            where += " AND (" + " OR ".join("countries LIKE ? OR countries LIKE ?" for _ in variants) + ")"
+            for v in variants:
+                params.extend([f"%{v}%", f"%{v.upper()}%"])
         if publisher:
             where += " AND source = ?"
             params.append(publisher)

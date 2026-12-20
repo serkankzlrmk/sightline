@@ -196,7 +196,7 @@ function updateMapContextStats(countries, visibleCountries = countries) {
   if (highFilter) highFilter.textContent = countries.filter(c => c.severity === 'high').length;
 }
 
-// A09 M3: Optional verified indicator layer state (defaults off)
+// A09 M3: Optional sourced indicator layer state (defaults off)
 let mapIndicatorLayer = '';
 let mapIndicatorData = null;
 let mapIndicatorByCountry = {};
@@ -239,7 +239,7 @@ async function setMapIndicatorLayer(layer) {
     updateMapMarkers();
   } catch (err) {
     console.warn('[map] indicator layer load failed:', err);
-    if (metaEl) { metaEl.textContent = 'Verified layer unavailable'; metaEl.hidden = false; }
+    if (metaEl) { metaEl.textContent = 'Sourced layer unavailable'; metaEl.hidden = false; }
   }
 }
 window.setMapIndicatorLayer = setMapIndicatorLayer;

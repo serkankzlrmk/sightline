@@ -123,7 +123,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // A09 M3: Verified indicator layer selector (optional, defaults off)
+  // A09 M3: Sourced indicator layer selector (optional, defaults off)
   const mapLayerSel = document.getElementById('map-indicator-layer');
   if (mapLayerSel) {
     mapLayerSel.addEventListener('change', () => {
@@ -617,6 +617,7 @@ document.addEventListener('DOMContentLoaded', () => {
         obs: document.getElementById('admin-obs'),
         errors: document.getElementById('admin-errors'),
         mcp: document.getElementById('admin-mcp'),
+        data: document.getElementById('admin-data'),
       };
       Object.entries(sections).forEach(([key, section]) => {
         if (section) section.style.display = key === tab ? '' : 'none';
@@ -625,6 +626,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (tab === 'obs' && typeof loadObservability === 'function') loadObservability();
       if (tab === 'errors' && typeof loadErrors === 'function') loadErrors();
       if (tab === 'mcp' && typeof loadAdminMcp === 'function') loadAdminMcp();
+      if (tab === 'data' && typeof loadAdminData === 'function') loadAdminData();
     });
   });
 

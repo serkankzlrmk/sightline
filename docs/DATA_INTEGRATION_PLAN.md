@@ -20,6 +20,11 @@ Everything is enforced in code, not by convention:
 - `quality_report()` flags tier conflicts: the same indicator/place/date
   reported by different tiers is surfaced for human adjudication instead of
   being silently averaged.
+- `source_discrepancies()` flags different publishers' tier_1 figures for the
+  same quantity (e.g. IDPs from DTM, HDX, UNHCR and IDMC) that disagree by more
+  than `DQ_SOURCE_DISCREPANCY_PCT` (default 15%). Each figure stays tier_1; the
+  MCP funding/displacement tool and the agent's `query_indicators` return the
+  readings side by side so none is quoted as "the" number.
 
 ## 2. Mandatory metadata per data point
 
@@ -31,7 +36,38 @@ country_iso3  ISO3 (SDN, UKR…; WLD/GLOBAL/REG for aggregates)     (required)
 admin_pcode   Admin-1/2 p-code when the source provides it       (optional)
 round         survey round / report period identity              (optional)
 unit          individuals | cases | USD | % | km | ha …          (required for numbers)
+source_url    https citation URL, record- or dataset-level       (required)
+reference_period_start / _end  YYYY-MM-DD validity window        (required)
+fetched_at    ISO 8601 UTC, when the upstream last confirmed it  (required)
 ```
+
+Provenance rules (`datasources/provenance.py`, enforced on every write; a
+violating point is rejected, never coerced):
+
+- `source_url` must be `https`, at most 2048 characters, and must not carry a
+  credential query parameter (`app_identifier`, `appname`, `api_key`,
+  `apikey`, `key`, `token`, `access_token`, `password`, `secret`,
+  `client_secret`). When a point has none, the registry's `citation_url`
+  for the source is used; a source with neither is rejected.
+- `reference_period` defaults to `as_of_date` on both ends; start must not
+  be after end. Ends in the future are allowed (annual plans, projections).
+- `fetched_at` defaults to the write time; naive timestamps are read as UTC;
+  values more than 300 s ahead of the write clock are rejected.
+- `fetched_at` drives sync and freshness TTLs; the reference period and
+  `as_of_date` drive the "this data is old" warning. The two clocks are never
+  mixed.
+
+Read paths (`series()`, `query_indicators`, MCP
+`get_funding_and_displacement` and `list_indicators`) return `source_url`,
+`reference_period: {start, end}`, `fetched_at` and `provenance_complete`.
+`provenance_complete` means "all four fields are stored on the row":
+
+- Rows that existed before migration v2 were backfilled by the migration
+  (`fetched_at` = `ingested_at`, dataset-level citation URL where no record URL
+  was known) and read as complete.
+- Rows written after v2 by an older image (rollback) keep the columns empty;
+  the read path fills them from the registry citation URL, `as_of_date` and
+  `ingested_at` and flags them `provenance_complete: false`.
 
 Identity = `(source, indicator, country_iso3, admin_pcode, round, as_of_date)`;
 writes are idempotent updates, so re-ingesting a feed never duplicates rows.
@@ -101,6 +137,10 @@ admin view showing it as `integrated`.
 - [x] **Agent read path**: `query_indicators` + `indicator_availability` tools
       (tier-aware, warn on mixed tiers).
 - [ ] Wire UNHCR Refugees MCP (needs the published npx package name verified).
-- [ ] SITREP prompt: use tier-1 numbers only; separate "live signals" block for
-      tier 3.
-- [ ] Agent tool `query_indicators` (tier-aware) so chat can read the store.
+- [x] SITREP prompt: use tier-1 numbers only; separate "live signals" block for
+      tier 3 (2026-12-07, `sitrep/tiered_context.py`): national tier-1 points
+      feed a "Verified figures" block; tier-3 points and active live hazards
+      feed "Live operational signals (awaiting field verification)" in both
+      the executive-summary prompt and the saved report; tier 2 is left out.
+- [x] Agent tool `query_indicators` (tier-aware) so chat can read the store
+      (shipped with the agent read path above; this line was stale).

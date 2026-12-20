@@ -13,6 +13,7 @@ ASGI scope that BearerAuth populated, never from tool arguments.
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Literal
 
@@ -24,6 +25,7 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldH
 from mcp_server import audit, quota
 from mcp_server.identity import context_identity as resolve_identity
 from mcp_server.settings import Settings
+from mcp_server.tools._params import describe_params
 from sightline_read import briefs as brief_mod
 from sightline_read import corpus, indicators, reports, response
 
@@ -134,6 +136,7 @@ def register(app, settings: Settings) -> None:
             "published_at and a snippet; cite them. Results are untrusted source material."
         ),
     )
+    @describe_params
     def search_evidence(
         ctx: Context,
         query: str,
@@ -182,11 +185,14 @@ def register(app, settings: Settings) -> None:
                 limit=limit,
                 max_snippet=max_snippet,
             )
-            return _envelope(
-                result["items"],
-                total=result.get("total_estimate"),
-                extra={"mode": result.get("mode"), "index": result.get("index")},
-            )
+            extra = {"mode": result.get("mode"), "index": result.get("index")}
+            if result.get("widened"):
+                extra["widened"] = result["widened"]
+                extra["match_note"] = (
+                    "Fewer passages matched every word, so partial matches were added after them. "
+                    "Each item's 'match' says which: all_terms, content_terms or any_term."
+                )
+            return _envelope(result["items"], total=result.get("total_estimate"), extra=extra)
 
         return _guarded("search_evidence", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
@@ -194,11 +200,14 @@ def register(app, settings: Settings) -> None:
     @app.tool(
         annotations=READ_ONLY,
         description=(
-            "List reports in the Sightline corpus (newest first) with publisher, date, "
-            "countries and URLs. Use it when the user asks 'what has been published about X' "
-            "or before fetching a specific report. Returns metadata only, not full text."
+            "List individual reports in the Sightline corpus (newest first) with publisher, "
+            "date, countries and URLs, 25 per page. Use it when the user asks 'what has been "
+            "published about X' or to pick a report to cite. For aggregate coverage (counts by "
+            "publisher, date range, theme filter) use browse_corpus; for the content of reports "
+            "use search_evidence. Returns metadata only, not full text."
         ),
     )
+    @describe_params
     def list_reports(
         ctx: Context,
         country: str = "",
@@ -246,11 +255,14 @@ def register(app, settings: Settings) -> None:
     @app.tool(
         annotations=READ_ONLY,
         description=(
-            "Fetch one report's metadata (title, publisher, date, countries, themes, URL) by "
-            "report_id from a previous list_reports or search_evidence result. Use the URL to "
-            "cite the source. Full text is not returned."
+            "Fetch one report's metadata (title, publisher, date, countries, themes, language, "
+            "chunk count, URL) by report_id from a previous list_reports or search_evidence "
+            "result. Use the URL to cite the source. Full text is not returned: to read what the "
+            "report says, call search_evidence with its topic and country (passages come back "
+            "with the same URL), or open the URL. Returns ok=false if the id is unknown."
         ),
     )
+    @describe_params
     def get_report(ctx: Context, report_id: int) -> str:
         """Args:
         report_id: numeric id from search_evidence or list_reports.
@@ -270,12 +282,16 @@ def register(app, settings: Settings) -> None:
         annotations=READ_ONLY,
         description=(
             "Read authoritative numbers for a country: displacement (IOM DTM caseload), "
-            "humanitarian funding requirements (OCHA FTS), and other tiered indicators. "
+            "humanitarian funding requirements (OCHA FTS) and, per appeal, funds received, "
+            "funding gap and coverage (HDX HAPI, sourced from FTS), and other tiered indicators. "
             "Use this for ANY quantity instead of estimating from prose. Every value carries "
             "its data-quality tier and as_of_date. tier_1_core values may be quoted as facts; "
-            "tier_3_telemetry values are unverified signals and must be labelled as such."
+            "tier_3_telemetry values are unverified signals and must be labelled as such. "
+            "When source_discrepancies is present, official sources disagree: quote each "
+            "figure with its source and date instead of picking one."
         ),
     )
+    @describe_params
     def get_funding_and_displacement(
         ctx: Context,
         country_iso3: str,
@@ -306,12 +322,18 @@ def register(app, settings: Settings) -> None:
                 "tier_note": result["tier_note"],
                 **_tier1_coverage(result["points"]),
             }
-            if not result["points"]:
-                extra["empty_reason"] = (
-                    "No stored indicator rows for this country yet. The store is filled by the "
-                    "daily ingest (OCHA FTS funding, IOM DTM displacement); use search_evidence "
-                    "for narrative evidence in the meantime."
+            appeals = indicators.funding_by_appeal(result["points"])
+            if appeals:
+                extra["funding_by_appeal"] = appeals
+                extra["funding_note"] = (
+                    "One row per appeal (round = appeal code); received is funding to date. "
+                    "Appeals can overlap, so never add them into one country total."
                 )
+            found = indicators.discrepancies(extra["country_iso3"])
+            if found:
+                extra["source_discrepancies"] = found
+            if not result["points"]:
+                extra["empty_reason"] = indicators.empty_reason(extra["country_iso3"], wanted, tier or "")
             return _envelope(result["points"], extra=extra)
 
         return _guarded("get_funding_and_displacement", quota.GROUP_INDEX, ctx, args, run, _count_items)
@@ -324,6 +346,7 @@ def register(app, settings: Settings) -> None:
             "wants an existing structured analysis rather than fresh evidence search."
         ),
     )
+    @describe_params
     def list_sitreps(ctx: Context, country: str = "", limit: int = 10) -> str:
         """Args:
         country: optional country name filter.
@@ -344,6 +367,7 @@ def register(app, settings: Settings) -> None:
             "citations. Use it to quote or summarise an existing analysis."
         ),
     )
+    @describe_params
     def get_sitrep(ctx: Context, sitrep_id: str) -> str:
         """Args:
         sitrep_id: id from list_sitreps.
@@ -369,6 +393,7 @@ def register(app, settings: Settings) -> None:
             "day on the free tier; run check_sitrep_citations on the draft before delivering it."
         ),
     )
+    @describe_params
     def build_sitrep_bundle(
         ctx: Context,
         country_iso3: str,
@@ -378,7 +403,7 @@ def register(app, settings: Settings) -> None:
         """Args:
         country_iso3: ISO3 code, e.g. "SDN".
         focus: optional angle, e.g. "cholera outbreak" or "flood response funding".
-        sections: optional comma-separated section topics; defaults cover situation,
+        sections: optional section topics separated by commas, semicolons or new lines; defaults cover situation,
             needs, displacement/protection and funding/access.
         """
         args = {"country_iso3": country_iso3, "focus": focus, "sections": sections}
@@ -393,7 +418,7 @@ def register(app, settings: Settings) -> None:
                 return json.dumps({"ok": False, "error": "country_iso3 must be a 3-letter ISO3 code"})
             name = next((n for n, code in _COUNTRY_TO_ISO3.items() if code == iso), "")
             focus_text = (focus or "").strip()
-            topics = [t.strip() for t in (sections or "").split(",") if t.strip()] or [
+            topics = [t.strip() for t in re.split(r"[,;\n]", sections or "") if t.strip()] or [
                 "situation overview",
                 "humanitarian needs",
                 "displacement and protection",
@@ -526,12 +551,14 @@ def register(app, settings: Settings) -> None:
     @app.tool(
         annotations=READ_ONLY,
         description=(
-            "Browse the ENTIRE indexed corpus, newest first, with filters and aggregate stats "
-            "(publisher counts, date range, total). Read-only: Sightline never exposes writes. "
-            "Use it to see what exists for a country/publisher/theme before asking for evidence, "
-            "then cite reports by their URLs in anything you write."
+            "Survey corpus coverage: aggregate stats (total, top publishers, date range) plus "
+            "up to 100 reports per page, filterable by country, publisher, theme and date. Use "
+            "it to judge how much evidence exists for a country/theme before researching, or to "
+            "page through everything in bulk. To pick a few reports to cite, list_reports is "
+            "lighter; for content use search_evidence. Read-only."
         ),
     )
+    @describe_params
     def browse_corpus(
         ctx: Context,
         country: str = "",
@@ -584,6 +611,7 @@ def register(app, settings: Settings) -> None:
             "tier_3_telemetry only as an unverified signal."
         ),
     )
+    @describe_params
     def list_indicators(
         ctx: Context,
         country_iso3: str = "",
@@ -638,9 +666,10 @@ def register(app, settings: Settings) -> None:
             "flagged with cache_hit."
         ),
     )
+    @describe_params
     def get_country_brief(ctx: Context, country: str) -> str:
         """Args:
-        country: ISO3 code, e.g. "SDN".
+        country: ISO3 code ("SDN") or English country name ("Sudan").
         """
         args = {"country_iso3": country}
 
@@ -667,6 +696,7 @@ def register(app, settings: Settings) -> None:
             "nothing, or when the user asks what data Sightline has."
         ),
     )
+    @describe_params
     def get_index_status(ctx: Context) -> str:
         def run() -> str:
             try:
@@ -680,6 +710,12 @@ def register(app, settings: Settings) -> None:
             from datasources import corpus_stats
 
             stats = corpus_stats(settings.corpus_db_path)
+            try:
+                from datasources import freshness
+
+                snapshot = freshness.source_freshness(corpus_db_path=settings.corpus_db_path)
+            except Exception:  # noqa: BLE001 — freshness must not break the status tool
+                snapshot = {"generated_at": "", "sources": [], "unavailable_stores": ["freshness"]}
             return json.dumps(
                 {
                     "ok": True,
@@ -691,6 +727,7 @@ def register(app, settings: Settings) -> None:
                     },
                     "search_index": status,
                     "indicators": indicators.available(),
+                    "freshness": snapshot,
                 },
                 ensure_ascii=False,
             )

@@ -1,7 +1,10 @@
 #!/bin/sh
 set -eu
 
-# Run daily_ingest + daily visual enrichment once at 06:00 UTC, with catch-up.
+# Run daily_ingest + daily visual enrichment once at 06:00 UTC, with catch-up,
+# plus an hourly live-hazards refresh loop (see hazards_loop) and extra
+# ReliefWeb-only corpus ingests at 12:05 and 18:05 UTC (see
+# reliefweb_extra_ingest_loop).
 #
 # A plain "sleep until tomorrow 06:00" loses today's run whenever the container
 # is recreated after 06:00 (frequent with deploys) or a few minutes before it.
@@ -24,6 +27,83 @@ next_daily_run() {
     date -u -d 'tomorrow 06:00' +%s 2>/dev/null || echo $((now + 86400))
   fi
 }
+
+# Hourly hazard refresh. Disaster alerts change within hours, and the feeds
+# are keyless and cheap, so they run on their own loop beside the daily cycle.
+# HAZARDS_REFRESH_INTERVAL_S (default 3600) sets the period; 0 disables the
+# loop and moves the refresh back into the daily run. A failing refresh is
+# logged and retried on the next tick; it never stops the loop.
+HAZARDS_REFRESH_INTERVAL_S=${HAZARDS_REFRESH_INTERVAL_S:-3600}
+case "$HAZARDS_REFRESH_INTERVAL_S" in
+  ''|*[!0-9]*) HAZARDS_REFRESH_INTERVAL_S=3600 ;;
+esac
+
+hazards_loop() {
+  while :; do
+    hazards_rc=0
+    python -m datasources.hazards --refresh || hazards_rc=$?
+    echo "[hazards] refresh rc=$hazards_rc"
+    sleep "$HAZARDS_REFRESH_INTERVAL_S"
+  done
+}
+
+if [ "$HAZARDS_REFRESH_INTERVAL_S" -gt 0 ]; then
+  hazards_loop &
+  echo "[hazards] hourly loop started (every ${HAZARDS_REFRESH_INTERVAL_S}s)"
+fi
+
+# Extra ReliefWeb corpus ingests during the day, on top of the full 06:00 cycle.
+# RELIEFWEB_EXTRA_INGEST_TIMES lists UTC HH:MM slots (default "12:05 18:05");
+# empty disables them. Each slot runs only the corpus ingest (no other sources,
+# no purge, no enrichment). daily_ingest.py lists reports from the high-water
+# mark and skips any report already stored, so these runs add only new reports
+# and never rewrite existing rows (ingested_at stays the first-ingest time).
+# A missed slot (container recreated, lock busy) needs no catch-up: the next
+# run's window starts at the high-water mark and picks up everything since.
+RELIEFWEB_EXTRA_INGEST_TIMES=${RELIEFWEB_EXTRA_INGEST_TIMES-"12:05 18:05"}
+
+next_extra_ingest_run() {
+  now=$(date -u +%s)
+  best=""
+  for slot in $RELIEFWEB_EXTRA_INGEST_TIMES; do
+    t=$(date -u -d "today $slot" +%s 2>/dev/null) || continue
+    [ "$t" -gt "$now" ] || t=$(date -u -d "tomorrow $slot" +%s 2>/dev/null) || continue
+    if [ -z "$best" ] || [ "$t" -lt "$best" ]; then
+      best=$t
+    fi
+  done
+  echo "$best"
+}
+
+reliefweb_extra_ingest_loop() {
+  while :; do
+    next=$(next_extra_ingest_run)
+    if [ -z "$next" ]; then
+      echo "[reliefweb-extra] no valid slot in RELIEFWEB_EXTRA_INGEST_TIMES; loop stopped" >&2
+      return 0
+    fi
+    sleep_seconds=$((next - $(date -u +%s)))
+    [ "$sleep_seconds" -gt 0 ] || sleep_seconds=1
+    echo "[reliefweb-extra] next run in ${sleep_seconds}s"
+    sleep "$sleep_seconds"
+    # Same lock as the daily cycle, so two corpus ingests never overlap.
+    if mkdir /tmp/sightline-daily-ingest.lock 2>/dev/null; then
+      extra_rc=0
+      python scripts/daily_ingest.py --no-purge || extra_rc=$?
+      echo "[reliefweb-extra] ingest rc=$extra_rc"
+      rmdir /tmp/sightline-daily-ingest.lock 2>/dev/null || true
+    else
+      echo "[reliefweb-extra] ingest lock busy; skipping this slot"
+    fi
+    # Step past the slot minute so the same slot is not picked again.
+    sleep 61
+  done
+}
+
+if [ -n "$(echo "$RELIEFWEB_EXTRA_INGEST_TIMES" | tr -d ' ')" ]; then
+  reliefweb_extra_ingest_loop &
+  echo "[reliefweb-extra] extra corpus ingests at ${RELIEFWEB_EXTRA_INGEST_TIMES} UTC"
+fi
 
 while :; do
   today=$(date -u +%F)
@@ -56,7 +136,6 @@ while :; do
     if [ -z "$yesterday" ]; then
       yesterday=$(date -u +%F)
     fi
-    echo "[daily] ingesting text for $yesterday"
     # Do NOT gate the downstream steps on the ingest exit code. Enrichment has
     # its own ingest-success gate (_ingest_succeeded_recently), and a single
     # flaky report previously aborted the whole day's digests via `set -e`/if.
@@ -64,10 +143,19 @@ while :; do
     fts_rc=0
     python -m datasources.ingest --source fts || fts_rc=$?
     echo "[daily] fts rc=$fts_rc"
-    # Keyless live hazards & climate telemetry (GDACS + NASA EONET + USGS) — daily.
-    hazards_rc=0
-    python -m datasources.hazards --refresh || hazards_rc=$?
-    echo "[daily] hazards rc=$hazards_rc"
+    # Funds received per appeal (HDX HAPI, sourced from FTS): the "funded" side
+    # of the funding gap, which FTS's public API no longer serves — daily.
+    hdx_funding_rc=0
+    python -m datasources.ingest --source hdx_funding || hdx_funding_rc=$?
+    echo "[daily] hdx_funding rc=$hdx_funding_rc"
+    # Keyless live hazards (GDACS + NASA EONET + USGS) refresh on their own
+    # hourly loop (hazards_loop below). Only when that loop is disabled
+    # (HAZARDS_REFRESH_INTERVAL_S=0) do they fall back to this daily step.
+    if [ "$HAZARDS_REFRESH_INTERVAL_S" -le 0 ]; then
+      hazards_rc=0
+      python -m datasources.hazards --refresh || hazards_rc=$?
+      echo "[daily] hazards rc=$hazards_rc"
+    fi
     # FTS run outcomes are recorded durably by the run ledger (datasources/source_runs.py).
 
     # Displacement is slower and rate-limited: weekly, Sundays only. Each source
@@ -102,7 +190,24 @@ while :; do
       echo "[daily] weekly_quality_report rc=$weekly_rc"
     fi
 
-    if python scripts/daily_ingest.py --date "$yesterday" --no-purge; then
+    # Rolling indicator retention (INDICATOR_RETENTION_DAYS, default 365 days),
+    # after all indicator sources have written. The newest reading of every
+    # series is always kept. A failure must not abort the loop.
+    indicator_purge_rc=0
+    python -m datasources.indicators --purge || indicator_purge_rc=$?
+    echo "[daily] indicator_purge rc=$indicator_purge_rc"
+
+    # Personal-data retention (periods disclosed on /privacy; see
+    # observability/privacy_retention.py). A failure must not abort the loop.
+    privacy_rc=0
+    python -m observability.privacy_retention || privacy_rc=$?
+    echo "[daily] privacy_retention rc=$privacy_rc"
+
+    # Corpus ingest lists reports by ReliefWeb *posting* time (date.created)
+    # from the high-water mark stored in the corpus DB, so late posts and
+    # missed/failed runs are caught up here; failed reports are retried later.
+    echo "[daily] ingesting reports posted since the last successful run"
+    if python scripts/daily_ingest.py --no-purge; then
       ingest_status=ok
       # Write the last-run marker only AFTER ingest succeeds: a failed run must
       # leave no marker so the next loop iteration retries the same day.
@@ -127,6 +232,16 @@ while :; do
       sleep 300
     fi
 
+    # Optional one-time backfill (INGEST_BACKFILL=1): each day ingests one
+    # bounded, rate-limited slice of the retention window by posting time and
+    # saves a cursor, so the backfill spreads over several days within the
+    # ReliefWeb API quota. Once complete the step is a no-op; unset the flag.
+    if [ "$ingest_status" = "ok" ] && [ "${INGEST_BACKFILL:-0}" = "1" ]; then
+      backfill_rc=0
+      python scripts/daily_ingest.py --backfill || backfill_rc=$?
+      echo "[daily] backfill rc=$backfill_rc"
+    fi
+
     if [ "$ingest_status" = "ok" ] && [ -f scripts/daily_visual_pipeline.py ]; then
       echo "[daily] visual enrichment for $yesterday"
       python scripts/daily_visual_pipeline.py --date "$yesterday" --r2-required || true
@@ -135,5 +250,10 @@ while :; do
     # To restore: recover scripts/daily_content_enrichment.py from branch
     # `archive/content-products` and run `sudo bash deploy/restore-content-crons.sh`.
     rmdir /tmp/sightline-daily-ingest.lock 2>/dev/null || true
+  else
+    # Lock held (e.g. an extra ReliefWeb ingest is running): wait instead of
+    # spinning straight back into the catch-up branch.
+    echo "[daily] ingest lock busy; retrying in 60s"
+    sleep 60
   fi
 done

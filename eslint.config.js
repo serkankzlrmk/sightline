@@ -184,6 +184,7 @@ export default [
         loadAdminUsers: 'readonly',
         loadAdminMcp: 'readonly',
         reloadAdminMcp: 'readonly',
+        loadAdminData: 'readonly',
         loadObservability: 'readonly',
         loadErrors: 'readonly',
         reportClientError: 'readonly',

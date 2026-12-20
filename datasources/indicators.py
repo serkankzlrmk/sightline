@@ -34,13 +34,44 @@ import os
 import re
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+
+from datasources import provenance as _prov
 
 logger = logging.getLogger(__name__)
 
 TIERS = ("tier_1_core", "tier_2_context", "tier_3_telemetry")
 MEASURE_TYPES = ("stock", "flow", "index", "signal", "rate")
+
+# Returnee series count people who returned DURING the reference period
+# (UNHCR returns are annual). They are flows, never a population present at a
+# date; older stores labelled them `stock`, which `_ensure_schema` corrects.
+FLOW_RETURN_INDICATORS = ("hdx_returnees_total", "unhcr_returned_refugees", "unhcr_returned_idps")
+
+# Indicators that measure the same quantity in a country but come from
+# different publishers. Each publisher's figure stays tier_1 (it is that
+# publisher's official number), but when the newest national readings disagree
+# by more than a threshold the disagreement is reported, so a reader never
+# quotes one figure as "the" number without seeing the others.
+COMPARABLE_MEASURES: dict[str, dict] = {
+    "idps": {
+        "label": "Internally displaced people (stock)",
+        "indicators": ("dtm_idp_caseload", "hdx_idps_total", "unhcr_idps"),
+        # IDMC splits its stock by cause; the comparable figure is their sum at
+        # IDMC's newest reference date.
+        "summed": {"idmc_idps_total": ("idmc_idps_conflict", "idmc_idps_disaster")},
+    },
+}
+DEFAULT_DISCREPANCY_PCT = 15.0
+# Rolling retention for indicator_points, by as_of_date (see purge_old_points).
+DEFAULT_RETENTION_DAYS = 365
+DISCREPANCY_GUIDANCE = (
+    "Official sources disagree on this quantity. Quote each figure with its source and "
+    "as_of_date; do not average them or silently pick one. Different reference dates and "
+    "definitions (e.g. IDMC adds conflict and disaster IDPs, DTM counts its assessed "
+    "caseload) explain part of the gap."
+)
 
 _ISO3_RE = re.compile(r"^[A-Z]{3}$")
 # Non-country places that legitimately appear as country_iso3.
@@ -291,6 +322,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             );
             """
         )
+        # Idempotent data fix: returnee series are flows (see FLOW_RETURN_INDICATORS).
+        placeholders = ",".join("?" for _ in FLOW_RETURN_INDICATORS)
+        conn.execute(
+            f"UPDATE indicator_points SET measure_type = 'flow' "
+            f"WHERE measure_type = 'stock' AND indicator IN ({placeholders})",
+            FLOW_RETURN_INDICATORS,
+        )
         # Additive migration marker: one integer version, applied exactly once.
         current_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         if current_version < 1:
@@ -300,7 +338,92 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             )
             conn.execute("PRAGMA user_version=1")
         conn.commit()
+        if int(conn.execute("PRAGMA user_version").fetchone()[0]) < 2:
+            _migrate_v2_provenance(conn)
         _SCHEMA_READY = True
+
+
+_PROVENANCE_COLUMNS = ("source_url", "reference_period_start", "reference_period_end", "fetched_at")
+
+
+def _migrate_v2_provenance(conn: sqlite3.Connection) -> None:
+    """Additive v2: provenance columns + one-time backfill (docs/LOCAL_FIRST_ROADMAP_TR.md §2.3).
+
+    Web, MCP and ingest may all open the store first after a deploy, so the
+    column check is repeated under BEGIN IMMEDIATE and a concurrently added
+    column ("duplicate column name") counts as already applied. An older image
+    simply ignores the extra columns; rows it writes keep '' and the read path
+    falls back (provenance.provenance_block).
+    """
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if int(conn.execute("PRAGMA user_version").fetchone()[0]) >= 2:
+            conn.rollback()
+            return
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(indicator_points)")}
+        for column in _PROVENANCE_COLUMNS:
+            if column in existing:
+                continue
+            try:
+                conn.execute(f"ALTER TABLE indicator_points ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column name" not in str(exc).lower():
+                    raise
+        backfill_provenance(conn)
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, name, applied_at, checksum) VALUES (?,?,?,?)",
+            (2, "indicator_provenance", _utcnow_iso(), ""),
+        )
+        conn.execute("PRAGMA user_version=2")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def backfill_provenance(conn: sqlite3.Connection) -> dict:
+    """Fill empty provenance columns from meta / as-of / ingested_at / registry (idempotent).
+
+    Runs inside the caller's transaction; returns rows updated per field.
+    A meta URL is only copied when it passes the source_url rules; otherwise the
+    registry citation URL is used. Sources with neither keep '' and are served
+    with provenance_complete=False. Malformed meta JSON is treated as empty, so
+    one bad row can never block the migration (and with it every connect()).
+    """
+    fetched = conn.execute("UPDATE indicator_points SET fetched_at = ingested_at WHERE fetched_at = ''").rowcount
+    period = conn.execute(
+        """
+        UPDATE indicator_points SET
+            reference_period_start = COALESCE(
+                NULLIF(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.period_start') END, ''), as_of_date),
+            reference_period_end   = COALESCE(
+                NULLIF(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.period_end') END, ''), as_of_date)
+        WHERE reference_period_start = '' OR reference_period_end = ''
+        """
+    ).rowcount
+    urls = 0
+    rows = conn.execute(
+        "SELECT id, source, CASE WHEN json_valid(meta) THEN json_extract(meta, '$.source_url') END AS meta_url"
+        " FROM indicator_points WHERE source_url = ''"
+    ).fetchall()
+    for row in rows:
+        row_id, source, meta_url = row[0], row[1], row[2]
+        url = ""
+        if meta_url:
+            try:
+                url = _prov.validate_source_url(str(meta_url))
+            except ValueError:
+                url = ""
+        if not url:
+            try:
+                url = _prov.resolve_source_url(source, "")
+            except ValueError:
+                continue
+        conn.execute("UPDATE indicator_points SET source_url = ? WHERE id = ?", (url, row_id))
+        urls += 1
+    return {"fetched_at": fetched, "reference_period": period, "source_url": urls}
 
 
 def reset_schema_cache() -> None:
@@ -357,12 +480,22 @@ class IndicatorPoint:
     round: str = ""
     value_text: str = ""
     meta: dict = field(default_factory=dict)
+    # Provenance contract (datasources/provenance.py). Empty values resolve to
+    # the registry citation URL, the as-of date and the write time.
+    source_url: str = ""
+    reference_period_start: str = ""
+    reference_period_end: str = ""
+    fetched_at: str = ""
 
 
 # ── Writes ─────────────────────────────────────────────────────────────────
 
 
-def _validated_values(point: IndicatorPoint) -> dict:
+def _utcnow_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _validated_values(point: IndicatorPoint, now: str | None = None) -> dict:
     """Validate one point and return the bound row values (raises on invalid)."""
     if point.source_tier not in TIERS:
         raise IndicatorValidationError(f"unknown source_tier {point.source_tier!r}")
@@ -370,6 +503,15 @@ def _validated_values(point: IndicatorPoint) -> dict:
         raise IndicatorValidationError(f"unknown measure_type {point.measure_type!r}")
     if not point.source or not point.indicator:
         raise IndicatorValidationError("source and indicator are required")
+    as_of = _validate_date(point.as_of_date)
+    try:
+        source_url = _prov.resolve_source_url(point.source, point.source_url)
+        period_start, period_end = _prov.resolve_reference_period(
+            as_of, point.reference_period_start, point.reference_period_end
+        )
+        fetched_at = _prov.resolve_fetched_at(point.fetched_at, now or _utcnow_iso())
+    except ValueError as exc:
+        raise IndicatorValidationError(str(exc)) from exc
     return {
         "source": point.source,
         "indicator": point.indicator,
@@ -377,12 +519,16 @@ def _validated_values(point: IndicatorPoint) -> dict:
         "admin_pcode": _validate_admin_pcode(point.admin_pcode),
         "measure_type": point.measure_type,
         "source_tier": point.source_tier,
-        "as_of_date": _validate_date(point.as_of_date),
+        "as_of_date": as_of,
         "round": str(point.round or ""),
         "unit": point.unit,
         "value": point.value,
         "value_text": point.value_text,
         "meta": json.dumps(point.meta or {}, default=str),
+        "source_url": source_url,
+        "reference_period_start": period_start,
+        "reference_period_end": period_end,
+        "fetched_at": fetched_at,
     }
 
 
@@ -408,8 +554,9 @@ def _upsert_values(conn: sqlite3.Connection, values: dict, now: str) -> None:
         """
         INSERT INTO indicator_points
             (source, indicator, country_iso3, admin_pcode, measure_type,
-             source_tier, as_of_date, round, unit, value, value_text, meta, ingested_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+             source_tier, as_of_date, round, unit, value, value_text, meta, ingested_at,
+             source_url, reference_period_start, reference_period_end, fetched_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(source, indicator, country_iso3, admin_pcode, round, as_of_date)
         DO UPDATE SET
             measure_type = excluded.measure_type,
@@ -418,7 +565,11 @@ def _upsert_values(conn: sqlite3.Connection, values: dict, now: str) -> None:
             value        = excluded.value,
             value_text   = excluded.value_text,
             meta         = excluded.meta,
-            ingested_at  = excluded.ingested_at
+            ingested_at  = excluded.ingested_at,
+            source_url   = excluded.source_url,
+            reference_period_start = excluded.reference_period_start,
+            reference_period_end   = excluded.reference_period_end,
+            fetched_at   = excluded.fetched_at
         """,
         (
             values["source"],
@@ -434,6 +585,10 @@ def _upsert_values(conn: sqlite3.Connection, values: dict, now: str) -> None:
             values["value_text"],
             values["meta"],
             now,
+            values["source_url"],
+            values["reference_period_start"],
+            values["reference_period_end"],
+            values["fetched_at"],
         ),
     )
 
@@ -456,7 +611,7 @@ def store_points(points: list[IndicatorPoint]) -> dict:
         with conn:
             for p in points:
                 try:
-                    values = _validated_values(p)
+                    values = _validated_values(p, now)
                 except IndicatorValidationError as exc:
                     skipped += 1
                     logger.warning("indicator point skipped (%s): %s", p.indicator, exc)
@@ -486,7 +641,7 @@ def store_points_with_ledger(conn: sqlite3.Connection, points: list[IndicatorPoi
     seen: dict[tuple, tuple] = {}
     for p in points:
         try:
-            values = _validated_values(p)
+            values = _validated_values(p, timestamp)
         except IndicatorValidationError as exc:
             rejected += 1
             rejected_details.append(f"{p.indicator}: {exc}")
@@ -600,17 +755,29 @@ def read_points(
         total = conn.execute(f"SELECT COUNT(*) FROM indicator_points{where}", params).fetchone()[0]
         rows = conn.execute(
             f"SELECT source, indicator, country_iso3, admin_pcode, measure_type, value, unit, "
-            f"source_tier, as_of_date, round, meta FROM indicator_points{where} "
+            f"source_tier, as_of_date, round, meta, source_url, reference_period_start, "
+            f"reference_period_end, fetched_at, ingested_at FROM indicator_points{where} "
             "ORDER BY as_of_date DESC, country_iso3 LIMIT ? OFFSET ?",
             [*params, limit, max(0, int(offset or 0))],
         ).fetchall()
         return {
-            "items": [dict(r) for r in rows],
+            "items": [_with_provenance(dict(r)) for r in rows],
             "total": int(total),
             "next_offset": offset + limit if offset + limit < total else None,
         }
     finally:
         conn.close()
+
+
+_RAW_PROVENANCE_KEYS = ("source_url", "reference_period_start", "reference_period_end", "fetched_at", "ingested_at")
+
+
+def _with_provenance(row: dict) -> dict:
+    """Replace the raw provenance columns with the read-side provenance block."""
+    block = _prov.provenance_block(row)
+    item = {k: v for k, v in row.items() if k not in _RAW_PROVENANCE_KEYS}
+    item.update({k: v for k, v in block.items() if k != "source"})
+    return item
 
 
 def summary() -> dict:
@@ -676,6 +843,105 @@ def source_stale_thresholds(default_days: int = 30) -> dict[str, int]:
     return merged
 
 
+def discrepancy_threshold_pct() -> float:
+    try:
+        return float(os.getenv("DQ_SOURCE_DISCREPANCY_PCT", str(DEFAULT_DISCREPANCY_PCT)))
+    except ValueError:
+        return DEFAULT_DISCREPANCY_PCT
+
+
+def source_discrepancies(country_iso3: str = "", threshold_pct: float | None = None) -> list[dict]:
+    """Countries where sources disagree on the same quantity (see COMPARABLE_MEASURES).
+
+    Uses the newest national-level reading (admin_pcode == '') per indicator.
+    The spread is (max - min) / max; readings are listed with their dates so the
+    reader can see whether a difference is a timing gap or a definitional one.
+    """
+    threshold = discrepancy_threshold_pct() if threshold_pct is None else float(threshold_pct)
+    wanted: set[str] = set()
+    for spec in COMPARABLE_MEASURES.values():
+        wanted.update(spec["indicators"])
+        for parts in spec.get("summed", {}).values():
+            wanted.update(parts)
+    placeholders = ",".join("?" for _ in wanted)
+    sql = (
+        "SELECT indicator, country_iso3, source, source_tier, value, as_of_date, id "
+        f"FROM v_latest_indicator WHERE admin_pcode = '' AND value IS NOT NULL AND indicator IN ({placeholders})"
+    )
+    params: list = sorted(wanted)
+    if country_iso3:
+        sql += " AND country_iso3 = ?"
+        params.append(country_iso3.strip().upper())
+    conn = _connect()
+    try:
+        rows = [dict(r) for r in conn.execute(sql, params)]
+    finally:
+        conn.close()
+
+    # Newest reading per (country, indicator): several survey rounds can be latest in their own round.
+    newest: dict[tuple[str, str], dict] = {}
+    for r in rows:
+        key = (r["country_iso3"], r["indicator"])
+        prev = newest.get(key)
+        if prev is None or (r["as_of_date"], r["id"]) > (prev["as_of_date"], prev["id"]):
+            newest[key] = r
+
+    found: list[dict] = []
+    countries = sorted({c for c, _ in newest})
+    for measure, spec in COMPARABLE_MEASURES.items():
+        for country in countries:
+            readings = []
+            for ind in spec["indicators"]:
+                r = newest.get((country, ind))
+                if r:
+                    readings.append(
+                        {
+                            "indicator": ind,
+                            "source": r["source"],
+                            "tier": r["source_tier"],
+                            "value": float(r["value"]),
+                            "as_of_date": r["as_of_date"],
+                        }
+                    )
+            for name, parts in spec.get("summed", {}).items():
+                part_rows = [newest[(country, p)] for p in parts if (country, p) in newest]
+                if not part_rows:
+                    continue
+                as_of = max(pr["as_of_date"] for pr in part_rows)
+                same_date = [pr for pr in part_rows if pr["as_of_date"] == as_of]
+                readings.append(
+                    {
+                        "indicator": name,
+                        "source": same_date[0]["source"],
+                        "tier": same_date[0]["source_tier"],
+                        "value": float(sum(pr["value"] for pr in same_date)),
+                        "as_of_date": as_of,
+                        "components": sorted(pr["indicator"] for pr in same_date),
+                    }
+                )
+            if len(readings) < 2:
+                continue
+            values = [rd["value"] for rd in readings]
+            high = max(values)
+            if high <= 0:
+                continue
+            spread = (high - min(values)) / high * 100
+            if spread <= threshold:
+                continue
+            found.append(
+                {
+                    "measure": measure,
+                    "label": spec["label"],
+                    "country_iso3": country,
+                    "readings": sorted(readings, key=lambda rd: rd["value"], reverse=True),
+                    "spread_pct": round(spread, 1),
+                    "threshold_pct": threshold,
+                    "guidance": DISCREPANCY_GUIDANCE,
+                }
+            )
+    return found
+
+
 def quality_report(stale_days: int = 30) -> dict:
     """Data-quality snapshot: stale points, missing p-codes, tier conflicts.
 
@@ -683,6 +949,9 @@ def quality_report(stale_days: int = 30) -> dict:
     - `missing_pcode`: points with no admin p-code (country-level only)
     - `tier_conflicts`: same (indicator, country, as_of) reported by sources in
       different tiers — a signal that needs human adjudication
+    - `source_discrepancies`: different publishers' figures for the same
+      quantity (e.g. IDPs) that disagree beyond the threshold — every figure is
+      still tier_1, so this is reported, never auto-resolved
     """
     conn = _connect()
     try:
@@ -718,11 +987,110 @@ def quality_report(stale_days: int = 30) -> dict:
                 """
             )
         ]
-        return {
-            "stale_sources": stale,
-            "missing_pcode_count": int(missing_pcode),
-            "tier_conflicts": conflicts,
-            "tier_conflict_count": len(conflicts),
-        }
     finally:
         conn.close()
+    try:
+        discrepancies = source_discrepancies()
+    except sqlite3.Error as exc:
+        logger.debug("source discrepancy check failed: %s", exc)
+        discrepancies = []
+    return {
+        "stale_sources": stale,
+        "missing_pcode_count": int(missing_pcode),
+        "tier_conflicts": conflicts,
+        "tier_conflict_count": len(conflicts),
+        "source_discrepancies": discrepancies[:50],
+        "source_discrepancy_count": len(discrepancies),
+    }
+
+
+# ── Retention ──────────────────────────────────────────────────────────────
+
+
+def retention_days() -> int:
+    """INDICATOR_RETENTION_DAYS (default 365). 0 or a negative value disables the purge."""
+    raw = os.getenv("INDICATOR_RETENTION_DAYS", "").strip()
+    if not raw:
+        return DEFAULT_RETENTION_DAYS
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("INDICATOR_RETENTION_DAYS=%r is not an integer; using %d", raw, DEFAULT_RETENTION_DAYS)
+        return DEFAULT_RETENTION_DAYS
+
+
+# A point is dropped only when it is older than the cutoff AND a newer point
+# exists for the same series. The newest reading of a series is always kept,
+# so slow-moving annual indicators (UNHCR, IDMC, FTS plans) never disappear
+# from briefs just because their publisher has not released a newer figure.
+_PURGE_WHERE = """
+    p.as_of_date < :cutoff
+    AND EXISTS (
+        SELECT 1 FROM indicator_points n
+        WHERE n.source = p.source
+          AND n.indicator = p.indicator
+          AND n.country_iso3 = p.country_iso3
+          AND n.admin_pcode = p.admin_pcode
+          AND n.as_of_date > p.as_of_date
+    )
+"""
+
+
+def purge_old_points(days: int | None = None, today: date | None = None, dry_run: bool = False) -> dict:
+    """Delete indicator points whose as_of_date is older than ``days``.
+
+    The newest point of each (source, indicator, country, admin area) series is
+    kept regardless of age. Returns {"enabled", "retention_days", "cutoff",
+    "deleted", "kept_latest_older_than_cutoff", "dry_run"}.
+    """
+    days = retention_days() if days is None else days
+    if days <= 0:
+        return {"enabled": False, "retention_days": days, "cutoff": "", "deleted": 0, "dry_run": dry_run}
+    today = today or datetime.now(UTC).date()
+    cutoff = (today - timedelta(days=days)).isoformat()
+    conn = connect()
+    try:
+        with conn:
+            if dry_run:
+                deleted = conn.execute(
+                    f"SELECT COUNT(*) FROM indicator_points p WHERE {_PURGE_WHERE}", {"cutoff": cutoff}
+                ).fetchone()[0]
+            else:
+                cur = conn.execute(
+                    f"DELETE FROM indicator_points WHERE id IN (SELECT p.id FROM indicator_points p WHERE {_PURGE_WHERE})",
+                    {"cutoff": cutoff},
+                )
+                deleted = cur.rowcount or 0
+        old_total = conn.execute("SELECT COUNT(*) FROM indicator_points WHERE as_of_date < ?", (cutoff,)).fetchone()[0]
+        kept = old_total - (deleted if dry_run else 0)
+    finally:
+        conn.close()
+    logger.info("indicator retention: cutoff=%s deleted=%d dry_run=%s", cutoff, deleted, dry_run)
+    return {
+        "enabled": True,
+        "retention_days": days,
+        "cutoff": cutoff,
+        "deleted": int(deleted),
+        "kept_latest_older_than_cutoff": int(kept),
+        "dry_run": dry_run,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """python -m datasources.indicators --purge [--dry-run] [--days N]"""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Indicator store maintenance")
+    parser.add_argument("--purge", action="store_true", help="apply the rolling retention window")
+    parser.add_argument("--days", type=int, default=None, help="override INDICATOR_RETENTION_DAYS")
+    parser.add_argument("--dry-run", action="store_true", help="count what would be deleted, change nothing")
+    args = parser.parse_args(argv)
+    if not args.purge:
+        parser.print_help()
+        return 2
+    print(json.dumps(purge_old_points(days=args.days, dry_run=args.dry_run), sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -155,6 +155,16 @@ def test_search_evidence_returns_citations(app_with_corpus):
     assert payload["mode"] == "fts"
 
 
+def test_search_evidence_reports_widened_matches(app_with_corpus):
+    payload = _call(
+        app_with_corpus, "search_evidence", {"query": "What do field teams report about cholera in Khartoum today?"}
+    )
+    assert payload["data"], payload
+    assert payload["widened"]
+    assert "partial matches" in payload["match_note"]
+    assert payload["data"][0]["match"] in {"content_terms", "any_term"}
+
+
 def test_search_evidence_country_filter(app_with_corpus):
     payload = _call(app_with_corpus, "search_evidence", {"query": "cholera", "countries": "Yemen"})
     assert payload["data"] == []
@@ -207,6 +217,34 @@ def test_index_status_tool(app_with_corpus):
     assert payload["ok"] is True
     assert payload["corpus"]["reports"] >= 1
     assert "search_index" in payload and "tier_note" in json.dumps(payload["indicators"])
+
+
+def test_index_status_reports_freshness(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+    from datasources.indicators import IndicatorPoint
+
+    ind_store.configure(str(tmp_path / "indicators_fresh.db"))
+    try:
+        ind_store.store_points(
+            [IndicatorPoint(source="fts", indicator="x", country_iso3="SDN", value=1.0, as_of_date="2026-11-30")]
+        )
+        payload = _call(app_with_corpus, "get_index_status", {})
+        fts = next(e for e in payload["freshness"]["sources"] if e["source"] == "fts")
+        assert fts["status"] == "fresh"
+    finally:
+        ind_store.configure("")
+
+
+def test_index_status_freshness_degrades_when_snapshot_raises(app_with_corpus, monkeypatch):
+    from datasources import freshness
+
+    def boom(**kwargs):
+        raise RuntimeError("store exploded")
+
+    monkeypatch.setattr(freshness, "source_freshness", boom)
+    payload = _call(app_with_corpus, "get_index_status", {})
+    assert payload["ok"] is True
+    assert payload["freshness"] == {"generated_at": "", "sources": [], "unavailable_stores": ["freshness"]}
 
 
 def test_sitrep_tools_graceful_without_artifacts(app_with_corpus, tmp_path, monkeypatch):
@@ -464,3 +502,215 @@ def test_list_indicators_includes_coverage_transparency_for_country(app_with_cor
         assert "coverage_note" not in unfiltered
     finally:
         ind_store.configure("")
+
+
+def test_funding_tool_says_when_the_filter_matched_nothing(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_filter.db"))
+    try:
+        ind_store.store_points(
+            [
+                ind_store.IndicatorPoint(
+                    source="hdx",
+                    indicator="hdx_idps_total",
+                    country_iso3="SDN",
+                    value=8_900_000,
+                    unit="individuals",
+                    measure_type="stock",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-11-01",
+                ),
+            ]
+        )
+        payload = _call(
+            app_with_corpus,
+            "get_funding_and_displacement",
+            {"country_iso3": "SDN", "indicators_filter": "idps"},
+        )
+        assert payload["data"] == []
+        reason = payload["empty_reason"]
+        assert "No stored indicator rows" not in reason
+        assert "indicators_filter 'idps' matched no indicator name" in reason
+        assert "hdx_idps_total" in reason
+
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "YEM"})
+        assert payload["empty_reason"].startswith("No stored indicator rows for this country yet")
+    finally:
+        ind_store.configure("")
+
+
+def test_funding_tool_filter_finds_indicators_older_than_the_newest_rows(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_old.db"))
+    try:
+        newer = [
+            ind_store.IndicatorPoint(
+                source="wfp",
+                indicator=f"wfp_price_item_{i:02d}",
+                country_iso3="SDN",
+                value=float(i),
+                unit="SDG/KG",
+                measure_type="signal",
+                source_tier="tier_2_context",
+                as_of_date="2026-12-01",
+            )
+            for i in range(60)
+        ]
+        older = ind_store.IndicatorPoint(
+            source="hdx",
+            indicator="hdx_idps_total",
+            country_iso3="SDN",
+            value=8_900_000,
+            unit="individuals",
+            measure_type="stock",
+            source_tier="tier_1_core",
+            as_of_date="2026-06-01",
+        )
+        ind_store.store_points([*newer, older])
+        payload = _call(
+            app_with_corpus,
+            "get_funding_and_displacement",
+            {"country_iso3": "SDN", "indicators_filter": "hdx_idps_total"},
+        )
+        assert [p["indicator"] for p in payload["data"]] == ["hdx_idps_total"]
+    finally:
+        ind_store.configure("")
+
+
+def test_funding_tool_reports_source_discrepancies(app_with_corpus, tmp_path):
+    from datasources import indicators
+
+    indicators.configure(str(tmp_path / "indicators.db"))
+    try:
+        base = dict(
+            country_iso3="SDN",
+            unit="individuals",
+            measure_type="stock",
+            source_tier="tier_1_core",
+        )
+        indicators.store_points(
+            [
+                indicators.IndicatorPoint(
+                    source="hdx", indicator="hdx_idps_total", value=6_794_467, as_of_date="2026-09-30", **base
+                ),
+                indicators.IndicatorPoint(
+                    source="idmc", indicator="idmc_idps_conflict", value=9_117_000, as_of_date="2025-12-31", **base
+                ),
+            ]
+        )
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
+        (found,) = payload["source_discrepancies"]
+        assert {r["source"] for r in found["readings"]} == {"hdx", "idmc"}
+        status = _call(app_with_corpus, "get_index_status")
+        assert status["indicators"]["source_discrepancies"] == 1
+    finally:
+        indicators.configure("")
+
+
+def test_funding_tool_groups_funding_by_appeal(app_with_corpus, tmp_path):
+    from datasources import indicators
+    from datasources.ingest import hdx_funding_points
+
+    class _Client:
+        def get_funding_sync(self, location_code=None, **kw):  # noqa: ARG002
+            row = {
+                "location_code": "SDN",
+                "appeal_code": "HSDN26",
+                "appeal_type": "HRP",
+                "requirements_usd": 1000,
+                "funding_usd": 250,
+                "reference_period_start": "2026-01-01",
+                "reference_period_end": "2026-12-31",
+            }
+            return type("R", (), {"success": True, "data": [row]})()
+
+    indicators.configure(str(tmp_path / "indicators.db"))
+    try:
+        indicators.store_points(hdx_funding_points(client=_Client(), countries=("SDN",), anchor_date="2026-12-12"))
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
+        (appeal,) = payload["funding_by_appeal"]
+        assert appeal == {
+            "appeal_code": "HSDN26",
+            "source": "hdx",
+            "tier": "tier_1_core",
+            "required_usd": 1000,
+            "received_usd": 250,
+            "gap_usd": 750,
+            "coverage_pct": 25.0,
+            "as_of_date": "2026-12-12",
+        }
+        assert "never add them" in payload["funding_note"]
+    finally:
+        indicators.configure("")
+
+
+def test_funding_and_displacement_points_carry_source_url(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_provenance.db"))
+    try:
+        ind_store.store_points(
+            [
+                ind_store.IndicatorPoint(
+                    source="fts",
+                    indicator="fts_requirements_revised",
+                    country_iso3="SDN",
+                    value=2_700_000_000,
+                    unit="USD",
+                    measure_type="flow",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-11-01",
+                ),
+            ]
+        )
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
+        assert payload["data"]
+        for item in payload["data"]:
+            assert item["source_url"].startswith("https://") and item["fetched_at"]
+            assert item["reference_period"]["end"] == "2026-11-01"
+    finally:
+        ind_store.configure("")
+
+
+def test_list_indicators_rows_carry_provenance(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_list_prov.db"))
+    try:
+        ind_store.store_points(
+            [
+                ind_store.IndicatorPoint(
+                    source="fts",
+                    indicator="fts_requirements_revised",
+                    country_iso3="SDN",
+                    value=1.0,
+                    unit="USD",
+                    measure_type="flow",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-11-01",
+                ),
+            ]
+        )
+        payload = _call(app_with_corpus, "list_indicators", {"country_iso3": "SDN"})
+        (item,) = payload["data"]
+        assert item["source_url"] == "https://fts.unocha.org/"
+        assert item["reference_period"] == {"start": "2026-11-01", "end": "2026-11-01"}
+        assert item["fetched_at"] and item["provenance_complete"] is True
+    finally:
+        ind_store.configure("")
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        "cholera response; displacement",
+        "cholera response, displacement",
+        "cholera response\ndisplacement",
+    ],
+)
+def test_build_sitrep_bundle_splits_sections_on_common_separators(app_with_corpus, sections):
+    payload = _call(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "SDN", "sections": sections})
+    bundle = payload["data"][0]
+    assert list(bundle["evidence"]) == ["cholera response", "displacement"]

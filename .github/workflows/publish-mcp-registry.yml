@@ -1,0 +1,65 @@
+# Publish server.json to the Official MCP Registry.
+#
+# Runs when server.json changes on main (or by hand from the Actions tab).
+# Auth is GitHub OIDC: the registry trusts this repository's identity for the
+# io.github.serkankzlrmk/* namespace, so no token, password or device login is
+# stored anywhere. Bump "version" in server.json to publish a new listing; if
+# that version is already live the job skips instead of failing.
+name: Publish to MCP Registry
+
+on:
+  push:
+    branches: [main]
+    paths: [server.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # OIDC login to the registry
+
+concurrency:
+  group: mcp-registry-publish
+  cancel-in-progress: false
+
+env:
+  PUBLISHER_VERSION: "1.8.26"
+  # sha256 of mcp-publisher_linux_amd64.tar.gz from registry_1.8.26_checksums.txt
+  PUBLISHER_SHA256: "0236fbded8db89b856ac1497158895350e29343e57d6106647ee30cd570af2e6"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if this version is already in the registry
+        id: check
+        run: |
+          name=$(jq -r .name server.json)
+          version=$(jq -r .version server.json)
+          live=$(curl -fsS "https://registry.modelcontextprotocol.io/v0/servers?search=${name}" \
+            | jq -r --arg n "$name" '[.servers[].server | select(.name == $n) | .version] | join(" ")')
+          echo "server.json: ${name}@${version}; registry has: ${live:-none}"
+          if [[ " ${live} " == *" ${version} "* ]]; then
+            echo "Version ${version} is already published; bump it in server.json to publish again."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install mcp-publisher ${{ env.PUBLISHER_VERSION }} (checksum pinned)
+        if: steps.check.outputs.skip == 'false'
+        run: |
+          curl -fsSL -o mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v${PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum --check
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
+          ./mcp-publisher --version
+
+      - name: Log in with GitHub OIDC
+        if: steps.check.outputs.skip == 'false'
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish
+        if: steps.check.outputs.skip == 'false'
+        run: ./mcp-publisher publish

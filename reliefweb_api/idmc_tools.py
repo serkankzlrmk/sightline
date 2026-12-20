@@ -7,6 +7,7 @@ import json
 from langchain_core.tools import tool
 
 from reliefweb_api.idmc_client import get_idmc_client, init_idmc_client
+from sightline_read.local_first import try_local
 
 FIELDS = (
     ("conflict_idps", "IDPs (conflict/violence, end of year)"),
@@ -54,6 +55,9 @@ def idmc_displacement(iso3: str = "", limit: int = 20) -> str:
         iso3: country ISO3 (e.g. "UKR"); empty returns the largest caseloads.
         limit: max countries when iso3 is empty (1-100, default 20).
     """
+    local = try_local("idmc_displacement", "idmc.displacement", iso3, detail_hint=False)
+    if local is not None:
+        return local
     client = get_idmc_client()
     if client is None:
         return json.dumps({"ok": False, "error": "IDMC client not initialised"})
