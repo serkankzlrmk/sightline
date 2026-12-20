@@ -23,6 +23,8 @@ import json
 import logging
 import os
 import sqlite3
+import threading
+import time
 from dataclasses import dataclass
 
 from sightline_read.response import citation
@@ -64,6 +66,7 @@ def configure(path: str) -> None:
     """Bind the read layer to a specific corpus DB (called by the MCP app)."""
     global _DB_OVERRIDE
     _DB_OVERRIDE = str(path) if path else None
+    reset_index_status_cache()
 
 
 def db_path() -> str:
@@ -145,6 +148,43 @@ def index_status(conn: sqlite3.Connection) -> dict:
         return {"available": True, "chunks": chunks, "indexed": indexed}
     except sqlite3.OperationalError:
         return {"available": False, "chunks": chunks, "indexed": 0}
+
+
+_status_cache: dict[str, tuple[float, dict]] = {}
+_status_lock = threading.Lock()
+
+
+def _status_ttl_s() -> float:
+    try:
+        return max(0.0, float(os.getenv("CORPUS_INDEX_STATUS_TTL_S", "300")))
+    except ValueError:
+        return 300.0
+
+
+def cached_index_status(conn: sqlite3.Connection, *, clock=time.monotonic) -> dict:
+    """index_status() for the search hot path, cached per DB file.
+
+    The two COUNT(*) scans cost about as much as the search itself on a large
+    corpus, and the counts only change when the ingest runs. A stale count for
+    a few minutes is harmless; it is informational in search results.
+    """
+    ttl = _status_ttl_s()
+    key = db_path()
+    now = clock()
+    with _status_lock:
+        hit = _status_cache.get(key)
+        if hit is not None and ttl and now - hit[0] < ttl:
+            return dict(hit[1])
+    status = index_status(conn)
+    if status.get("available"):
+        with _status_lock:
+            _status_cache[key] = (now, dict(status))
+    return status
+
+
+def reset_index_status_cache() -> None:
+    with _status_lock:
+        _status_cache.clear()
 
 
 # ── Search ─────────────────────────────────────────────────────────────────
@@ -254,7 +294,10 @@ def search(
         return {"items": [], "total_estimate": 0, "mode": "unavailable", "index": {}}
 
     try:
-        status = index_status(conn)
+        status = cached_index_status(conn)
+        if not status.get("available") and not status.get("chunks"):
+            # No chunks table (or an empty one): nothing to search.
+            return {"items": [], "total_estimate": 0, "mode": "unavailable", "index": status}
         filters_sql, filter_params = _country_clause(filters.countries or [])
         if filters.date_from:
             filters_sql += " AND r.date >= ?"
