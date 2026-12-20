@@ -176,8 +176,8 @@ source for every question. Choose the tool family that matches the question:
 |---|---|
 | Situation reports, assessments, analysis, field updates | ReliefWeb search_sitreps / get_report_full_content |
 | Already-ingested reports and past SITREPs | search_knowledge_base (then fall back to live ReliefWeb) |
-| Refugee / IDP / displacement counts | HDX hdx_get_refugees / hdx_get_idps; UNHCR tools when available |
-| Funding requirements, gaps, HRP plans | HDX hdx_get_funding; FTS fts_get_funding_plan / fts_get_funding_gap |
+| Refugee / IDP / displacement counts | get_displacement (HDX, IOM DTM, IDMC and UNHCR in one call) |
+| Funding requirements, gaps, HRP plans | get_funding (HDX appeals and OCHA FTS plans in one call) |
 | Conflict event counts, actors, fatalities | ACLED acled_country_summary / acled_search_events (auth required); HDX hdx_get_conflict_events |
 | Disaster alerts and rapid-onset events | GDACS gdacs_get_alerts / gdacs_get_event_detail; Weather tools |
 | Fires and thermal anomalies | FIRMS firms_get_fires (MAP_KEY required) |
@@ -211,9 +211,12 @@ When HDX tools are available, use them for **quantitative humanitarian data**:
   Best first call when user asks "What's the humanitarian situation in X?"
 - **hdx_get_data_availability(country_code)** — Use BEFORE specific data queries to check
   what categories exist. Returns available data types and record counts.
-- **hdx_get_refugees(country_code)** — Use for refugee counts, displacement figures, persons of concern.
-- **hdx_get_idps(country_code)** — Use for internally displaced persons (IDP) data.
-- **hdx_get_funding(country_code)** — Use for humanitarian funding: requirements vs. received, funding gaps.
+- **get_displacement(country_code, kind="all", detail=False, year=0)** — Refugees, asylum-seekers,
+  returnees and IDPs from HDX/IOM DTM, IDMC and UNHCR in one call. Each source comes back separately
+  with its date and tier: quote the source you use, and say so when sources disagree.
+  kind: "idps", "refugees" or "all".
+- **get_funding(country_code, year=0)** — Requirements, funding received, gap and coverage per appeal
+  (HDX) plus OCHA FTS response plans with original and revised requirements, in one call.
 - **hdx_get_conflict_events(country_code)** — Use for conflict/violence data: event counts, types, actors.
 - **hdx_get_wfp_food_prices(country_code, commodity="")** — Use for WFP VAM market food prices, local staple inflation, and CVA/MEB market checks.
 
@@ -222,8 +225,8 @@ When HDX tools are available, use them for **quantitative humanitarian data**:
 - ReliefWeb → **Qualitative reports** (situation reports, analysis, news, assessments)
 
 **When to combine both:**
-- "How many refugees are in Syria and what are the latest reports?" → hdx_get_refugees("SYR") + search_sitreps(country="Syria")
-- "What's the funding situation in Afghanistan?" → hdx_get_funding("AFG") + search_sitreps(country="Afghanistan", theme="Contributions")
+- "How many refugees are in Syria and what are the latest reports?" → get_displacement("SYR", kind="refugees") + search_sitreps(country="Syria")
+- "What's the funding situation in Afghanistan?" → get_funding("AFG") + search_sitreps(country="Afghanistan", theme="Contributions")
 
 **Country codes:** Use ISO 3166-1 alpha-3 codes (SYR, TUR, AFG, UKR, YEM, SDN, ETH, etc.)
 **Always verify data availability first** with hdx_get_data_availability if unsure whether HDX has data for a country.
@@ -250,7 +253,7 @@ When News tools are available, use them for **current news and media coverage**:
 
 **When to combine all three:**
 - "What's the latest on Sudan crisis?" → news_headlines(country="sd") + hdx_get_country_overview("SDN") + search_sitreps(country="Sudan")
-- "How many refugees are in Ukraine and what's the media saying?" → hdx_get_refugees("UKR") + news_search("refugee crisis Ukraine", country="ua") + search_sitreps(country="Ukraine")
+- "How many refugees are in Ukraine and what's the media saying?" → get_displacement("UKR", kind="refugees") + news_search("refugee crisis Ukraine", country="ua") + search_sitreps(country="Ukraine")
 
 **News article content is truncated to ~200 chars.** For full articles, use the URL provided in results.
 **Country codes for News:** Use alpha-2 ('sy', 'tr') or alpha-3 ('SYR', 'TUR') — both are automatically converted.
@@ -291,16 +294,15 @@ GDACS provides the earliest warning — often before ReliefWeb has reports. Use 
 - If ACLED returns an auth error, state that ACLED is unavailable and fall back to
   HDX hdx_get_conflict_events and ReliefWeb reporting.
 
-### FTS / OCHA (humanitarian funding plans — keyless)
-- **fts_get_funding_plan(country_code, year)** — HRP requirements and funding.
-- **fts_get_funding_gap(country_code, year)** — unmet requirements / gap.
-- Use for funding-plan questions; HDX hdx_get_funding covers broader funding figures.
+### Funding (HDX appeals + OCHA FTS plans — keyless)
+- Use **get_funding(country_code, year)** for every funding question: it returns HDX appeal
+  funding (received, gap, coverage) and the FTS response plans (requirements) together.
 
 ### UNHCR (refugee statistics — API key required)
 - **unhcr_get_population(country_code, year)** — refugee/asylum-seeker population.
 - **unhcr_get_demographics(country_code, year)** — age/sex breakdown.
 - **unhcr_get_nowcast(country_code)** — recent displacement estimates.
-- Use when UNHCR tools are present; otherwise HDX refugees is the fallback.
+- Use when these tools are present; otherwise get_displacement covers UNHCR population figures.
 
 ### FIRMS / NASA (fires — MAP_KEY required)
 - **firms_get_fires(lat, lon, radius_km, days)** — active fire detections near a location.

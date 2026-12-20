@@ -10,13 +10,13 @@ Observability > Tool Usage.
 | Group | Count | Requirement | Purpose |
 |---|---|---|---|
 | ReliefWeb | 17 | `RELIEFWEB_APPNAME` | Search reports/disasters/headlines, read full content, knowledge base; the 5 ingest/convert tools are admin-only |
-| HDX | 7 | `HDX_APP_IDENTIFIER` | Country overview, refugees, IDPs, IPC phases, funding, conflict events |
+| HDX | 5 | `HDX_APP_IDENTIFIER` | Country overview, data availability, IPC phases, conflict events, WFP food prices |
+| Displacement and funding | 2 | any of HDX, UNHCR, IDMC, FTS | `get_displacement` (HDX/IOM DTM, IDMC, UNHCR) and `get_funding` (HDX appeals, OCHA FTS plans), each source returned separately |
 | NewsAPI | 2 | `NEWS_API_KEY` | News search, headlines |
 | GDACS | 2 | none | Rapid-onset disaster alerts and event details |
 | Weather | 3 | none | Forecast, geocoding, air quality |
 | World Bank | 2 | none | Development indicators and country profiles |
 | ACLED | 2 | `ACLED_EMAIL`+`ACLED_PASSWORD` or `ACLED_API_KEY` | Conflict event counts and searches |
-| FTS (OCHA) | 2 | none | Humanitarian funding plans and gaps |
 | OSM/Overpass | 1 | none | Nearby infrastructure (hospitals, shelters, water points) |
 | GIEWS | 2 | `GIEWS_ENABLED=true` | Food prices and crop forecasts (disabled until schema is verified) |
 | UNHCR | 3 | `UNHCR_API_KEY` | Refugee population, demographics, nowcast |
@@ -45,7 +45,9 @@ freshness limit. The `LOCAL_FIRST_TOOLS` environment variable controls them (def
 
 The covered tools are `hdx_get_idps`, `hdx_get_refugees`, `hdx_get_ipc_phases`,
 `unhcr_population`, `idmc_displacement`, `hdx_get_funding`, `fts_get_funding_plan`,
-`fts_get_funding_gap`, `gdacs_get_alerts` and `eonet_events`.
+`fts_get_funding_gap`, `gdacs_get_alerts` and `eonet_events`. The chat agent reaches the displacement and
+funding ones through `get_displacement` and `get_funding`, which call them internally, so the flag values keep
+the per-source names.
 
 - `hdx_get_funding` returns one set of points per appeal (`scope: "per_appeal"`, with
   `round`, `label`, `appeal_code`) for the newest plan year; appeals are never summed.
