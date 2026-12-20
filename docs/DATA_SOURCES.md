@@ -132,6 +132,19 @@ and `datasources/adapters.py` holds one adapter per feed plus the generic runner
 | `wfp_prices` (own runner, one page per country) | `wfp_vam` / per run | weekly |
 | hazards (`python -m datasources.hazards --refresh`) | one source per feed / `global` | hourly |
 
+Scheduling: `datasources/scheduler.py` owns the cadences in the table above (except
+hazards, which keep their hourly loop, and the ReliefWeb corpus). The ledger is the
+clock: a feed is due when its last success is older than its cadence (minus one hour of
+slack), a feed with no history is due at once, and a failed feed is retried after
+`SYNC_RETRY_BASE_MINUTES` (default 60) doubling per consecutive failure, capped at the
+cadence. A partial run that stored rows counts as a success for scheduling.
+`scripts/daily_scheduler.sh` runs `python -m datasources.scheduler run-due` every
+`SYNC_INTERVAL_S` seconds (default 900; `0` leaves only the daily cycle's call), and the
+06:00 UTC cycle runs `run-due --wait` before the indicator purge and the Sunday quality
+report. Overrides: `SYNC_CADENCE_HOURS_<NAME>` (e.g. `SYNC_CADENCE_HOURS_HDX=72`) and
+`SYNC_DISABLED=dtm,ipc`. `python -m datasources.scheduler status` prints each feed's
+next due time and why.
+
 The contract:
 
 - deterministic run key `<source>:<scope>:<scheduled window YYYY-MM-DD>` + attempt;
