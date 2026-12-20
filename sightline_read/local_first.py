@@ -37,7 +37,18 @@ DATASETS: dict[str, tuple[str, ...]] = {
         "idmc_new_displacements_conflict",
         "idmc_new_displacements_disaster",
     ),
+    # Per-appeal / per-plan series: one point per (indicator, round), never summed.
+    "hdx.funding": (
+        "hdx_funding_required_usd",
+        "hdx_funding_received_usd",
+        "hdx_funding_gap_usd",
+        "hdx_funding_coverage_pct",
+    ),
+    "fts.requirements": ("fts_requirements_revised", "fts_requirements_original"),
 }
+
+# Datasets whose points are kept per round (appeal or plan) instead of newest-only.
+PER_ROUND_DATASETS = frozenset({"hdx.funding", "fts.requirements"})
 
 # Registry source that owns each dataset's points.
 _DATASET_SOURCES = {
@@ -46,9 +57,22 @@ _DATASET_SOURCES = {
     "ipc.phase3plus": "ipc_hapi",
     "unhcr.population": "unhcr_population",
     "idmc.displacement": "idmc",
+    "hdx.funding": "hdx",
+    "fts.requirements": "fts",
 }
 
-TOOL_NAMES = ("hdx_get_idps", "hdx_get_refugees", "hdx_get_ipc_phases", "unhcr_population", "idmc_displacement")
+TOOL_NAMES = (
+    "hdx_get_idps",
+    "hdx_get_refugees",
+    "hdx_get_ipc_phases",
+    "unhcr_population",
+    "idmc_displacement",
+    "hdx_get_funding",
+    "fts_get_funding_plan",
+    "fts_get_funding_gap",
+    "gdacs_get_alerts",
+    "eonet_events",
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,9 +107,20 @@ def enabled(tool_name: str) -> bool:
     return tool_name in parts
 
 
+def _meta(row: dict) -> dict:
+    raw = row.get("meta")
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _point(row: dict) -> dict:
     prov = provenance_block(row)
-    return {
+    point = {
         "indicator": row["indicator"],
         "value": row["value"],
         "unit": row.get("unit"),
@@ -96,6 +131,20 @@ def _point(row: dict) -> dict:
         "reference_period": prov["reference_period"],
         "fetched_at": prov["fetched_at"],
     }
+    if row.get("round"):
+        point["round"] = row["round"]
+        meta = _meta(row)
+        label = meta.get("appeal_name") or meta.get("plan_name") or ""
+        if label:
+            point["label"] = str(label)[:120]
+        for key in ("appeal_code", "appeal_type", "plan_id", "plan_type"):
+            if meta.get(key):
+                point[key] = meta[key]
+    return point
+
+
+def _period_year(row: dict) -> str:
+    return str(row.get("reference_period_start") or row.get("as_of_date") or "")[:4]
 
 
 def _recency(row: dict) -> tuple:
@@ -109,8 +158,12 @@ def _within_hard_max(point: dict, now: datetime) -> bool:
     return (now - _parse_utc(point["fetched_at"])).total_seconds() < spec.hard_max_age_s
 
 
-def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None) -> dict:
-    """Resolve one dataset for one country from the local store (never touches the network)."""
+def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None, year: int | None = None) -> dict:
+    """Resolve one dataset for one country from the local store (never touches the network).
+
+    ``year`` applies to per-round datasets (funding): only rounds whose reference
+    period starts in that year are kept; without it, the newest year present.
+    """
     if dataset not in DATASETS:
         raise ValueError(f"unknown local-first dataset {dataset!r}")
     code = (country_iso3 or "").strip().upper()
@@ -132,11 +185,18 @@ def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None) -> 
         return result
 
     points = []
-    for name in DATASETS[dataset]:
-        rows = indicators.latest(indicator=name, country_iso3=code)
-        if rows:  # one point per indicator: newest observation, not superseded rounds
-            points.append(max(rows, key=_recency))
-    points = [_point(row) for row in sorted(points, key=lambda r: r["indicator"])]
+    if dataset in PER_ROUND_DATASETS:
+        rows = [row for name in DATASETS[dataset] for row in indicators.latest(indicator=name, country_iso3=code)]
+        wanted = str(year) if year else max((_period_year(r) for r in rows), default="")
+        points = [r for r in rows if _period_year(r) == wanted]
+        points.sort(key=lambda r: (r.get("round") or "", r["indicator"]))
+    else:
+        for name in DATASETS[dataset]:
+            rows = indicators.latest(indicator=name, country_iso3=code)
+            if rows:  # one point per indicator: newest observation, not superseded rounds
+                points.append(max(rows, key=_recency))
+        points.sort(key=lambda r: r["indicator"])
+    points = [_point(row) for row in points]
     if not points:
         return result
 
@@ -145,8 +205,8 @@ def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None) -> 
         now = now.replace(tzinfo=UTC)
     # A point past its own source's hard max (an indicator that stopped updating) is dropped, not
     # carried along by a fresh sibling; the answer names it so the gap is visible.
-    expired = [p["indicator"] for p in points if not _within_hard_max(p, now)]
-    points = [p for p in points if p["indicator"] not in expired]
+    expired = sorted({p["indicator"] for p in points if not _within_hard_max(p, now)})
+    points = [p for p in points if _within_hard_max(p, now)]
     if not points:
         return result
 
@@ -182,7 +242,7 @@ def local_payload(resolution: dict, *, tool: str, detail_hint: bool) -> str:
     body = {
         "served_from": resolution["served_from"],
         "tool": tool,
-        "scope": "country_totals",
+        "scope": "per_appeal" if resolution["dataset"] in PER_ROUND_DATASETS else "country_totals",
         "country_iso3": resolution["country_iso3"],
         "dataset": resolution["dataset"],
         "points": resolution["points"],
@@ -201,6 +261,7 @@ def try_local(
     detail_hint: bool,
     accept: Callable[[dict], bool] | None = None,
     force: bool = False,
+    year: int | None = None,
 ) -> str | None:
     """Local payload for a chat tool call, or None when the live path should run.
 
@@ -211,7 +272,7 @@ def try_local(
     if not (force or enabled(tool)) or not isinstance(code, str) or not code.strip():
         return None
     try:
-        res = resolve(dataset, code)
+        res = resolve(dataset, code, year=year) if year else resolve(dataset, code)
         if res["served_from"] not in ("local", "local_stale"):
             return None
         if accept is not None and not accept(res):
@@ -229,6 +290,7 @@ _FALLBACKS: dict[str, tuple[str, str]] = {
     "hdx_get_ipc_phases": ("ipc.phase3plus", "country_code"),
     "unhcr_population": ("unhcr.population", "iso3"),
     "idmc_displacement": ("idmc.displacement", "iso3"),
+    "hdx_get_funding": ("hdx.funding", "country_code"),
 }
 _UNAVAILABLE_NOTE = (
     " The live source is temporarily unavailable after repeated failures; these are the stored country totals."
@@ -252,3 +314,155 @@ def unavailable_fallback(tool_name: str, args: dict | None) -> str | None:
     body = json.loads(payload)
     body["note"] = body.get("note", "") + _UNAVAILABLE_NOTE
     return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+
+
+# ── Live hazards (tier 3 telemetry) ─────────────────────────────────────────
+
+# Tool -> live_hazards.source value and registry key (for the TTL).
+_HAZARD_TOOLS = {
+    "gdacs_get_alerts": ("gdacs", "gdacs"),
+    "eonet_events": ("nasa_eonet", "eonet"),
+}
+_HAZARD_NOTE = (
+    "Active events from Sightline's hazard store, refreshed hourly from the provider feed. "
+    "Satellite and model alerts are early-warning signals, not verified impacts."
+)
+
+
+def hazards_local(
+    tool: str,
+    *,
+    country_iso3: str = "",
+    event_type: str = "",
+    alert_level: str = "",
+    days: int | None = None,
+    limit: int = 20,
+    now: datetime | None = None,
+    force: bool = False,
+) -> str | None:
+    """Stored active hazards for a GDACS/EONET chat tool, or None to use the live feed.
+
+    Served when the feed's last stored fetch is within its hard max age; an
+    empty but fresh result is a valid answer (no active events match).
+    Never raises.
+    """
+    if tool not in _HAZARD_TOOLS or not (force or enabled(tool)):
+        return None
+    store_source, registry_key = _HAZARD_TOOLS[tool]
+    try:
+        from datasources import hazards
+
+        spec = get_source(registry_key)
+        if spec is None or spec.hard_max_age_s <= 0:
+            return None
+        fetched_at = _hazard_fetched_at(store_source, registry_key)
+        if not fetched_at:
+            return None
+        now = now or datetime.now(UTC)
+        age_s = max(0, int((now - _parse_utc(fetched_at)).total_seconds()))
+        if age_s >= spec.hard_max_age_s:
+            return None
+        rows = hazards.get_active_hazards(
+            country_iso3=(country_iso3 or "").strip().upper() or None,
+            source=store_source,
+            limit=500,
+        )
+        if event_type:
+            raw_type = event_type.strip()
+            wanted = (
+                hazards._GDACS_TYPE_MAP.get(raw_type.upper())
+                or hazards._EONET_CAT_MAP.get(raw_type)
+                or raw_type.lower()
+            )
+            rows = [r for r in rows if str(r.get("hazard_type") or "").lower() == wanted]
+        if alert_level:
+            level = alert_level.strip().lower()
+            rows = [r for r in rows if str(r.get("severity") or "").lower() == level]
+        if days:
+            cutoff = now.timestamp() - int(days) * 86400
+            rows = [r for r in rows if _event_ts(r) is None or _event_ts(r) >= cutoff]
+        cap = max(1, min(int(limit or 20), 50))
+        events = [
+            {
+                key: row.get(key)
+                for key in (
+                    "event_key",
+                    "title",
+                    "hazard_type",
+                    "severity",
+                    "country_iso3",
+                    "country_name",
+                    "event_date",
+                    "lat",
+                    "lng",
+                    "url",
+                )
+                if row.get(key) not in (None, "")
+            }
+            for row in rows[:cap]
+        ]
+        warnings = []
+        if age_s >= spec.freshness_ttl_s:
+            warnings.append(
+                f"Stored events are older than the {spec.freshness_ttl_s // 3600} h freshness target "
+                f"(fetched {fetched_at}); the hourly refresh may be failing."
+            )
+        body = {
+            "served_from": "local" if age_s < spec.freshness_ttl_s else "local_stale",
+            "tool": tool,
+            "source": store_source,
+            "source_tier": "tier_3_telemetry",
+            "filters": {
+                "country_iso3": (country_iso3 or "").upper() or "all",
+                "event_type": event_type or "all",
+                "alert_level": alert_level or "all",
+                "days": days,
+            },
+            "count": len(events),
+            "total_matching": len(rows),
+            "events": events,
+            "freshness": {
+                "fetched_at": fetched_at,
+                "age_s": age_s,
+                "ttl_s": spec.freshness_ttl_s,
+                "hard_max_age_s": spec.hard_max_age_s,
+            },
+            "warnings": warnings,
+            "note": _HAZARD_NOTE,
+        }
+        return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("local-first %s failed (%s); using live feed", tool, exc)
+        return None
+
+
+def _hazard_fetched_at(store_source: str, registry_key: str) -> str:
+    """Newest successful check of the feed: stored rows or an `empty` ledger run."""
+    from datasources import source_runs
+
+    conn = indicators.connect()
+    try:
+        row = conn.execute("SELECT MAX(fetched_at) FROM live_hazards WHERE source=?", (store_source,)).fetchone()
+        stored = (row[0] if row else "") or ""
+    except Exception:  # noqa: BLE001 — table missing on a fresh store
+        stored = ""
+    finally:
+        conn.close()
+    try:
+        ledger = (source_runs.source_state(registry_key) or {}).get("last_success_at") or ""
+    except Exception:  # noqa: BLE001
+        ledger = ""
+    candidates = [value for value in (stored, ledger) if value]
+    if not candidates:
+        return ""
+    return max(candidates, key=_parse_utc)
+
+
+def _event_ts(row: dict) -> float | None:
+    raw = row.get("event_date") or ""
+    if not raw:
+        return None
+    try:
+        return _parse_utc(str(raw)).timestamp()
+    except (TypeError, ValueError):
+        return None

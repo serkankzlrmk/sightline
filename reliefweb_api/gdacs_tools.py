@@ -121,6 +121,17 @@ def gdacs_get_alerts(event_type: str = "", alert_level: str = "", country_iso3: 
                      Empty string = all countries.
         limit: Maximum number of alerts to return (default 20, max 50).
     """
+    from sightline_read.local_first import hazards_local
+
+    local = hazards_local(
+        "gdacs_get_alerts",
+        country_iso3=country_iso3,
+        event_type=event_type,
+        alert_level=alert_level,
+        limit=limit,
+    )
+    if local is not None:
+        return local
     gdacs = get_gdacs_client()
     if not gdacs:
         return format_error(
