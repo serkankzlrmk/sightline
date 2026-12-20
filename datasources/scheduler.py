@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from datasources import source_runs
+from datasources import budget, source_runs
 
 logger = logging.getLogger("datasources.scheduler")
 
@@ -285,7 +285,8 @@ def run_due(
             logger.info("running %s (%s)", job.name, state["reason"])
             job_started = clock()
             try:
-                result = job.run()
+                with budget.lane("sync"):
+                    result = job.run()
             except Exception as exc:  # noqa: BLE001 — one feed must never stop the others
                 logger.exception("job %s crashed", job.name)
                 result = {"status": "interrupted", "error_class": type(exc).__name__}

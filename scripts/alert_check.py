@@ -13,6 +13,13 @@ Checks:
   age above ``ALERT_BACKUP_MAX_AGE_HOURS`` (default 26) or a failed offsite copy
 - source freshness: a tier-1 source whose sync clock is past its hard max age
   (age-based, any status, in ``datasources.freshness``)
+- indicator feeds failing repeatedly: ``ALERT_SOURCE_FAILURES`` (default 3)
+  consecutive failed runs of one feed, read from the scheduler
+  (``datasources.scheduler``), which already retries with backoff
+- upstream request budget (``datasources.budget``): requests refused because a
+  provider's shared budget was spent, provider ``429`` responses at or above
+  ``ALERT_UPSTREAM_429`` (default 3) in the last hour, or daily use at or above
+  ``ALERT_UPSTREAM_DAY_PCT`` (default 90) percent of a daily cap
 - ReliefWeb corpus ingest: the last run (``INGEST_STATUS_PATH``, written by
   ``scripts/daily_ingest.py``) failed, is older than ``ALERT_INGEST_MAX_AGE_HOURS``
   (default 30), or left far fewer reports in the DB than ReliefWeb listed for
@@ -174,6 +181,80 @@ def check_source_freshness(snapshot: dict) -> list[dict]:
                 "severity": "warning",
                 "title": "Source freshness check cannot see the data stores",
                 "detail": blind_detail,
+            }
+        )
+    return alerts
+
+
+def _env_number(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+def check_source_failures(states: list[dict], threshold: int | None = None) -> dict | None:
+    """Alert when a feed has failed ``threshold`` runs in a row (scheduler retries included)."""
+    limit = int(threshold if threshold is not None else _env_number("ALERT_SOURCE_FAILURES", 3))
+    failing = [s for s in states if int(s.get("consecutive_failures") or 0) >= max(1, limit)]
+    if not failing:
+        return None
+    parts = [
+        f"{s['name']} x{s['consecutive_failures']} (last {s.get('last_attempt_status') or '?'}, "
+        f"last success {s.get('last_success_at') or 'never'})"
+        for s in sorted(failing, key=lambda s: s["name"])
+    ]
+    return {
+        "key": "source_failures",
+        "severity": "warning",
+        "title": "Indicator feed failing repeatedly",
+        "detail": ", ".join(parts),
+    }
+
+
+def check_upstream_budget(
+    report: dict, *, rate_limited_threshold: int | None = None, day_pct_threshold: float | None = None
+) -> list[dict]:
+    """Alerts for refused requests, provider 429s and near-exhausted daily caps."""
+    if not report.get("available", False):
+        return []
+    max_429 = int(
+        rate_limited_threshold if rate_limited_threshold is not None else _env_number("ALERT_UPSTREAM_429", 3)
+    )
+    max_pct = float(day_pct_threshold if day_pct_threshold is not None else _env_number("ALERT_UPSTREAM_DAY_PCT", 90))
+    denied_parts: list[str] = []
+    pushback_parts: list[str] = []
+    for name, info in sorted((report.get("upstreams") or {}).items()):
+        denied = info.get("denied") or {}
+        if sum(denied.values()):
+            lanes = ", ".join(f"{lane} {count}" for lane, count in sorted(denied.items()))
+            denied_parts.append(f"{name} ({lanes})")
+        over = sum((info.get("over_budget") or {}).values())
+        if over:
+            pushback_parts.append(f"{name} {over} request(s) over budget (observe mode, not refused)")
+        limited = sum((info.get("rate_limited") or {}).values())
+        if limited >= max(1, max_429):
+            pushback_parts.append(f"{name} {limited}x HTTP 429")
+        pct = info.get("day_used_pct")
+        if pct is not None and pct >= max_pct:
+            pushback_parts.append(f"{name} {pct:.0f}% of daily cap ({info.get('day_requests')}/{info.get('per_day')})")
+    alerts = []
+    if denied_parts:
+        alerts.append(
+            {
+                "key": "upstream_budget_exhausted",
+                "severity": "warning",
+                "title": "Upstream request budget exhausted (requests refused, last hour)",
+                "detail": "; ".join(denied_parts),
+            }
+        )
+    if pushback_parts:
+        alerts.append(
+            {
+                "key": "upstream_pushback",
+                "severity": "warning",
+                "title": "Upstream provider pushback",
+                "detail": "; ".join(pushback_parts),
             }
         )
     return alerts
@@ -511,6 +592,26 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
         }
     if ingest_alert:
         alerts.append(ingest_alert)
+    try:
+        from datasources import scheduler
+
+        source_failure_alert = check_source_failures(scheduler.status())
+    except Exception:  # the feed-failure rule must never take the other alerts down
+        source_failure_alert = {
+            "key": "source_failures",
+            "severity": "warning",
+            "title": "Feed failure check error",
+            "detail": "the scheduler state could not be evaluated — inspect the alert_check output",
+        }
+    if source_failure_alert:
+        alerts.append(source_failure_alert)
+    try:
+        from datasources import budget
+
+        budget_alerts = check_upstream_budget(budget.usage(window_s=3600.0))
+    except Exception:  # the budget rule must never take the other alerts down
+        budget_alerts = []
+    alerts.extend(budget_alerts)
     fired = []
     for alert in alerts:
         allowed = dry_run or error_tracking.alert_allowed(alert["key"], cooldown_seconds=config.ALERT_COOLDOWN_MIN * 60)
@@ -525,6 +626,8 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
         "backup": backup_alert,
         "freshness": freshness_alerts,
         "ingest": ingest_alert,
+        "source_failures": source_failure_alert,
+        "upstream_budget": budget_alerts,
         "alerts": fired,
         "suppressed": len(alerts) - len(fired),
         "delivery": delivery,

@@ -446,6 +446,27 @@ class HDXClient:
             await asyncio.sleep(wait_time)
         return None
 
+    def _check_shared_budget(self) -> str | None:
+        """Cross-process HDX budget (datasources/budget.py); None when allowed."""
+        try:
+            from datasources import budget
+        except Exception:  # noqa: BLE001 — the budget is optional; never block on import trouble
+            return None
+        if budget.acquire("hdx", max_wait_s=self.max_rate_limit_wait):
+            return None
+        return "Shared HDX request budget exhausted; retry shortly"
+
+    @staticmethod
+    def _note_status(status_code: int) -> None:
+        if status_code != 429:
+            return
+        try:
+            from datasources import budget
+
+            budget.record_rate_limited("hdx")
+        except Exception:  # noqa: BLE001
+            pass
+
     # =========================================================================
     # Core API Methods (Internal)
     # =========================================================================
@@ -473,6 +494,10 @@ class HDXClient:
                 return cached
 
         rate_err = await self._acheck_rate_limit()
+        if not rate_err:
+            # The shared budget is a short SQLite transaction; any wait it
+            # needs is bounded by max_rate_limit_wait, as for the local limiter.
+            rate_err = await asyncio.to_thread(self._check_shared_budget)
         if rate_err:
             return HDXResult(
                 success=False,
@@ -505,6 +530,7 @@ class HDXClient:
             return result
 
         except httpx.HTTPStatusError as e:
+            self._note_status(e.response.status_code)
             logger.error(f"HDX API error: {e.response.status_code} - {e.response.text[:200]}")
             return HDXResult(
                 success=False,
@@ -536,7 +562,7 @@ class HDXClient:
             if cached is not None:
                 return cached
 
-        rate_err = self._check_rate_limit()
+        rate_err = self._check_rate_limit() or self._check_shared_budget()
         if rate_err:
             return HDXResult(
                 success=False,
@@ -569,6 +595,7 @@ class HDXClient:
             return result
 
         except httpx.HTTPStatusError as e:
+            self._note_status(e.response.status_code)
             return HDXResult(
                 success=False,
                 tool=endpoint.strip("/").replace("/", "_"),
