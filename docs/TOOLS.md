@@ -9,9 +9,9 @@ Observability > Tool Usage.
 
 | Group | Count | Requirement | Purpose |
 |---|---|---|---|
-| ReliefWeb | 17 | `RELIEFWEB_APPNAME` | Search reports/disasters/headlines, read full content, ingest, knowledge base |
+| ReliefWeb | 17 | `RELIEFWEB_APPNAME` | Search reports/disasters/headlines, read full content, knowledge base; the 5 ingest/convert tools are admin-only |
 | HDX | 7 | `HDX_APP_IDENTIFIER` | Country overview, refugees, IDPs, IPC phases, funding, conflict events |
-| NewsAPI | 3 | `NEWS_API_KEY` | News search, headlines, sources |
+| NewsAPI | 2 | `NEWS_API_KEY` | News search, headlines |
 | GDACS | 2 | none | Rapid-onset disaster alerts and event details |
 | Weather | 3 | none | Forecast, geocoding, air quality |
 | World Bank | 2 | none | Development indicators and country profiles |

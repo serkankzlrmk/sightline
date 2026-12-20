@@ -4,10 +4,10 @@ News Tools — LangChain @tool definitions for Sightline.
 These tools give the agent access to world news data via NewsAPI.org.
 No MCP server dependency — direct HTTP client.
 
-3 tools:
+Agent tools (NEWS_TOOLS):
   1. news_search     — Search news articles by keyword, country, language, date range
   2. news_headlines   — Get top/breaking headlines by country and category
-  3. news_sources     — List available news sources by category, language, country
+  news_sources (not registered with the agent) lists sources by category, language, country.
 
 Usage:
   The agent automatically uses these tools when the user asks about
@@ -209,8 +209,9 @@ def news_sources(category: str | None = None, language: str | None = None, count
 
 # ── Tool list for agent registration ─────────────────────────────────────────
 
+# news_sources stays importable but is not offered to the chat agent:
+# news_search already filters by source, and listing outlets answers no question.
 NEWS_TOOLS = [
     news_search,
     news_headlines,
-    news_sources,
 ]

@@ -455,6 +455,20 @@ model_with_tools = _LazyBoundModel()
 logger.info("Model tool binding deferred to first use (lazy)")
 
 
+# Tools that write to the report corpus or the output folder. The scheduled
+# ReliefWeb ingest already keeps the corpus current, so only admins get them.
+ADMIN_ONLY_TOOLS = frozenset(
+    {
+        "ingest_report_from_api",
+        "ingest_reports_batch",
+        "convert_report_to_markdown",
+        "convert_report_to_json",
+        "convert_reports_batch",
+    }
+)
+PREMIUM_ONLY_TOOLS = frozenset({"sql_query"})
+
+
 def get_tools_for_mode(mode: str = "analyst", role: str = "free") -> list:
     """Return the tool set appropriate for the given agent mode and user role.
 
@@ -465,20 +479,17 @@ def get_tools_for_mode(mode: str = "analyst", role: str = "free") -> list:
       only; write tools remain available to the model).
 
     Roles:
-    - free: Excludes SQL tool.
+    - free: Excludes SQL and the admin-only tools.
             Free users can still use humanitarian data tools (ReliefWeb, HDX, etc.)
-    - premium/admin: Full tool set including SQL.
+    - premium: Adds SQL.
+    - admin: Full tool set, including the tools that write to the corpus or
+             the output folder (ingest / convert).
     """
-    # Base: all tools
     tools = list(all_tools)
-
-    # Role-based filtering: restrict SQL for free users
-    _premium_only_tools = {
-        "sql_query",
-    }
+    if role != "admin":
+        tools = [t for t in tools if t.name not in ADMIN_ONLY_TOOLS]
     if role == "free":
-        tools = [t for t in tools if t.name not in _premium_only_tools]
-
+        tools = [t for t in tools if t.name not in PREMIUM_ONLY_TOOLS]
     return tools
 
 
