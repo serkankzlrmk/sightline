@@ -326,30 +326,20 @@ def test_country_brief_attaches_tiered_indicators(monkeypatch):
     assert result["brief"]["indicator_note"] == "tier labels"
 
 
-def test_country_brief_redirects_artifact_when_output_is_read_only(tmp_path, monkeypatch):
-    """The MCP container mounts the output volume read-only; the generator's
-    artifact write must be redirected to a writable temp dir instead of failing."""
+def test_country_brief_is_local_only(monkeypatch):
+    """The MCP card must not call upstream APIs or write the product artifact."""
     from sightline_read import briefs
-    from sitrep import country_summary as cs_mod
 
-    ro_dir = tmp_path / "readonly"
-    ro_dir.mkdir()
-    ro_dir.chmod(0o500)
-    monkeypatch.setattr(cs_mod, "COUNTRY_SUMMARY_DIR", ro_dir / "country_summaries")
-    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    seen = {}
 
-    def fake_generate(name, force_hdx=False):
-        # Mirrors the real generator: it persists its artifact.
-        (cs_mod.COUNTRY_SUMMARY_DIR / f"{name}.json").write_text("{}", encoding="utf-8")
+    def fake_generate(name, force_hdx=False, local_only=False):
+        seen["local_only"] = local_only
         return {"country": name, "iso3": "UKR", "severity": "high"}
 
     monkeypatch.setattr("sitrep.country_summary.generate_country_summary", fake_generate)
     briefs._CACHE.clear()
     result = briefs.country_brief("UKR")
-    assert result["ok"] is True
-    assert result["brief"]["severity"] == "high"
-    assert cs_mod.COUNTRY_SUMMARY_DIR.name == "sightline_country_summaries"
-    assert cs_mod.COUNTRY_SUMMARY_DIR.exists()
+    assert result["ok"] is True and seen["local_only"] is True
 
 
 def test_country_brief_maps_iso3_and_reports_missing_data(monkeypatch):
@@ -358,7 +348,7 @@ def test_country_brief_maps_iso3_and_reports_missing_data(monkeypatch):
 
     seen = {}
 
-    def fake_generate(name, force_hdx=False):
+    def fake_generate(name, force_hdx=False, local_only=False):
         seen["name"] = name
         return None
 
@@ -399,7 +389,7 @@ def test_country_brief_accepts_country_names(monkeypatch, given, iso, name):
 
     seen = {}
 
-    def fake_generate(country_name, force_hdx=False):
+    def fake_generate(country_name, force_hdx=False, local_only=False):
         seen["name"] = country_name
         return {"country": country_name, "summary": "fixture"}
 
@@ -576,7 +566,7 @@ def test_country_brief_wraps_generator(monkeypatch):
     module = types.ModuleType("sitrep.country_summary")
     calls = {"n": 0}
 
-    def generate_country_summary(iso3):
+    def generate_country_summary(iso3, local_only=False):
         calls["n"] += 1
         return {"country": iso3, "summary": "ok"}
 

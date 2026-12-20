@@ -281,12 +281,39 @@ def _data_freshness(max_date: str | None, now: datetime | None = None) -> dict:
     }
 
 
-def generate_country_summary(country: str, force_hdx: bool = False) -> dict | None:
+def _local_gdacs_alerts(iso3: str) -> list[dict]:
+    """Active GDACS alerts from the local hazard store (filled by the hourly hazards loop)."""
+    if not iso3:
+        return []
+    try:
+        from datasources.hazards import get_active_hazards
+
+        rows = get_active_hazards(country_iso3=iso3, source="gdacs", limit=5)
+    except Exception as e:
+        logger.debug("local GDACS read failed for %s: %s", iso3, e)
+        return []
+    return [
+        {
+            "event_type": r.get("hazard_type", ""),
+            "alert_level": r.get("severity", ""),
+            "title": r.get("title", ""),
+            "severity": r.get("severity", ""),
+            "from_date": r.get("event_date", ""),
+            "to_date": r.get("expires_at", ""),
+        }
+        for r in rows
+    ]
+
+
+def generate_country_summary(country: str, force_hdx: bool = False, local_only: bool = False) -> dict | None:
     """Generate a full intelligence summary for a single country.
 
     Args:
         country: Country name (as stored in ReliefWeb/ChromaDB)
         force_hdx: If True, always fetch HDX data (even if not in top countries)
+        local_only: If True, make no upstream calls: GDACS alerts come from the
+            local hazard store, and HDX / World Bank figures are reused from the
+            previous summary only while they are within their TTL.
 
     Returns:
         Summary dict or None if insufficient data.
@@ -332,7 +359,12 @@ def generate_country_summary(country: str, force_hdx: bool = False) -> dict | No
     # 3. HDX data (only for top countries or if forced) — 30-day TTL
     hdx_fetched_at = 0
     hdx_data = {}
-    if force_hdx or report_count >= 10:  # Fetch HDX for countries with 10+ reports
+    if local_only:
+        prev_fetched = existing.get("hdx_fetched_at", 0) or 0
+        if (time.time() - prev_fetched) <= EXTERNAL_DATA_TTL:
+            hdx_data = existing.get("hdx_data", {})
+            hdx_fetched_at = prev_fetched
+    elif force_hdx or report_count >= 10:  # Fetch HDX for countries with 10+ reports
         prev_fetched = existing.get("hdx_fetched_at", 0) or 0
         if force_hdx or (time.time() - prev_fetched) > EXTERNAL_DATA_TTL:
             hdx_data = _fetch_hdx_data(country, iso3)
@@ -343,14 +375,18 @@ def generate_country_summary(country: str, force_hdx: bool = False) -> dict | No
             hdx_fetched_at = prev_fetched
 
     # 4. GDACS alerts — always fresh (disaster alerts change daily)
-    gdacs_alerts = _fetch_gdacs_alerts(iso3)
+    gdacs_alerts = _local_gdacs_alerts(iso3) if local_only else _fetch_gdacs_alerts(iso3)
     gdacs_fetched_at = time.time()
 
     # 5. World Bank (quick, cached) — 30-day TTL
     worldbank_fetched_at = 0
     worldbank = {}
     prev_wb_fetched = existing.get("worldbank_fetched_at", 0) or 0
-    if force_hdx or (time.time() - prev_wb_fetched) > EXTERNAL_DATA_TTL:
+    if local_only:
+        if (time.time() - prev_wb_fetched) <= EXTERNAL_DATA_TTL:
+            worldbank = existing.get("worldbank_indicators", {})
+            worldbank_fetched_at = prev_wb_fetched
+    elif force_hdx or (time.time() - prev_wb_fetched) > EXTERNAL_DATA_TTL:
         worldbank = _fetch_worldbank_profile(iso3)
         worldbank_fetched_at = time.time()
     else:
@@ -409,6 +445,11 @@ def generate_country_summary(country: str, force_hdx: bool = False) -> dict | No
         "generated_at": datetime.now(UTC).isoformat(),
         "generated_ts": time.time(),
     }
+
+    if local_only:
+        # A local-only card is a read-side view: never overwrite the product's
+        # cached artifact (it would drop the HDX / World Bank TTL cache).
+        return summary
 
     # Save to JSON file
     safe_name = safe_filename(country)

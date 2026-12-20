@@ -656,14 +656,14 @@ def register(app, settings: Settings) -> None:
 
     # ── country brief ──────────────────────────────────────────────────────
     @app.tool(
-        # Reaches live external services (HDX, World Bank, GDACS), hence openWorldHint=true;
-        # it still never mutates anything.
-        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+        # Built only from Sightline's own stores (corpus, indicators, hazards): closed-world.
+        annotations=READ_ONLY,
         description=(
-            "Country intelligence card: key figures, funding gaps and displacement, built from "
-            "live humanitarian sources (HDX, World Bank, GDACS) with a TTL cache. Use it for "
-            "a quick country orientation before deeper evidence search. Cached responses are "
-            "flagged with cache_hit."
+            "Country intelligence card: report coverage, themes, funding, displacement and "
+            "active GDACS alerts, built from Sightline's own stores (report corpus, stored "
+            "indicators with tier and as-of date, hourly hazard feed). No live upstream calls. "
+            "Use it for a quick country orientation before deeper evidence search. Cached "
+            "responses are flagged with cache_hit."
         ),
     )
     @describe_params

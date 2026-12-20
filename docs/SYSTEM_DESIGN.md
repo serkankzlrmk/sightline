@@ -162,7 +162,7 @@ embeddings/memory, not live chunk search. This avoids ARM64 Chroma segfaults.
 |---|---|---|
 | SITREP | Premium UI / API | `output/reports/*.json|.md` |
 | SITREP | Premium UI / API | `output/reports/*.json|.md` |
-| Country cards | on demand (MCP `get_country_brief`, cached) | generated live from HDX/WB/GDACS |
+| Country cards | on demand (MCP `get_country_brief`, cached) | built from local stores only (corpus, indicators, hazards); no upstream calls |
 
 The editorial products (weekly bulletin, daily digest, deep dives, newsletter) were
 retired with the core-focus pivot and are preserved on
