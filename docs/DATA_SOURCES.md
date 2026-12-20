@@ -145,6 +145,18 @@ report. Overrides: `SYNC_CADENCE_HOURS_<NAME>` (e.g. `SYNC_CADENCE_HOURS_HDX=72`
 `SYNC_DISABLED=dtm,ipc`. `python -m datasources.scheduler status` prints each feed's
 next due time and why.
 
+Upstream budget: `datasources/budget.py` keeps one request budget per provider in
+`sync_state.db` (next to the indicator store), shared by the web workers, the MCP server
+and the ingest container, instead of a separate in-memory limiter per process. Each
+budget has a `sync` lane (the ingest container sets `UPSTREAM_BUDGET_LANE=sync`) and an
+`interactive` lane (chat and MCP); a lane always gets its reserved share and may use
+spare capacity beyond it, minus a small headroom kept for the other lane. HDX HAPI is
+enforced (60 requests per minute, 67% reserved for sync); ReliefWeb (1000 per day) starts
+in observe mode, which records requests past the cap without refusing them. Requests,
+refusals and provider 429s are recorded, and `scripts/alert_check.py` alerts on refused
+requests, repeated 429s, a daily cap above 90%, and on any feed with three consecutive
+failed runs. The budget fails open: if the state file is unusable, requests go ahead.
+
 The contract:
 
 - deterministic run key `<source>:<scope>:<scheduled window YYYY-MM-DD>` + attempt;

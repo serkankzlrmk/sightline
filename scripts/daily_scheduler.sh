@@ -13,6 +13,11 @@ set -eu
 # Marker lives on the data volume so a container recreate does not re-run the
 # same day twice; fall back to /tmp when the volume is not writable.
 LAST_RUN_FILE=/app/data/.last_daily_run
+
+# Everything this container starts is scheduled ingest: it draws on the "sync"
+# lane of the shared upstream request budget (datasources/budget.py), so chat
+# and MCP traffic keep their own share of each provider's rate limit.
+export UPSTREAM_BUDGET_LANE=sync
 [ -w /app/data ] || LAST_RUN_FILE=/tmp/sightline-last-run-date
 
 next_daily_run() {

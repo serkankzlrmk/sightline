@@ -5,6 +5,7 @@ Shared utilities for API operations
 
 import json
 import logging
+import os
 import re
 import time
 from datetime import datetime
@@ -182,6 +183,27 @@ def validate_date(date_str: str) -> tuple[bool, str | None]:
 # ========================================================================
 
 
+def _budget_upstream(url: str) -> str:
+    """Upstream name for the shared request budget (datasources/budget.py), or ''."""
+    try:
+        from datasources import budget
+    except Exception:  # noqa: BLE001 — the budget is optional
+        return ""
+    return budget.upstream_for_url(url)
+
+
+def _budget_acquire(upstream: str) -> bool:
+    from datasources import budget
+
+    return budget.acquire(upstream, max_wait_s=float(os.getenv("UPSTREAM_BUDGET_MAX_WAIT_S", "10")))
+
+
+def _budget_rate_limited(upstream: str) -> None:
+    from datasources import budget
+
+    budget.record_rate_limited(upstream)
+
+
 def retry_request(
     method: str, url: str, max_retries: int = None, retry_delay: float = None, **kwargs
 ) -> requests.Response:
@@ -211,6 +233,11 @@ def retry_request(
     """
     if not ENABLE_RETRY:
         # Retry disabled — single shot
+        upstream = _budget_upstream(url)
+        if upstream and not _budget_acquire(upstream):
+            raise requests.exceptions.RequestException(
+                f"Shared {upstream} request budget exhausted; not calling {method.upper()} {url}"
+            )
         fn = getattr(requests, method.lower())
         return fn(url, **kwargs)
 
@@ -220,12 +247,19 @@ def retry_request(
     fn = getattr(requests, method.lower())
     last_error: Exception | None = None
 
+    upstream = _budget_upstream(url)
     for attempt in range(1, _max_retries + 1):
+        if upstream and not _budget_acquire(upstream):
+            raise requests.exceptions.RequestException(
+                f"Shared {upstream} request budget exhausted; not calling {method.upper()} {url}"
+            )
         try:
             response = fn(url, **kwargs)
 
             # Rate limit — exponential backoff
             if response.status_code == 429:
+                if upstream:
+                    _budget_rate_limited(upstream)
                 wait = _retry_delay * (2 ** (attempt - 1))
                 logger.warning(
                     "Rate limit (429) on %s %s. Attempt %d/%d. Waiting %.1fs.",

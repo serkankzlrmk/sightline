@@ -15,6 +15,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("SERVER_DEBUG", "true")
 os.environ.setdefault("SERVER_HOST", "127.0.0.1")
 os.environ.setdefault("DEV_AUTH_BYPASS", "true")
+# The shared upstream budget (datasources/budget.py) writes a state file next to
+# the indicator store; tests opt in explicitly (tests/test_upstream_budget.py).
+os.environ.setdefault("UPSTREAM_BUDGET_ENABLED", "0")
 
 import pytest
 
