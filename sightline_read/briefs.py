@@ -1,27 +1,27 @@
 """
 sightline_read.briefs — country intelligence card for the MCP surface.
 
-Wraps the existing product generator (`sitrep.country_summary`) with a small
-TTL cache. The paused country-summary cron is irrelevant here: the card is built
-on demand from live sources when the cache is cold.
+Wraps the existing product generator (`sitrep.country_summary`) in local-only
+mode with a small TTL cache. The card is built from Sightline's own stores: the
+report corpus, stored indicators and the local hazard store. It makes no
+upstream calls; HDX and World Bank figures appear only when the product's
+cached summary still holds them within their TTL.
 
-Network access happens inside the wrapped function; failures are returned as a
-structured error so an LLM can explain them instead of seeing a stack trace.
+Failures are returned as a structured error so an LLM can explain them instead
+of seeing a stack trace.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import tempfile
 import threading
-from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 _CACHE: dict[str, tuple[float, dict]] = {}
 _LOCK = threading.Lock()
-_TTL_S = float(__import__("os").getenv("MCP_BRIEF_CACHE_TTL", "3600"))
+_TTL_S = float(os.getenv("MCP_BRIEF_CACHE_TTL", "3600"))
 
 
 def _cache_get(key: str):
@@ -95,21 +95,9 @@ def country_brief(country: str) -> dict:
                 "brief": None,
                 "error": f"unknown ISO3 code {iso!r}",
             }
-        # The MCP container mounts the output volume read-only; the generator
-        # persists its artifact, which would raise OSError there. Redirect the
-        # artifact directory to a writable temp path when that happens.
-        from sitrep import country_summary as _cs
-
-        try:
-            _cs.COUNTRY_SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
-            writable = os.access(_cs.COUNTRY_SUMMARY_DIR, os.W_OK)
-        except OSError:
-            writable = False
-        if not writable:
-            _tmp = Path(tempfile.gettempdir()) / "sightline_country_summaries"
-            _tmp.mkdir(parents=True, exist_ok=True)
-            _cs.COUNTRY_SUMMARY_DIR = _tmp
-        brief = generate_country_summary(name)
+        # local_only: no upstream calls and no artifact write (the MCP
+        # container mounts the output volume read-only).
+        brief = generate_country_summary(name, local_only=True)
         if brief is None:
             return {
                 "ok": False,

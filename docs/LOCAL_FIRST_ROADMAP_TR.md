@@ -33,7 +33,7 @@
 | `search_evidence`, `list_reports`, `get_report`, `browse_corpus` | Yerel `reliefweb.db` (FTS5 BM25, `mode=ro`) |
 | `get_funding_and_displacement`, `list_indicators` | Yerel `indicators.db` (`v_latest_indicator` / `read_points`) |
 | `list_sitreps`, `get_sitrep`, `build_sitrep_bundle` | Yerel `output/` + corpus + indicators |
-| **`get_country_brief`** | **Canlı.** `sitrep.country_summary` her soğuk çağrıda GDACS'a gidiyor; HDX/World Bank için 30 günlük dosya TTL'i var ama MCP konteynerinde `output/` salt-okunur olduğundan artefakt `/tmp`'ye yönleniyor, yani restart sonrası HDX/WB yeniden çekiliyor. Bellek önbelleği 1 sa. |
+| **`get_country_brief`** | **Local (Dec 2026).** Built with `generate_country_summary(local_only=True)`: GDACS alerts from `live_hazards`, stored indicators attached, HDX/World Bank only from a still-fresh cached summary. No upstream calls and no artifact write. |
 
 **Web chat (`agent/relief_agent.py`, ~60 araç)** — sayısal soruların çoğu canlı:
 
