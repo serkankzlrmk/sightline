@@ -22,6 +22,17 @@ from reliefweb_api.reliefweb_utils import format_error, format_response
 logger = logging.getLogger(__name__)
 
 
+def _local_plans(tool: str, country_code: str, year: int) -> str | None:
+    """Stored FTS plan requirements for the country and year (LOCAL_FIRST_TOOLS), or None."""
+    from sightline_read.local_first import try_local
+
+    try:
+        wanted = int(year)
+    except (TypeError, ValueError):
+        return None
+    return try_local(tool, "fts.requirements", country_code, detail_hint=False, year=wanted)
+
+
 @tool
 def fts_get_funding_plan(country_code: str, year: int = 2025) -> str:
     """OCHA FTS'ten ülkenin insani fonlama planını getir.
@@ -34,6 +45,9 @@ def fts_get_funding_plan(country_code: str, year: int = 2025) -> str:
         Plan adı, kategori (HRP/Flash Appeal), fonlama ihtiyacı (USD),
         ilgili acil durumlar.
     """
+    local = _local_plans("fts_get_funding_plan", country_code, year)
+    if local is not None:
+        return local
     client = get_fts_client()
     if not client:
         return format_error("FTSUnavailable", "FTS client başlatılmadı")
@@ -66,6 +80,9 @@ def fts_get_funding_gap(country_code: str, year: int = 2025) -> str:
         Tüm planların toplam orijinal/revize requirement'ı (USD).
         Gerçekleşen fonla karşılaştırmak için hdx_get_funding kullanın.
     """
+    local = _local_plans("fts_get_funding_gap", country_code, year)
+    if local is not None:
+        return local
     client = get_fts_client()
     if not client:
         return format_error("FTSUnavailable", "FTS client başlatılmadı")

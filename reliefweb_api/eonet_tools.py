@@ -25,6 +25,11 @@ def eonet_events(category: str = "", days: int = 30, limit: int = 15) -> str:
         days: look-back window in days (1-365, default 30).
         limit: max events (1-50, default 15).
     """
+    from sightline_read.local_first import hazards_local
+
+    local = hazards_local("eonet_events", event_type=category, days=days, limit=limit)
+    if local is not None:
+        return local
     client = get_eonet_client()
     if client is None:
         return json.dumps({"ok": False, "error": "EONET client not initialised"})

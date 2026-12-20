@@ -33,18 +33,28 @@ Observability > Tool Usage.
 
 ## Local-first tools
 
-Five chat tools can answer country totals from the local indicator store instead of calling
-the live API. Enable them with the `LOCAL_FIRST_TOOLS` environment variable (default: off, so
+Ten chat tools can answer from Sightline's local stores (indicator store and hazard store)
+instead of calling the live API. Enable them with the `LOCAL_FIRST_TOOLS` environment variable (default: off, so
 every tool behaves as before):
 
 | Value | Effect |
 |---|---|
 | unset, empty, `0`, `off` | Disabled (default) |
-| `1`, `all`, `on` | All five tools |
+| `1`, `all`, `on` | All ten tools |
 | comma-separated tool names | Only the listed tools, e.g. `hdx_get_idps,unhcr_population` |
 
 The covered tools are `hdx_get_idps`, `hdx_get_refugees`, `hdx_get_ipc_phases`,
-`unhcr_population` and `idmc_displacement`.
+`unhcr_population`, `idmc_displacement`, `hdx_get_funding`, `fts_get_funding_plan`,
+`fts_get_funding_gap`, `gdacs_get_alerts` and `eonet_events`.
+
+- `hdx_get_funding` returns one set of points per appeal (`scope: "per_appeal"`, with
+  `round`, `label`, `appeal_code`) for the newest plan year; appeals are never summed.
+- `fts_get_funding_plan` / `fts_get_funding_gap` serve locally only when the requested `year`
+  has stored plans (the daily FTS sync stores the current year); other years stay live.
+- `gdacs_get_alerts` and `eonet_events` read active events from the hourly hazard store
+  (`live_hazards`) and serve them while the feed's last successful check is within its hard
+  max age (24 h); an empty result from a fresh store is a valid "no active events" answer.
+  `gdacs_get_event_detail` stays live.
 
 - The three HDX tools accept `detail=true` to force the live path when you need the
   per-location breakdown. Local answers carry country totals only.

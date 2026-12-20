@@ -420,6 +420,9 @@ def hdx_get_funding(country_code: str, limit: int = 10) -> str:
         country_code: ISO 3166-1 alpha-3 country code (e.g., 'SYR', 'UKR', 'ETH')
         limit: Maximum number of records to return (default 10, max 50)
     """
+    local = try_local("hdx_get_funding", "hdx.funding", country_code, detail_hint=False)
+    if local is not None:
+        return local
     hdx = get_hdx_client()
     if not hdx:
         return format_error("ServiceUnavailable", "HDX client is not initialized. Set HDX_APP_IDENTIFIER in .env")
