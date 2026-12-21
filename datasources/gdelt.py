@@ -147,7 +147,7 @@ def fetch_country(
     max_records: int,
     now: datetime,
     sleep: Callable[[float], None] = time.sleep,
-    min_interval: float = 6.0,
+    min_interval: float = 10.0,
 ) -> list[dict[str, Any]]:
     """Newest humanitarian-relevant articles for one country in the last ``hours``."""
     name = _country_name(iso3)
@@ -266,7 +266,7 @@ def refresh(
     countries = countries or configured_countries()
     hours = _env_int("GDELT_WINDOW_HOURS", 3, 1, 72)
     max_records = _env_int("GDELT_MAX_RECORDS", 25, 1, 250)
-    min_interval = _env_float("GDELT_MIN_INTERVAL_S", 6.0, 5.0)
+    min_interval = _env_float("GDELT_MIN_INTERVAL_S", 10.0, 5.0)
     retention_days = _env_int("GDELT_RETENTION_DAYS", 14, 1, 90)
 
     begin = _ledger_begin(now)

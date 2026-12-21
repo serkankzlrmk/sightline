@@ -173,6 +173,26 @@ def test_partial_run_with_rows_counts_as_success(monkeypatch):
     assert state["due"] is False
 
 
+def test_partial_rerun_of_unchanged_rows_counts_as_success(monkeypatch):
+    for window in ("2026-12-13", "2026-12-20"):
+        begin = source_runs.begin_run("idmc", "global", window)
+        source_runs.record_page([_point()], run_key=begin["run_key"], attempt=begin["attempt"])
+        source_runs.finish_run(begin["run_key"], begin["attempt"], "partial", error_class="validation")
+    # The second run stored nothing new: its only row was a duplicate.
+    assert source_runs.history(source="idmc", limit=1)[0]["accepted"] == 0
+    state = scheduler.job_state(_job())
+    assert state["last_attempt_status"] == "partial_ok"
+    assert state["consecutive_failures"] == 0
+
+
+def test_default_country_lists_skip_sources_without_data(monkeypatch):
+    from datasources import adapters
+
+    monkeypatch.delenv("DTM_INGEST_COUNTRIES", raising=False)
+    assert not {"MMR", "PSE"} & set(adapters.DEFAULT_DTM_COUNTRIES.split(","))
+    assert "SOM" not in scheduler.DEFAULT_WFP_COUNTRIES.split(",")
+
+
 def test_status_cli(capsys):
     assert scheduler.main(["status"]) == 0
     out = capsys.readouterr().out

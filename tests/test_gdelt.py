@@ -81,7 +81,7 @@ def test_refresh_stores_rows_spaces_requests_and_records_ok(monkeypatch):
     result = gdelt.refresh(("SDN", "YEM"), now=NOW, sleep=sleeps.append)
 
     assert result["status"] == "ok" and result["accepted"] == 3
-    assert sleeps == [6.0]  # one wait between the two countries
+    assert sleeps == [10.0]  # one wait between the two countries
     assert fake.calls[0]["mode"] == "artlist" and fake.calls[0]["format"] == "json"
     signals = gdelt.recent_signals("SDN", hours=24, now=NOW)
     assert sorted(a["url"] for a in signals["articles"]) == ["https://a.example/1", "https://a.example/2"]
@@ -102,7 +102,7 @@ def test_429_backs_off_and_retries(monkeypatch):
     fake = _install(monkeypatch, {"Sudan": [limited, limited, (200, {"articles": [_article("u1")]})]})
     sleeps = []
     result = gdelt.refresh(("SDN",), now=NOW, sleep=sleeps.append)
-    assert result["status"] == "ok" and len(fake.calls) == 3 and sleeps == [12.0, 18.0]
+    assert result["status"] == "ok" and len(fake.calls) == 3 and sleeps == [20.0, 30.0]
 
 
 def test_persistent_429_fails_the_country(monkeypatch):

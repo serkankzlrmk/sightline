@@ -254,6 +254,23 @@ def test_partial_run_with_only_rejected_rows_is_not_failing(stores, monkeypatch)
     assert (fts["status"], fts["last_error_class"]) == ("fresh", "validation")
 
 
+def test_partial_rerun_of_unchanged_rows_is_not_failing(stores, monkeypatch):
+    # An annual dataset fetched weekly: every row is a duplicate, a few rejected.
+    _put_point("fts", _iso(timedelta(hours=1)))
+
+    def state(source, scope=None):
+        if source != "fts":
+            return None
+        return {
+            "last_attempt_status": source_runs.STATUS_PARTIAL,
+            "last_error_class": "validation",
+            "last_run": {"accepted": 0, "duplicates": 640, "corrected": 0},
+        }
+
+    monkeypatch.setattr(source_runs, "source_state", state)
+    assert _entry(_snap(stores), "fts")["status"] == "fresh"
+
+
 def test_partial_run_that_stored_nothing_is_failing(stores, monkeypatch):
     _put_point("fts", _iso(timedelta(hours=1)))
     monkeypatch.setattr(source_runs, "source_state", _ledger(source_runs.STATUS_PARTIAL, "validation", 0))

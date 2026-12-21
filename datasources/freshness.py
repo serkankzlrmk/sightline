@@ -114,7 +114,7 @@ def _ledger_overlay(key: str) -> tuple[bool, str]:
         # data. It keeps its error class for the operator but does not read as
         # failing. Truncated pages and identity collisions still do.
         last_run = state.get("last_run") or {}
-        if int(last_run.get("accepted") or 0) > 0:
+        if source_runs.delivered_rows(last_run) > 0:
             failing = False
     return failing, error_class
 

@@ -166,3 +166,15 @@ def test_recently_expired_hazards_are_not_flagged(stores):
     data = overview.data_overview(now=NOW, corpus_db_path=stores["corpus"])
     hazards = next(s for s in data["stores"] if s["key"] == "hazards")
     assert hazards["retention"]["rows_past_window"] == 1
+
+
+def test_alerts_show_validation_and_failure_reasons():
+    from datasources.overview import _alerts
+
+    sources = [
+        {"label": "IDMC", "status": "fresh", "last_error_class": "validation", "last_error_detail": "2 rows rejected"},
+        {"label": "FTS", "status": "failing", "last_error_class": "upstream", "last_error_detail": "HTTP 503"},
+    ]
+    messages = [a["message"] for a in _alerts([], sources, None, [])]
+    assert "FTS: failing (upstream) - HTTP 503" in messages
+    assert "IDMC: 2 rows rejected" in messages

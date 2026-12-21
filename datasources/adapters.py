@@ -164,7 +164,7 @@ def idmc_adapter(client=None) -> SourceAdapter:
     return SourceAdapter(key="idmc", scope="global", fetch=fetch, label="IDMC GIDD")
 
 
-DEFAULT_DTM_COUNTRIES = "AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN"
+DEFAULT_DTM_COUNTRIES = "AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,HTI,MLI,NER,TCD,KEN"
 
 
 def dtm_adapter(countries: tuple[str, ...] | None = None, as_of: str = "", call_tool=None) -> SourceAdapter:

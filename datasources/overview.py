@@ -38,8 +38,8 @@ GRID_SOURCES: tuple[tuple[str, str], ...] = (
 
 # Scheduler defaults, mirrored from scripts/daily_scheduler.sh so the grid can
 # flag a country that is meant to be ingested but has no rows.
-_DEFAULT_DTM_COUNTRIES = "AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,PSE,MMR,HTI,MLI,NER,TCD,KEN"
-_DEFAULT_WFP_COUNTRIES = "SDN,YEM,SOM,SSD,ETH,AFG,SYR,COD,NGA,HTI"
+_DEFAULT_DTM_COUNTRIES = "AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,HTI,MLI,NER,TCD,KEN"
+_DEFAULT_WFP_COUNTRIES = "SDN,YEM,SSD,ETH,AFG,SYR,COD,NGA,HTI"
 
 WFP_RETENTION_DAYS = 365
 HAZARD_PURGE_GRACE_S = 2 * 3600
@@ -298,11 +298,16 @@ def _alerts(stores: list[dict], sources: list[dict], coverage: dict | None, unav
         status = src.get("status")
         if status == "failing":
             detail = src.get("last_error_class") or "last run failed"
-            alerts.append({"level": "error", "area": "source", "message": f"{src['label']}: failing ({detail})"})
+            reason = src.get("last_error_detail") or ""
+            message = f"{src['label']}: failing ({detail})" + (f" - {reason}" if reason else "")
+            alerts.append({"level": "error", "area": "source", "message": message})
         elif status == "stale":
             alerts.append({"level": "warn", "area": "source", "message": f"{src['label']}: data is stale"})
         elif status == "never":
             alerts.append({"level": "warn", "area": "source", "message": f"{src['label']}: no data ingested yet"})
+        elif src.get("last_error_class") == "validation":
+            detail = src.get("last_error_detail") or "some provider rows were rejected"
+            alerts.append({"level": "warn", "area": "source", "message": f"{src['label']}: {detail}"})
         elif src.get("last_error_class") == "country_skipped":
             detail = src.get("last_error_detail") or "some countries were skipped"
             alerts.append({"level": "warn", "area": "source", "message": f"{src['label']}: {detail}"})
