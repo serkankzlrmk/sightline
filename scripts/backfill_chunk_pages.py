@@ -31,7 +31,7 @@ import logging
 import re
 import sqlite3
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import config
 from datasources import budget, source_runs
@@ -69,6 +69,7 @@ class _ReportChanged(Exception):
 _CANDIDATE_WHERE = """
     r.has_pdf = 1 AND r.url LIKE 'http%'
     AND (? IS NULL OR r.report_id < ?)
+    AND (? IS NULL OR substr(r.date, 1, 10) >= ?)
     AND EXISTS (
         SELECT 1 FROM chunks c
         WHERE c.report_id = r.report_id AND c.source_type = 'pdf' AND c.page_start IS NULL
@@ -213,12 +214,17 @@ _OUTCOME_COUNTERS = {
 }
 
 
-def _count_remaining(db_path: str, position: int | None) -> int:
+def _count_remaining(db_path: str, position: int | None, since: str | None = None) -> int:
     conn = _connect(db_path)
     try:
-        return int(conn.execute(REMAINING_SQL, (position, position)).fetchone()[0])
+        return int(conn.execute(REMAINING_SQL, (position, position, since, since)).fetchone()[0])
     finally:
         conn.close()
+
+
+def _parse_since(value: str) -> str:
+    """Validate a YYYY-MM-DD date and return it in that form."""
+    return date.fromisoformat(str(value).strip()).isoformat()
 
 
 # ── Run ─────────────────────────────────────────────────────────────────────
@@ -232,9 +238,15 @@ def run_backfill(
     sleep_s: float = 1.5,
     dry_run: bool = False,
     from_start: bool = False,
+    since: str | None = None,
     sleep=time.sleep,
 ) -> dict:
-    """Backfill up to max_reports reports and record the run in the ledger."""
+    """Backfill up to max_reports reports and record the run in the ledger.
+
+    since (YYYY-MM-DD) limits the run to reports published on or after that date.
+    """
+    if since is not None:
+        since = _parse_since(since)
     max_reports = max(1, int(max_reports))
     batch_size = max(1, min(int(batch_size), MAX_BATCH))
     scope = SCOPE_DRY if dry_run else SCOPE_BACKFILL
@@ -279,7 +291,10 @@ def run_backfill(
             want = min(batch_size, max_reports - counters["examined"])
             conn = _connect(db_path)
             try:
-                ids = [int(row[0]) for row in conn.execute(CANDIDATE_SQL, (position, position, want)).fetchall()]
+                ids = [
+                    int(row[0])
+                    for row in conn.execute(CANDIDATE_SQL, (position, position, since, since, want)).fetchall()
+                ]
             finally:
                 conn.close()
             if not ids:
@@ -320,7 +335,7 @@ def run_backfill(
         error = exc
         log.error("page backfill stopped: %s", exc)
 
-    remaining = _count_remaining(db_path, position)
+    remaining = _count_remaining(db_path, position, since)
     if error is not None:
         status, error_class, detail = (
             source_runs.STATUS_FAILED,
@@ -351,6 +366,7 @@ def run_backfill(
         "status": status,
         "scope": scope,
         "dry_run": dry_run,
+        "since": since or "",
         **counters,
         "remaining": remaining,
         "cursor": str(position) if position is not None else "",
@@ -366,7 +382,7 @@ def pdf_status(db_path: str) -> dict:
             "SELECT COUNT(*) AS total, COUNT(page_start) AS with_pages FROM chunks WHERE source_type = 'pdf'"
         ).fetchone()
         reports = conn.execute("SELECT COUNT(*) FROM reports WHERE has_pdf = 1").fetchone()[0]
-        candidates = conn.execute(REMAINING_SQL, (None, None)).fetchone()[0]
+        candidates = conn.execute(REMAINING_SQL, (None, None, None, None)).fetchone()[0]
     finally:
         conn.close()
     cursor = IngestState(db_path).get(CURSOR_KEY) or ""
@@ -388,6 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sleep", type=float, default=1.5, help="seconds between PDF downloads")
     parser.add_argument("--dry-run", action="store_true", help="download and compare, write nothing")
     parser.add_argument("--from-start", action="store_true", help="ignore the saved cursor")
+    parser.add_argument("--since", default=None, help="only reports published on or after YYYY-MM-DD")
     parser.add_argument("--status", action="store_true", help="print page coverage and exit")
     args = parser.parse_args(argv)
 
@@ -401,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
         sleep_s=args.sleep,
         dry_run=args.dry_run,
         from_start=args.from_start,
+        since=args.since,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 1 if result["status"] == source_runs.STATUS_FAILED else 0
