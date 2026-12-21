@@ -1,7 +1,7 @@
 # Tool Inventory
 
-The chat agent binds **31 native tools by default** for free and premium users (30 for free,
-which have no `sql_query`), and 36 for admins, who also get the five ingest/convert tools.
+The chat agent binds **32 native tools by default** for free and premium users (31 for free,
+which have no `sql_query`), and 37 for admins, who also get the five ingest/convert tools.
 Optional keyed sources (ACLED, UNHCR API, FIRMS, GIEWS) and MCP servers add more when they
 are configured. The public MCP server has its own 21 read-only tools, all answered from
 Sightline's stores (see `docs/MCP_ONBOARDING.md`). Admin check: `GET /api/agent/capabilities`
@@ -31,6 +31,7 @@ provenance. The per-source tools stay importable and keep their names in `LOCAL_
 | Indicators | `query_indicators`, `indicator_availability` | local | Tiered indicator store |
 | GDACS | `gdacs_get_alerts` | local first | Hourly hazard store; `event_id` returns one alert's detail (live) |
 | Natural events | `eonet_events` | local first | NASA EONET via the hazard store |
+| Media signals | `gdelt_news_signals` | local | GDELT headlines from the hourly `news_signals` store; unverified (tier 3) |
 | IFRC | `ifrc_appeals` | live | Emergency appeals |
 | News | `news_search`, `news_headlines` | live | Needs `NEWS_API_KEY` |
 | Weather | `weather_get_forecast`, `weather_get_air_quality` | live | Place names are geocoded automatically |

@@ -233,6 +233,7 @@ else:
 from reliefweb_api.eonet_tools import EONET_TOOLS, init_eonet_tools
 from reliefweb_api.frankfurter_tools import FRANKFURTER_TOOLS, init_frankfurter_tools
 from reliefweb_api.fts_tools import FTS_TOOLS, init_fts_tools
+from reliefweb_api.gdelt_tools import GDELT_TOOLS
 from reliefweb_api.idmc_tools import IDMC_TOOLS, init_idmc_tools
 from reliefweb_api.ifrcgo_tools import IFRCGO_TOOLS, init_ifrcgo_tools
 from reliefweb_api.imf_tools import IMF_TOOLS, init_imf_tools
@@ -281,6 +282,10 @@ _eonet_initialized = init_eonet_tools(base_url=_eonet_url, timeout=_eonet_timeou
 if _eonet_initialized:
     _tool_groups.append(EONET_TOOLS)
     _tool_labels.append(f"{len(EONET_TOOLS)} Natural events")
+
+# GDELT media signals read the local news_signals store only (hourly ingest).
+_tool_groups.append(GDELT_TOOLS)
+_tool_labels.append(f"{len(GDELT_TOOLS)} Media signals")
 
 _imf_initialized = init_imf_tools(base_url=_imf_url, timeout=_imf_timeout, cache_ttl=_imf_ttl)
 if _imf_initialized:

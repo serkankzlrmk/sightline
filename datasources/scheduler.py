@@ -43,6 +43,7 @@ from datasources import budget, source_runs
 
 logger = logging.getLogger("datasources.scheduler")
 
+HOUR_H = 1.0
 DAY_H = 24.0
 WEEK_H = 7 * 24.0
 
@@ -77,6 +78,12 @@ def _run_wfp() -> dict[str, Any]:
     return ingest.run_wfp_prices_source(countries=countries, force=True)
 
 
+def _run_gdelt() -> dict[str, Any]:
+    from datasources import gdelt
+
+    return gdelt.refresh()
+
+
 def _fts_scope() -> str:
     return f"year={datetime.now(UTC).year}"
 
@@ -92,6 +99,7 @@ def jobs() -> list[Job]:
         Job("dtm", "iom_dtm", "global", WEEK_H, _run_adapter("dtm")),
         Job("ipc", "ipc_hapi", "global", WEEK_H, _run_adapter("ipc")),
         Job("wfp_prices", "wfp_vam", None, WEEK_H, _run_wfp),
+        Job("gdelt", "gdelt", "global", HOUR_H, _run_gdelt),
     ]
     disabled = {part.strip() for part in os.getenv("SYNC_DISABLED", "").split(",") if part.strip()}
     out = []
