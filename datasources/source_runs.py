@@ -551,6 +551,18 @@ def finish_run(
 # ── Reads / summaries ───────────────────────────────────────────────────────
 
 
+def delivered_rows(run: Mapping[str, Any] | None) -> int:
+    """Rows a run stored or confirmed: new (accepted), unchanged (duplicates) and corrected.
+
+    ``accepted`` counts only rows that were new to the store, so a re-run of an
+    unchanged dataset (an annual series fetched weekly) has ``accepted == 0``
+    while it still delivered current data. Health checks use this total.
+    """
+    if not run:
+        return 0
+    return sum(int(run.get(key) or 0) for key in ("accepted", "duplicates", "corrected"))
+
+
 def history(source: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
     conn = _open()
     try:

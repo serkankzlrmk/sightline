@@ -47,7 +47,7 @@ HOUR_H = 1.0
 DAY_H = 24.0
 WEEK_H = 7 * 24.0
 
-DEFAULT_WFP_COUNTRIES = "SDN,YEM,SOM,SSD,ETH,AFG,SYR,COD,NGA,HTI"
+DEFAULT_WFP_COUNTRIES = "SDN,YEM,SSD,ETH,AFG,SYR,COD,NGA,HTI"
 
 
 @dataclass(frozen=True)
@@ -155,7 +155,7 @@ def _consecutive_failures(source: str, scope: str | None) -> int:
             continue
         if status in {source_runs.STATUS_OK, source_runs.STATUS_EMPTY}:
             break
-        if status == source_runs.STATUS_PARTIAL and int(run.get("accepted") or 0) > 0:
+        if status == source_runs.STATUS_PARTIAL and source_runs.delivered_rows(run) > 0:
             break
         count += 1
     return count
@@ -187,7 +187,7 @@ def job_state(job: Job, now: datetime | None = None) -> dict[str, Any]:
     last_run = _last_run(job.source, job.scope)
     if (
         status == source_runs.STATUS_PARTIAL
-        and int(last_run.get("accepted") or 0) > 0
+        and source_runs.delivered_rows(last_run) > 0
         and last_attempt
         and (last_success is None or last_attempt > last_success)
     ):
