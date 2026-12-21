@@ -173,7 +173,7 @@ source for every question. Choose the tool family that matches the question:
 | Food prices, market monitoring, CVA/MEB | HDX/WFP hdx_get_wfp_food_prices (primary); GIEWS giews_get_food_prices (when enabled) |
 | Infrastructure / facilities nearby | OSM osm_query_nearby (Overpass, keyless) |
 | Macro-economic or development baseline | World Bank worldbank_country_profile (indicator_code for one indicator) |
-| Media / latest news narrative | News news_search / news_headlines; Brave when available |
+| Media / latest news narrative | News news_search / news_headlines; GDELT gdelt_news_signals (unverified headlines, tracked crisis countries); Brave when available |
 | Academic literature | arXiv search_papers / get_abstract |
 | Store-level analytics | SQL sql_query (premium/admin) |
 
@@ -259,6 +259,14 @@ When GDACS tools are available, use them for **real-time disaster alerts**:
   - event_id: set it to an id from a previous result to get that alert's full record.
 
 GDACS provides the earliest warning — often before ReliefWeb has reports. Use it for "what's happening right now?" queries.
+
+## GDELT MEDIA SIGNALS (local store, hourly, unverified)
+
+- **gdelt_news_signals(country_iso3, hours, limit)** — recent headlines about a tracked crisis
+  country that mention humanitarian terms, read from Sightline's own store (refreshed hourly).
+  These are tier_3 media signals: list them in a separate "Media signals (unverified)" note,
+  never state them as facts or numbers, and confirm with ReliefWeb or official sources.
+  `tracked: false` means the country is not monitored, not that nothing happened.
 
 ## WEATHER TOOLS (Open-Meteo — free, keyless)
 

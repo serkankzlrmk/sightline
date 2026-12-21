@@ -40,6 +40,7 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | `ipc_hapi` | IPC (via HDX HAPI) | statistics | `HDX_APP_IDENTIFIER` | 60 req/min client limit (HDX HAPI) | IPC food-insecurity phase populations (tier_1 stock) from HDX HAPI; the direct `ipc` API stays declared |
 | `frankfurter` | Frankfurter FX | statistics | keyless | — (1 h cache) | ECB reference FX for MPCA/procurement; aggregated keyless fallback for currencies the ECB does not cover (SDG, SOS, AFN…), labelled tier_2 |
 | `eonet` | NASA EONET | context | keyless | — (15 min cache) | Satellite natural events — tier_3 early warning only |
+| `gdelt` | GDELT 2.0 DOC | media | keyless | ~1 req / 5 s (client spaces requests 6 s) | Hourly news headlines for `GDELT_COUNTRIES` matched to humanitarian terms, stored 14 days in `news_signals` (indicators.db) — tier_3 media signal only |
 | `imf_datamapper` | IMF DataMapper | statistics | keyless | — (24 h cache) | GDP growth, GDP, inflation, population (projections separated); IMF's WAF requires a contact-URL bot user agent |
 
 
@@ -53,6 +54,7 @@ Every locally stored source gets a freshness verdict from its **sync clock** (`f
 | `hdx`, `unhcr_population`, `idmc`, `iom_dtm`, `ipc_hapi` | 604800 (7 d) | 2592000 (30 d) |
 | `wfp_vam` | 604800 (7 d) | 1814400 (21 d) |
 | `gdacs`, `eonet` | 93600 (26 h) | 259200 (72 h) |
+| `gdelt` | 10800 (3 h) | 86400 (24 h) |
 | `reliefweb` | 93600 (26 h) | 259200 (72 h) |
 
 Statuses, in precedence order:
@@ -64,6 +66,8 @@ Statuses, in precedence order:
 5. `stale` - otherwise.
 
 Cadence note: live hazards (GDACS, NASA EONET, USGS, and NASA FIRMS when `FIRMS_MAP_KEY` is set) refresh hourly on their own loop in `scripts/daily_scheduler.sh` (`HAZARDS_REFRESH_INTERVAL_S`, default 3600; `0` moves the refresh back into the daily run). Their TTLs are 3 h fresh / 24 h hard max, so a stopped loop shows as `aging` within hours. ReliefWeb refreshes three times a day: in the 06:00 UTC daily cycle and in corpus-only runs at 12:05 and 18:05 UTC (`RELIEFWEB_EXTRA_INGEST_TIMES`); its TTLs stay 26 h / 72 h. Each hazard refresh is recorded per feed in the run ledger (scope `global`, one window per UTC hour): a fetch error is `failed` (so the feed reads `failing`), and zero events is `empty`, a successful check whose `last_success_at` keeps the feed fresh even though no rows are written.
+
+GDELT media signals run as the `gdelt` job of the per-source scheduler (`datasources/scheduler.py`, hourly cadence, ledger source `gdelt`, scope `global`). One run queries each country in `GDELT_COUNTRIES` (default `SDN,SSD,COD,SOM,ETH,YEM,SYR,AFG,HTI,MMR`) for the last `GDELT_WINDOW_HOURS` (default 3) with at most `GDELT_MAX_RECORDS` (default 25) articles, waiting `GDELT_MIN_INTERVAL_S` (default 6, minimum 5) between requests and retrying a 429 or a dropped connection up to twice with a longer wait. GDELT resets connections whose User-Agent contains "bot", so the client sends a neutral one. A run that loses some countries is `partial` with error class `country_skipped`; rows older than `GDELT_RETENTION_DAYS` (default 14) are purged. Manual run: `python -m datasources.gdelt --refresh`.
 
 ## Declared sources (roadmap, not wired yet)
 
@@ -81,7 +85,6 @@ Declared in the registry so the admin view and docs show the target shape; each 
 | `fewsnet` | tier_2_context | rest | `FEWSNET_TOKEN` |
 | `cloudflare_radar` | tier_3_telemetry | mcp | `CLOUDFLARE_RADAR_TOKEN` (CC BY-NC) |
 | `ioda` | tier_3_telemetry | rest | keyless |
-| `gdelt` | tier_3_telemetry | rest | keyless |
 
 MCP servers are separate (runtime-configurable): `arxiv`, `sequential_thinking`,
 `brave_search` (`BRAVE_API_KEY`), `tavily` (`TAVILY_API_KEY`), plus anything in

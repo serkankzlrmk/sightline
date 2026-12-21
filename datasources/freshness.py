@@ -37,6 +37,8 @@ _HAZARD_SOURCES = {
     "copernicus_ems": "copernicus_ems",
 }
 _CORPUS_SOURCE = "reliefweb"
+# Registry key -> news_signals.source value (media signals, datasources/gdelt.py).
+_NEWS_SOURCES = {"gdelt": "gdelt"}
 
 # (latest fetched_at, latest observation, record count)
 _Probe = tuple[str, str, int]
@@ -156,6 +158,7 @@ def source_freshness(*, now: datetime | None = None, corpus_db_path: str | None 
     indicator_rows = _safe("indicators", lambda: _probe_grouped("indicator_points", "as_of_date"))
     hazard_rows = _safe("hazards", lambda: _probe_grouped("live_hazards", "event_date"))
     corpus_rows = _safe("corpus", lambda: _probe_corpus(corpus_db_path))
+    news_rows = _safe("news", lambda: _probe_grouped("news_signals", "seen_at"))
 
     entries = []
     for spec in SOURCES:
@@ -165,10 +168,12 @@ def source_freshness(*, now: datetime | None = None, corpus_db_path: str | None 
             probe = corpus_rows.get(spec.key)
         elif spec.key in _HAZARD_SOURCES:
             probe = hazard_rows.get(_HAZARD_SOURCES[spec.key])
+        elif spec.key in _NEWS_SOURCES:
+            probe = news_rows.get(_NEWS_SOURCES[spec.key])
         else:
             probe = indicator_rows.get(spec.key)
         fetched_at, observation, records = probe or ("", "", 0)
-        if spec.key in _HAZARD_SOURCES:
+        if spec.key in _HAZARD_SOURCES or spec.key in _NEWS_SOURCES:
             # A feed that answered with zero events writes no rows, so the
             # table's fetched_at stops advancing. The run ledger records that
             # check as an `empty` success; take whichever is newer.

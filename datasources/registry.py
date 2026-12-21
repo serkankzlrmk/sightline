@@ -558,9 +558,12 @@ SOURCES: tuple[SourceSpec, ...] = (
         measure_type="signal",
         docs_url="https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/",
         citation_url="https://www.gdeltproject.org/",
+        freshness_ttl_s=10800,
+        hard_max_age_s=86400,
         keyless=True,
-        integrated=False,
-        notes="Global news volume/tone in 15-minute windows — early tension signals at borders/provinces.",
+        cache_ttl_s=900,
+        notes="Hourly keyword-matched news headlines for GDELT_COUNTRIES (humanitarian terms), "
+        "stored 14 days in news_signals; unverified media signals, never stated as fact.",
     ),
 )
 
