@@ -123,6 +123,7 @@ search, every indicator row — through curated read-only tools:
 `get_country_brief`, `get_funding_and_displacement`, `list_sitreps`, `get_sitrep` | country cards, indicator summaries, existing analyses |
 `build_sitrep_bundle` | the evidence bundle for a report, with visible pipeline steps |
 `check_sitrep_citations` | deterministic citation audit of a draft |
+`verify_claims` | checks that the cited passage or report contains each figure in a claim (textual presence, deterministic) |
 
 There is **no write, update, delete or raw-SQL path** anywhere in the connector:
 the database is opened read-only, so "see everything, change nothing, cite

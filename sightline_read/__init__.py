@@ -1,6 +1,6 @@
 """sightline_read — deterministic read layer shared by the MCP server and tools."""
 
-from sightline_read import briefs, corpus, indicators, reports, response  # noqa: F401
+from sightline_read import briefs, corpus, indicators, reports, response, verify  # noqa: F401
 from sightline_read.corpus import (  # noqa: F401
     SearchFilters,
     ensure_fts,
@@ -36,4 +36,5 @@ __all__ = [
     "response",
     "search",
     "snippet",
+    "verify",
 ]

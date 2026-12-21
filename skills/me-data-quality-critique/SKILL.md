@@ -12,6 +12,7 @@ required_tools:
   - search_evidence
   - get_report
   - get_report_passages
+  - verify_claims
   - check_ethics_guardrail
 ---
 
@@ -24,6 +25,7 @@ Use this workflow whenever critically appraising humanitarian reports, survey fi
 1. **Retrieve primary report text:** Call `search_evidence` and `get_report_passages` to inspect the actual methodology, sample size, dates, and geographic coverage of the cited document (do not judge from a snippet alone).
 2. **Load grading rubric on demand:** Call `get_skill("me-data-quality-critique", reference="evidence_grading_rubric.md")` to attach an explicit 4-tier evidence grade (`High` / `Moderate` / `Low` / `Unverified`) to each major claim.
 3. **Run ethics & data responsibility check:** Call `check_ethics_guardrail` before delivering the critique.
+4. **Confirm quoted figures:** Call `verify_claims` on the figures being critiqued to confirm the cited source contains them before grading.
 
 ## 2. Mandatory Methodological Red Flags (ALNAP EHA)
 

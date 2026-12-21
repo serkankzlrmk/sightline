@@ -133,6 +133,7 @@ def test_tool_catalogue_complete(app_with_corpus):
         "list_reports",
         "get_report",
         "get_report_passages",
+        "verify_claims",
         "get_funding_and_displacement",
         "list_sitreps",
         "get_sitrep",
@@ -875,3 +876,159 @@ def test_report_passages_rejects_long_query(app_with_long_report):
 def test_search_evidence_items_carry_chunk_id(app_with_corpus):
     payload = _call(app_with_corpus, "search_evidence", {"query": "cholera"})
     assert isinstance(payload["data"][0]["chunk_id"], int)
+
+
+# ── verify_claims (claim figures checked against the cited passages) ──────
+
+FIGURES_HEADER = "[REPORT: Figures report | SOURCE: OCHA | DATE: 2026-11-18 | TYPE: HTML]\n"
+
+
+@pytest.fixture()
+def app_with_figures(app_with_corpus, corpus_db):
+    """Report 5 (reliefweb node URL): figures in two headed chunks."""
+    conn = sqlite3.connect(corpus_db)
+    conn.execute(
+        "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+        "VALUES (5,'Figures report','2026-11-18','OCHA','https://reliefweb.int/node/5',"
+        "'[\"Sudan\"]','[\"Health\"]','HTML','English',0,1,0,2,'2026-11-19T06:10:00')"
+    )
+    bodies = [
+        "An estimated 25,612,000 people need assistance.",
+        "Funding coverage reached 8.2% of requirements.",
+    ]
+    for idx, body in enumerate(bodies):
+        content = FIGURES_HEADER + body
+        conn.execute(
+            "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) VALUES (5,?,'html',?,?)",
+            (idx, content, len(content)),
+        )
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    corpus.reset_index_status_cache()
+    return app_with_corpus
+
+
+def _verify(app, claims):
+    return _call(app, "verify_claims", {"claims_json": json.dumps(claims, ensure_ascii=False)})
+
+
+def test_verify_claims_round_trip_from_search_evidence(app_with_figures):
+    found = _call(app_with_figures, "search_evidence", {"query": "coverage"})
+    chunk_id = found["data"][0]["chunk_id"]
+    payload = _verify(app_with_figures, [{"text": "Coverage was 8%", "chunk_id": chunk_id}])
+    item = payload["data"][0]
+    assert item["status"] == "supported"
+    assert item["numbers"][0]["found"] is True
+    assert item["numbers"][0]["match"] == "rounded"
+    assert payload["summary"]["supported"] == 1
+    assert payload["overall"].startswith("1 of 1 claims supported")
+    assert "textual presence" in payload["method_note"]
+    assert payload["corpus_available"] is True
+    assert payload["note"]
+
+
+def test_verify_claims_reports_each_status_in_order(app_with_figures):
+    cid_0 = _call(app_with_figures, "search_evidence", {"query": "assistance"})["data"][0]["chunk_id"]
+    cid_1 = _call(app_with_figures, "search_evidence", {"query": "coverage"})["data"][0]["chunk_id"]
+    claims = [
+        {"text": "25.6 million people need assistance", "chunk_id": cid_0},
+        {"text": "Funding coverage was 77,777%", "chunk_id": cid_1},
+        {"text": "Coverage was 8.2% and 99 people", "chunk_id": cid_1},
+        {"text": "Coverage was 8.2%", "chunk_id": 999999},
+        {"text": "No figures in this sentence at all", "chunk_id": cid_1},
+    ]
+    items = _verify(app_with_figures, claims)["data"]
+    assert [item["index"] for item in items] == [0, 1, 2, 3, 4]
+    assert [item["status"] for item in items] == [
+        "supported",
+        "not_found_in_source",
+        "partially_supported",
+        "citation_not_found",
+        "no_numbers",
+    ]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "not json",
+        '{"text": "a 5 b", "chunk_id": 1}',
+        "[]",
+    ],
+)
+def test_verify_claims_rejects_bad_input_before_running(app_with_figures, raw):
+    payload = _call(app_with_figures, "verify_claims", {"claims_json": raw})
+    assert payload["ok"] is False
+    assert "claims_json" in payload["error"]
+
+
+def test_verify_claims_caps_the_number_of_claims(app_with_figures):
+    claims = [{"text": "Coverage was 8%", "report_id": 5}] * 31
+    payload = _verify(app_with_figures, claims)
+    assert payload["ok"] is False
+    assert "30" in payload["error"]
+
+
+def test_verify_claims_size_cap_hands_over_the_next_claim(app_with_figures, corpus_db):
+    """Long responses stop on a whole claim, and next_claim_index says where to resume."""
+    cid_0 = _call(app_with_figures, "search_evidence", {"query": "assistance"})["data"][0]["chunk_id"]
+    claim = {
+        "text": "Figures: 25,612,000 people, 8.2% coverage, 1,200,000 children, 8.6 million displaced",
+        "chunk_id": cid_0,
+    }
+    payload = _verify(app_with_figures, [claim] * 30)
+    assert payload["truncated"] is True
+    assert "next_cursor" not in payload
+    assert payload["next_claim_index"] == payload["data"][-1]["index"] + 1
+    assert payload["returned"] < 30
+
+
+def test_build_sitrep_bundle_evidence_carries_citation_ids(app_with_figures):
+    payload = _call(app_with_figures, "build_sitrep_bundle", {"country_iso3": "SDN", "sections": "coverage"})
+    bundle = payload["data"][0]
+    passages = bundle["evidence"]["coverage"]
+    assert passages
+    assert all(isinstance(p["chunk_id"], int) and isinstance(p["report_id"], int) for p in passages)
+    assert "verify_claims" in bundle["instructions"]
+
+
+def test_search_evidence_snippets_drop_the_chunk_header(app_with_long_report):
+    items = _call(app_with_long_report, "search_evidence", {"query": "cholera"})["data"]
+    assert items
+    assert all(not item["snippet"].startswith("[REPORT:") for item in items)
+
+
+def test_verify_claims_oversized_first_item_is_still_served(app_with_figures, corpus_db, monkeypatch):
+    """An item over the size budget is served alone, so next_claim_index always advances."""
+    from mcp_server import audit, quota
+    from sightline_read import verify as verify_module
+
+    events_db = corpus_db.parent / "events_verify_small.db"
+    monkeypatch.setattr(quota, "db_path", lambda: str(events_db), raising=False)
+    monkeypatch.setattr(audit, "db_path", lambda: str(events_db), raising=False)
+    quota.reset_schema_cache()
+    audit.reset_schema_cache()
+
+    def fake_verify(claims):
+        big = {"index": 0, "status": "invalid", "reason": "x" * 7_000}
+        small_item = {"index": 1, "status": "invalid", "reason": "short"}
+        return {
+            "items": [big, small_item],
+            "summary": {"claims": 2},
+            "overall": "0 of 2 claims supported.",
+            "method_note": "note",
+            "corpus_available": True,
+        }
+
+    monkeypatch.setattr(verify_module, "verify_claims", fake_verify)
+    small = create_app(
+        Settings(dev_mode=True, dev_token="test-dev-token", corpus_db_path=str(corpus_db), max_response_chars=2_000)
+    )
+    payload = _verify(small, [{"text": "a 1"}, {"text": "b 2"}])
+    assert payload["returned"] == 1
+    assert payload["data"][0]["index"] == 0
+    assert payload["truncated"] is True
+    assert payload["next_claim_index"] == 1
+    assert "next_cursor" not in payload

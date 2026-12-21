@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -32,6 +33,21 @@ from sightline_read.response import citation
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_CHARS = 24_000
+
+# Ingest prefix of every chunk: "[REPORT: <title> | SOURCE: ... | DATE: ... ]\n".
+CHUNK_HEADER_RE = re.compile(r"\A\[REPORT: [^\n]*\]\n")
+
+
+def strip_chunk_header(text: str | None) -> str:
+    """Return a chunk's body without its ingest header.
+
+    The header (reliefweb_api.db_manager.build_chunk_with_header) repeats the
+    title, source and date that search results already return as separate
+    fields, so snippets and figure checks use the body only. The FTS index keeps
+    the raw content, so the title stays searchable.
+    """
+    return CHUNK_HEADER_RE.sub("", str(text or ""), count=1)
+
 
 # Function words that carry no evidence. A natural-language question ("what is the
 # latest situation for displaced people in El Fasher?") would otherwise require
@@ -404,7 +420,7 @@ def search(
                 url=row["url"],
                 published_at=row["date"],
                 retrieved_at=row["ingested_at"],
-                text=row["content"],
+                text=strip_chunk_header(row["content"]),
                 max_snippet=max_snippet,
             )
             items.append(

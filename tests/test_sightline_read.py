@@ -124,6 +124,53 @@ def test_search_returns_cited_passages(corpus_db):
     assert len(item["snippet"]) <= 400
 
 
+def test_search_snippet_strips_chunk_header(tmp_path, monkeypatch):
+    """The ingest header repeats title/source/date, so search snippets must start at the body.
+
+    The header stays in the indexed content, so the title is still searchable.
+    """
+    path = tmp_path / "reliefweb.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    conn.execute(
+        "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+        "VALUES (1,?,?,?,?,?,?,?,?,0,1,0,1,?)",
+        (
+            "Sudan cholera outbreak spreads",
+            "2026-11-20",
+            "OCHA",
+            "https://rw.test/1",
+            '["Sudan"]',
+            '["Health"]',
+            "HTML",
+            "English",
+            "2026-11-21T06:10:00",
+        ),
+    )
+    header = (
+        "[REPORT: Sudan cholera outbreak spreads | SOURCE: OCHA | DATE: 2026-11-20 | COUNTRIES: Sudan | TYPE: HTML]\n"
+    )
+    conn.execute(
+        "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) VALUES (1, 0, 'html', ?, 600)",
+        (header + "Measles " + "body text " * 60,),
+    )
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    monkeypatch.setenv("MCP_CORPUS_DB_PATH", str(path))
+    corpus.configure(str(path))
+    try:
+        result = corpus.search("outbreak spreads")
+        assert result["items"], "header title must stay searchable"
+        snippet = result["items"][0]["snippet"]
+        assert snippet.startswith("Measles")
+        assert "[REPORT:" not in snippet
+        assert len(snippet) <= 400
+    finally:
+        corpus.configure("")
+
+
 def test_search_widens_long_natural_language_questions(corpus_db):
     # No single chunk holds every word of the question, so the strict AND finds nothing.
     question = "What is the latest on cholera vaccination campaigns in Khartoum?"

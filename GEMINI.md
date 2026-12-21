@@ -15,7 +15,9 @@ This extension connects Gemini CLI to Sightline's read-only MCP server.
    `get_country_brief`, `get_funding_and_displacement` and `list_indicators`.
 3. For a full situation report, call `build_sitrep_bundle` (one per day on the
    free tier), write the report yourself from the returned evidence, then run
-   `check_sitrep_citations` and fix uncited numeric sentences (score ≥ 80).
+   `check_sitrep_citations` and fix uncited numeric sentences (score ≥ 80), then run
+   `verify_claims` on each figure with the chunk_id or url it cites and fix any figure
+   that is not `supported`.
 4. Tier labels: `tier_1_core` may be quoted as fact, `tier_2_context` as context,
    `tier_3_telemetry` only as "live operational signals — awaiting field
    verification".

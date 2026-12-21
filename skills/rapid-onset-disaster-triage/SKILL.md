@@ -15,6 +15,7 @@ required_tools:
   - search_evidence
   - get_report
   - get_report_passages
+  - verify_claims
   - check_ethics_guardrail
 ---
 
@@ -28,7 +29,7 @@ Use this workflow during sudden-onset emergencies (earthquakes, flash floods, tr
 2. **Pull country baseline & live signals:** Call `get_country_brief` and `list_indicators` (checking both `tier_1_core` baselines and `tier_3_telemetry` alerts such as GDACS, FIRMS, EONET, weather, and IFRC GO).
 3. **Pull flash updates & rapid reports:** Call `search_evidence` for `"Flash Update"`, `"DREF"`, `"GDACS"`, `"MIRA"`, `"earthquake"`, `"flood"`, `"cyclone"`, or `"rapid assessment"`, and read key reports with `get_report_passages`.
 4. **Load 72-hour triage matrix on demand:** Call `get_skill("rapid-onset-disaster-triage", reference="mira_72h_triage_matrix.md")` (or `load_humanitarian_skill` in Chat) before prioritizing sectors or interpreting GDACS alert tiers.
-5. **Run ethics check:** Always call `check_ethics_guardrail` before delivering the final triage brief.
+5. **Run ethics check:** Call `verify_claims` on each figure you quote (each must be `supported`), then `check_ethics_guardrail` before delivering the final triage brief.
 
 ## 2. Non-Negotiable Methodological Rules
 

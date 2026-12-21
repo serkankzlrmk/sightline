@@ -28,6 +28,7 @@ from mcp_server.settings import Settings
 from mcp_server.tools._params import describe_params
 from sightline_read import briefs as brief_mod
 from sightline_read import corpus, indicators, reports, response
+from sightline_read import verify as verify_mod
 
 TierName = Literal["tier_1_core", "tier_2_context", "tier_3_telemetry"]
 
@@ -385,6 +386,82 @@ def register(app, settings: Settings) -> None:
 
         return _guarded("get_report_passages", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
+    # ── claim verification (figures checked against the cited passages) ──
+    @app.tool(
+        annotations=READ_ONLY,
+        description=(
+            "Verify the figures in your draft against Sightline's corpus before you finalise. "
+            "Pass a JSON array of claims, each the sentence with its figure(s) and the citation you used: "
+            "chunk_id from search_evidence or get_report_passages (preferred), or the report url, or report_id. "
+            "For each claim, returns supported / partially_supported / incomplete / not_found_in_source / "
+            "citation_not_found / no_numbers, with each number found, missing or unknown (null) and a short excerpt "
+            "where it was found. incomplete means the scan limit was reached before the whole report was checked: "
+            "cite the chunk_id to check those figures. Tolerates "
+            "1.2 million vs 1,200,000, 8% vs 8 percent and decimal commas. It checks textual presence only, not "
+            "meaning, so read the excerpts. Deterministic, no model. check_sitrep_citations only checks that "
+            "citations exist; this checks that cited sources contain the numbers."
+        ),
+    )
+    @describe_params
+    def verify_claims(ctx: Context, claims_json: str) -> str:
+        """Args:
+        claims_json: JSON array of up to 30 claims, e.g. [{"text": "25.6 million people need assistance", "chunk_id": 1234}, {"text": "Funding coverage was 8%", "url": "https://reliefweb.int/node/1"}]. Each claim needs text plus chunk_id, url or report_id.
+        """
+        raw = claims_json or ""
+        if not raw.strip():
+            return json.dumps({"ok": False, "error": "claims_json is empty"})
+        if len(raw) > 100_000:
+            return json.dumps({"ok": False, "error": "claims_json is too large (max 100000 characters)"})
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, list):
+            return json.dumps({"ok": False, "error": "claims_json must be a JSON array of claim objects"})
+        if not parsed:
+            return json.dumps({"ok": False, "error": "claims_json is empty"})
+        if len(parsed) > verify_mod.MAX_CLAIMS:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": f"at most {verify_mod.MAX_CLAIMS} claims per call; split the draft into batches",
+                }
+            )
+        args = {"limit": len(parsed)}
+
+        def run() -> str:
+            result = verify_mod.verify_claims(parsed)
+            items = result["items"]
+            extra = {
+                "summary": result["summary"],
+                "overall": result["overall"],
+                "method_note": result["method_note"],
+                "corpus_available": result["corpus_available"],
+            }
+            budget = max(6_000, max_chars - 3_000)
+            payload = response.envelope(items, total=len(items), max_chars=budget, extra=extra)
+            if items and payload["returned"] == 0:
+                # One item larger than the budget must still be served, otherwise
+                # next_claim_index would point back at the same claim forever.
+                payload = response.envelope(
+                    items[:1],
+                    total=len(items),
+                    max_chars=max(budget, 50_000),
+                    extra=extra,
+                )
+                if len(items) > 1:
+                    payload["truncated"] = True
+            if payload.get("truncated"):
+                # Resume on a whole claim: the next claim's index, not a byte cursor.
+                payload.pop("next_cursor", None)
+                payload["next_claim_index"] = items[payload["returned"]]["index"]
+                payload["truncated_note"] = (
+                    "Response size limit reached; resend the claims from next_claim_index onward."
+                )
+            return response.as_text(payload)
+
+        return _guarded("verify_claims", quota.GROUP_INDEX, ctx, args, run, _count_items)
+
     # ── funding & displacement numbers ─────────────────────────────────────
     @app.tool(
         annotations=READ_ONLY,
@@ -498,7 +575,7 @@ def register(app, settings: Settings) -> None:
             "model. Returns the pipeline steps it ran, section-level evidence with URLs, tiered "
             "indicator rows and the SITREP format guide. The server does NOT write the report — "
             "the assistant writes it from this bundle and MUST cite every number. One bundle per "
-            "day on the free tier; run check_sitrep_citations on the draft before delivering it."
+            "day on the free tier; run check_sitrep_citations and verify_claims on the draft before delivering it."
         ),
     )
     @describe_params
@@ -588,6 +665,8 @@ def register(app, settings: Settings) -> None:
                             "date": it.get("date") or "",
                             "source": it.get("source_name") or it.get("source") or "",
                             "snippet": (it.get("snippet") or "")[:400],
+                            "report_id": it.get("report_id"),
+                            "chunk_id": it.get("chunk_id"),
                         }
                         for it in items
                     ]
@@ -624,8 +703,9 @@ def register(app, settings: Settings) -> None:
                 "explicitly. Indicators are tiered: quote tier_1_core as fact, present "
                 "tier_2_context as context, and list tier_3_telemetry separately as "
                 "'live operational signals — awaiting field verification'. After writing, call "
-                "check_sitrep_citations with the draft and fix any uncited numeric sentence "
-                "before delivering the report."
+                "check_sitrep_citations with the draft and fix any uncited numeric sentence, then call "
+                "verify_claims with each figure's sentence and the chunk_id or url it cites, and fix or "
+                "remove every figure that is not supported before delivering the report."
             )
 
             payload = {

@@ -21,6 +21,8 @@ work through the returned `pipeline` array:
 5. **write** — by the assistant's model, following the citation contract
 6. **check_sitrep_citations(draft)** — deterministic scan for numeric sentences
    without a citation; score ≥80 passes
+7. **verify_claims(claims)** — each figure with the chunk_id or url it cites; the
+   source must contain it (textual presence, rounding tolerated)
 
 The bundle carries `citation_required: true` and `server_llm_used: false`, so the
 client cannot mistake it for a finished report.
@@ -34,6 +36,9 @@ client cannot mistake it for a finished report.
   verification".
 - `check_sitrep_citations` returns the flagged sentences so the model fixes them
   instead of deleting numbers.
+- Evidence items carry `report_id` and `chunk_id`; cite with them so `verify_claims`
+  can check each figure against the exact passage. A `supported` result still needs
+  a read of the excerpt.
 
 ## Score the draft (quality tracking)
 

@@ -10,12 +10,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sightline_read.corpus import _fts_stages, _json_list, connect
+from sightline_read.corpus import CHUNK_HEADER_RE, _fts_stages, _json_list, connect
 from sightline_read.corpus import country_variants as _country_variants
 from sightline_read.response import citation, sanitize_passage
 
@@ -24,7 +23,7 @@ logger = logging.getLogger(__name__)
 CHUNK_OVERLAP_CHARS = 150  # must match reliefweb_api.db_manager.CHUNK_OVERLAP
 MAX_PASSAGE_CHARS = 6_000
 MAX_PASSAGES = 25
-_CHUNK_HEADER = re.compile(r"\A\[REPORT: [^\n]*\]\n")
+_CHUNK_HEADER = CHUNK_HEADER_RE
 _QUERY_MAX_CHARS = 300
 _QUERY_HITS_CAP = 100
 
