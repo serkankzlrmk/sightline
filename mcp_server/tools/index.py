@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import UTC, datetime
 from typing import Literal
 
 from mcp.server.fastmcp import Context
@@ -27,7 +28,7 @@ from mcp_server.identity import context_identity as resolve_identity
 from mcp_server.settings import Settings
 from mcp_server.tools._params import describe_params
 from sightline_read import briefs as brief_mod
-from sightline_read import corpus, indicators, reports, response
+from sightline_read import corpus, external_context, indicators, reports, response, sitrep_bundle
 from sightline_read import verify as verify_mod
 
 TierName = Literal["tier_1_core", "tier_2_context", "tier_3_telemetry"]
@@ -368,18 +369,6 @@ def register(app, settings: Settings) -> None:
                 max_chars=budget,
                 extra=extra,
             )
-            if result["items"] and payload["returned"] == 0:
-                # A single passage larger than the budget must still be served,
-                # otherwise next_cursor would point back at the same page forever.
-                payload = response.envelope(
-                    result["items"][:1],
-                    total=total,
-                    cursor_offset=offset,
-                    max_chars=max(budget, 10 * reports.MAX_PASSAGE_CHARS),
-                    extra=extra,
-                )
-                if len(result["items"]) > 1:
-                    payload["truncated"] = True
             if query_mode:
                 payload.pop("next_cursor", None)
                 if payload.get("truncated"):
@@ -456,17 +445,6 @@ def register(app, settings: Settings) -> None:
             }
             budget = max(6_000, max_chars - 3_000)
             payload = response.envelope(items, total=len(items), max_chars=budget, extra=extra)
-            if items and payload["returned"] == 0:
-                # One item larger than the budget must still be served, otherwise
-                # next_claim_index would point back at the same claim forever.
-                payload = response.envelope(
-                    items[:1],
-                    total=len(items),
-                    max_chars=max(budget, 50_000),
-                    extra=extra,
-                )
-                if len(items) > 1:
-                    payload["truncated"] = True
             if payload.get("truncated"):
                 # Resume on a whole claim: the next claim's index, not a byte cursor.
                 payload.pop("next_cursor", None)
@@ -608,23 +586,22 @@ def register(app, settings: Settings) -> None:
             needs, displacement/protection and funding/access.
         """
         args = {"country_iso3": country_iso3, "focus": focus, "sections": sections}
+        iso = (country_iso3 or "").strip().upper()
+        if not re.fullmatch(r"[A-Z]{3}", iso):
+            return json.dumps({"ok": False, "error": "country_iso3 must be a 3-letter ISO3 code"})
 
         def run() -> str:
             import time as _time
 
             from sitrep.countries import _COUNTRY_TO_ISO3
 
-            iso = (country_iso3 or "").strip().upper()
-            if len(iso) != 3:
-                return json.dumps({"ok": False, "error": "country_iso3 must be a 3-letter ISO3 code"})
-            name = next((n for n, code in _COUNTRY_TO_ISO3.items() if code == iso), "")
-            focus_text = (focus or "").strip()
-            topics = [t.strip() for t in re.split(r"[,;\n]", sections or "") if t.strip()] or [
-                "situation overview",
-                "humanitarian needs",
-                "displacement and protection",
-                "funding and access",
-            ]
+            names = [n for n, code in _COUNTRY_TO_ISO3.items() if code == iso]
+            # The longest spelling is the full one ("Central African Republic", not "CAR").
+            name = max(names, key=len, default="")
+            countries = [iso, *names]
+            focus_text = (focus or "")[:200].strip()
+            topics, dropped = sitrep_bundle.parse_topics(sections)
+            now = datetime.now(UTC)
 
             pipeline: list[dict] = []
 
@@ -647,75 +624,45 @@ def register(app, settings: Settings) -> None:
             step("resolve country", lambda: name)
 
             def gather_evidence() -> dict:
-                from sightline_read import corpus as _corpus
-
-                collected: dict[str, list] = {}
-                filters = _corpus.SearchFilters(countries=[iso] + ([name] if name else []))
-                import re as _re
-
-                def _or_query(text: str) -> str:
-                    """FTS ANDs terms; OR them so one unmatched word cannot empty a section."""
-                    words = [w for w in _re.findall(r"[\w\u00c0-\u024f]+", text) if len(w) > 2]
-                    return " OR ".join(words[:8]) or text
-
-                for topic in topics:
-                    # Progressively looser: OR-ed topic with country filter, then
-                    # unfiltered, then the country name itself.
-                    candidates = [
-                        (_or_query(f"{focus_text} {topic}"), filters),
-                        (_or_query(topic), filters),
-                        (_or_query(f"{focus_text} {topic}"), None),
-                        (_or_query(topic), None),
-                        (name or iso, None),
-                    ]
-                    items: list = []
-                    for query, flt in candidates:
-                        result = _corpus.search(query, filters=flt, limit=5)
-                        items = result.get("items") or []
-                        if items:
-                            break
-                    collected[topic] = [
-                        {
-                            "title": (it.get("title") or "")[:250],
-                            "url": it.get("url") or "",
-                            "date": it.get("date") or "",
-                            "source": it.get("source_name") or it.get("source") or "",
-                            "snippet": (it.get("snippet") or "")[:400],
-                            "report_id": it.get("report_id"),
-                            "chunk_id": it.get("chunk_id"),
-                            "page_start": it.get("page_start"),
-                            "page_end": it.get("page_end"),
-                        }
-                        for it in items
-                    ]
+                collected = {
+                    topic: sitrep_bundle.gather_section(topic, focus=focus_text, countries=countries, now=now)
+                    for topic in topics
+                }
                 passages = sum(len(v) for v in collected.values())
                 return collected, f"{passages} cited passages across {len(collected)} sections"
 
             evidence = step("retrieve section evidence", gather_evidence)
 
+            def check_gaps() -> list:
+                empty = [topic for topic in topics if not evidence[topic]]
+                gaps = external_context.coverage_gaps(countries, country_name=name, now=now, empty_sections=empty)
+                return gaps, f"{len(gaps)} topics with gaps"
+
+            gaps = step("check coverage gaps", check_gaps)
+
             def gather_indicators() -> dict:
                 from sightline_read import indicators as _ind
 
-                result = _ind.series(_ind.SeriesQuery(country_iso3=iso, limit=50))
-                return result, f"{len(result.get('points', []))} indicator rows"
+                # One query per tier: a newer telemetry reading must not push tier 1 rows out of the bundle.
+                points: list[dict] = []
+                tier_note = ""
+                for tier_key, limit in (("tier_1_core", 200), ("tier_2_context", 50), ("tier_3_telemetry", 50)):
+                    result = _ind.series(_ind.SeriesQuery(country_iso3=iso, tier=tier_key, limit=limit))
+                    points.extend(result.get("points", []))
+                    tier_note = tier_note or result.get("tier_note", "")
+                return {"points": points, "tier_note": tier_note}, f"{len(points)} indicator rows"
 
             indicator_data = step("attach tiered indicators", gather_indicators)
 
             def gather_templates() -> dict:
                 from mcp_server import resources as _res
 
-                return (
-                    {
-                        "sitrep_format": _res.SITREP_FORMAT_GUIDE,
-                        "smart_rubric": _res.SMART_RUBRIC,
-                    },
-                    "format guide + SMART rubric",
-                )
+                return {"sitrep_format": _res.SITREP_FORMAT_GUIDE}, "format guide"
 
-            templates = step("load SITREP format + rubric", gather_templates)
+            templates = step("load SITREP format", gather_templates)
 
             instructions = (
-                "Write the SITREP from this bundle only. Mandatory: every number and every "
+                "Write the SITREP's sections from this bundle only. Mandatory: every number and every "
                 "factual claim must carry a source citation ([n] with the URL list, or the URL "
                 "itself). Do not invent figures; if the bundle has no data for a section, say so "
                 "explicitly. Indicators are tiered: quote tier_1_core as fact, present "
@@ -724,7 +671,12 @@ def register(app, settings: Settings) -> None:
                 "check_sitrep_citations with the draft and fix any uncited numeric sentence, then call "
                 "verify_claims with each figure's sentence, the chunk_id or url it cites (and the page when "
                 "you cite one), and fix or remove every figure that is not supported before delivering the "
-                "report; a context_conflict figure is not supported: check its row."
+                "report; a context_conflict figure is not supported: check its row. A passage with "
+                "primary_country comes from a report that also covers other countries: check that it is "
+                "about this country before using it. coverage_gaps lists "
+                "topics Sightline covers poorly for this country. external_context describes a separate "
+                "section for anything taken from outside Sightline: keep it apart from the other sections, "
+                "under its title and notice, and leave its status as not_searched when no search was made."
             )
 
             payload = {
@@ -732,25 +684,36 @@ def register(app, settings: Settings) -> None:
                 "country": name or iso,
                 "focus": focus_text,
                 "pipeline": pipeline,
+                "coverage_gaps": gaps,
+                "external_context": external_context.build_slot(gaps),
                 "evidence": evidence,
-                "indicators": indicator_data.get("points", []),
+                "indicators": [sitrep_bundle.compact_indicator(row) for row in indicator_data.get("points", [])],
                 "indicator_tier_note": indicator_data.get("tier_note", ""),
                 "templates": templates,
                 "instructions": instructions,
             }
+            if dropped:
+                payload["omitted"] = {
+                    "sections": dropped[:5],
+                    "sections_count": len(dropped),
+                    "note": "At most 12 sections per bundle.",
+                }
+            # Leave room for the envelope around the bundle (note, quota, pipeline keys).
             uid, _client, tier, byok = resolve_identity(ctx, settings)
             quota_snapshot = quota.status(uid, tier=tier, byok=byok)
-            return _envelope(
-                [payload],
-                extra={
-                    "bundle_version": 1,
-                    "citation_required": True,
-                    "server_llm_used": False,
-                    "sections": topics,
-                    "quota": quota_snapshot.get("quota", {}),
-                    "quota_resets_at": quota_snapshot.get("resets_at", "00:00 UTC"),
-                },
-            )
+            extra = {
+                "bundle_version": 2,
+                "citation_required": True,
+                "server_llm_used": False,
+                "sections": topics,
+                "quota": quota_snapshot.get("quota", {}),
+                "quota_resets_at": quota_snapshot.get("resets_at", "00:00 UTC"),
+            }
+            # Reserve what the envelope adds around the bundle: the extra keys, the untrusted note, a margin.
+            extra_chars = len(json.dumps(extra, ensure_ascii=False, default=str))
+            budget = max(6_000, max_chars - extra_chars - len(response.UNTRUSTED_NOTE) - 200)
+            payload = sitrep_bundle.fit(payload, budget)
+            return _envelope([payload], extra=extra)
 
         return _guarded("build_sitrep_bundle", quota.GROUP_GENERATE, ctx, args, run, _count_items)
 

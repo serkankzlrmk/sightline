@@ -8,6 +8,7 @@ them, against fixture databases.
 import asyncio
 import json
 import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -1034,6 +1035,29 @@ def test_verify_claims_oversized_first_item_is_still_served(app_with_figures, co
     assert "next_cursor" not in payload
 
 
+def test_get_sitrep_item_larger_than_cap_is_still_returned(app_with_corpus, corpus_db, monkeypatch):
+    """A single SITREP over the response cap is served (flagged oversized), not dropped as empty data."""
+    from mcp_server import audit, quota
+    from sightline_read import reports
+
+    events_db = corpus_db.parent / "events_sitrep_small.db"
+    monkeypatch.setattr(quota, "db_path", lambda: str(events_db), raising=False)
+    monkeypatch.setattr(audit, "db_path", lambda: str(events_db), raising=False)
+    quota.reset_schema_cache()
+    audit.reset_schema_cache()
+
+    big_sitrep = {"id": "sitrep-big", "title": "Big", "body": "x " * 5_000}
+    monkeypatch.setattr(reports, "get_sitrep", lambda sitrep_id: big_sitrep)
+    small = create_app(
+        Settings(dev_mode=True, dev_token="test-dev-token", corpus_db_path=str(corpus_db), max_response_chars=2_000)
+    )
+    payload = _call(small, "get_sitrep", {"sitrep_id": "sitrep-big"})
+    assert payload["returned"] == 1
+    assert payload["data"][0]["id"] == "sitrep-big"
+    assert payload["oversized"] is True
+    assert "truncated" not in payload
+
+
 # ── Page ranges on passages, figures and bundle evidence ───────────────────
 
 
@@ -1054,12 +1078,13 @@ def test_page_range_is_described_on_passage_and_figure_tools():
         assert "null" in by_name[name], name
 
 
-def test_bundle_evidence_passages_carry_page_keys(app_with_figures):
+def test_bundle_evidence_passages_omit_null_page_keys(app_with_figures):
+    """HTML passages have no page numbers, so the bundle leaves the page keys out."""
     payload = _call(app_with_figures, "build_sitrep_bundle", {"country_iso3": "SDN", "sections": "coverage"})
     passages = payload["data"][0]["evidence"]["coverage"]
     assert passages
     for passage in passages:
-        assert "page_start" in passage and "page_end" in passage
+        assert "page_start" not in passage and "page_end" not in passage
 
 
 def test_verify_claims_round_trip_with_cited_page_and_context_summary(app_with_figures):
@@ -1072,3 +1097,275 @@ def test_verify_claims_round_trip_with_cited_page_and_context_summary(app_with_f
     assert "context" in item["numbers"][0]
     assert payload["summary"]["context_conflict"] == 0
     assert "context_conflict" in payload["summary"]
+
+
+# ── build_sitrep_bundle: coverage gaps, size fitting, country scope ───────
+
+SUDAN_BODY = (
+    "Conflict and crisis affected civilians across the region; displaced families need food, "
+    "health, water and shelter assistance. Protection and access constraints slowed the response, "
+    "and the funding gap widened across the appeal. Field teams reported shortages of clean water, "
+    "rising malnutrition and cholera cases in several districts. "
+)
+
+
+@pytest.fixture()
+def app_with_sudan_corpus(app_with_corpus, corpus_db):
+    """20 recent Sudan reports with two long chunks each, plus one South Sudan-only report."""
+    now = datetime.now(UTC)
+    conn = sqlite3.connect(corpus_db)
+    columns = (
+        "report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at"
+    )
+    for n in range(20):
+        report_id = 100 + n
+        day = (now - timedelta(days=3 + n)).date().isoformat()
+        conn.execute(
+            f"INSERT INTO reports ({columns}) VALUES (?,?,?,'OCHA',?,'[\"Sudan\"]','[\"Health\"]','HTML',"
+            "'English',0,1,0,2,?)",
+            (
+                report_id,
+                f"Sudan situation update {n}: displacement, needs and funding",
+                day,
+                f"https://reliefweb.int/node/{report_id}",
+                now.isoformat(timespec="seconds"),
+            ),
+        )
+        for idx in range(2):
+            content = f"Update {n}.{idx}. " + SUDAN_BODY * 6
+            conn.execute(
+                "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) VALUES (?,?,'html',?,?)",
+                (report_id, idx, content, len(content)),
+            )
+    day = (now - timedelta(days=2)).date().isoformat()
+    conn.execute(
+        f"INSERT INTO reports ({columns}) VALUES (900,'South Sudan cholera response',?,'OCHA',"
+        "'https://reliefweb.int/node/900','[\"South Sudan\"]','[\"Health\"]','HTML','English',0,1,0,1,?)",
+        (day, now.isoformat(timespec="seconds")),
+    )
+    content = "South Sudan cholera response. " + SUDAN_BODY * 6
+    conn.execute(
+        "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) VALUES (900,0,'html',?,?)",
+        (content, len(content)),
+    )
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    corpus.reset_index_status_cache()
+    return app_with_corpus
+
+
+@pytest.fixture()
+def sudan_indicator_store(tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_bundle.db"))
+    ind_store.store_points(
+        [
+            ind_store.IndicatorPoint(
+                source="hdx",
+                indicator=f"hdx_series_{i:02d}",
+                country_iso3="SDN",
+                value=1000 + i,
+                unit="individuals",
+                measure_type="stock",
+                source_tier="tier_1_core",
+                as_of_date="2026-12-01",
+                source_url="https://data.example.org/indicator-series/" + "x" * 220 + f"/{i}",
+            )
+            for i in range(25)
+        ]
+    )
+    yield
+    ind_store.configure("")
+
+
+def test_build_sitrep_bundle_default_sections_fit_one_response(app_with_sudan_corpus, sudan_indicator_store):
+    payload = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})
+    assert payload["returned"] == 1
+    assert "truncated" not in payload
+    assert "next_cursor" not in payload
+    assert "oversized" not in payload
+    bundle = payload["data"][0]
+    assert all(bundle["evidence"][topic] for topic in payload["sections"])
+    assert len(bundle["indicators"]) == 25
+    assert len(json.dumps(bundle, ensure_ascii=False)) <= 24_000
+
+
+def test_build_sitrep_bundle_evidence_dates_are_filled(app_with_sudan_corpus):
+    bundle = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})["data"][0]
+    passages = [p for rows in bundle["evidence"].values() for p in rows]
+    assert passages
+    assert all(p["date"] for p in passages)
+
+
+def test_build_sitrep_bundle_never_uses_another_country(app_with_sudan_corpus):
+    bundle = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})["data"][0]
+    urls = {p["url"] for rows in bundle["evidence"].values() for p in rows}
+    assert urls
+    assert "https://reliefweb.int/node/900" not in urls
+
+
+def test_build_sitrep_bundle_unknown_country_gets_gaps_not_evidence(app_with_corpus):
+    bundle = _call(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "FJI"})["data"][0]
+    assert bundle["country"] == "FJI"
+    assert all(rows == [] for rows in bundle["evidence"].values())
+    reasons = {g["reason"] for g in bundle["coverage_gaps"]}
+    assert {"country_name_unresolved", "no_matching_passages"} <= reasons
+    empty = {g["topic"] for g in bundle["coverage_gaps"] if g["reason"] == "no_matching_passages"}
+    assert empty == set(bundle["evidence"])
+
+
+@pytest.mark.parametrize("bad_iso", ["Sudan", "SD", "S1N", "ÉTH"])
+def test_build_sitrep_bundle_bad_iso3_does_not_use_quota(app_with_corpus, bad_iso):
+    before = _call(app_with_corpus, "get_quota_status")["quota"]["generate"]["used"]
+    payload = _call(app_with_corpus, "build_sitrep_bundle", {"country_iso3": bad_iso})
+    assert payload["ok"] is False
+    assert "ISO3" in payload["error"]
+    assert _call(app_with_corpus, "get_quota_status")["quota"]["generate"]["used"] == before
+
+
+def test_build_sitrep_bundle_v2_carries_gaps_and_external_slot(app_with_sudan_corpus):
+    from sightline_read import external_context
+
+    payload = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})
+    assert payload["bundle_version"] == 2
+    bundle = payload["data"][0]
+    assert isinstance(bundle["coverage_gaps"], list)
+    slot = bundle["external_context"]
+    assert slot["title"] == external_context.SECTION_TITLE
+    assert slot["notice"] == external_context.SECTION_NOTICE
+    assert slot["status"] == "not_searched"
+    assert "smart_rubric" not in bundle["templates"]
+    assert bundle["templates"]["sitrep_format"]
+    assert list(bundle).index("coverage_gaps") < list(bundle).index("evidence")
+    assert list(bundle).index("external_context") < list(bundle).index("evidence")
+    assert bundle["instructions"].startswith("Write the SITREP's sections from this bundle only.")
+    assert "coverage_gaps lists topics" in bundle["instructions"]
+    assert "status as not_searched" in bundle["instructions"]
+    steps = {s["step"]: s for s in bundle["pipeline"]}
+    assert steps["load SITREP format"]["detail"] == "format guide"
+    assert steps["check coverage gaps"]["detail"] == f"{len(bundle['coverage_gaps'])} topics with gaps"
+
+
+def test_build_sitrep_bundle_caps_sections_at_twelve_and_names_the_rest(app_with_sudan_corpus):
+    sections = "; ".join(f"topic {n:02d}" for n in range(14))
+    payload = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN", "sections": sections})
+    bundle = payload["data"][0]
+    assert len(payload["sections"]) == 12
+    assert len(bundle["evidence"]) == 12
+    assert bundle["omitted"]["sections"] == ["topic 12", "topic 13"]
+    assert "At most 12 sections per bundle." in bundle["omitted"]["note"]
+
+
+def _raw(app, name, args=None) -> str:
+    """The tool's response text exactly as the client receives it."""
+
+    async def go():
+        return await app.call_tool(name, args or {})
+
+    result = asyncio.run(go())
+    if isinstance(result, tuple):
+        result = result[0]
+    if not isinstance(result, list):
+        result = [result]
+    return "".join(getattr(block, "text", "") or "" for block in result)
+
+
+@pytest.fixture()
+def mixed_tier_indicator_store(tmp_path):
+    """25 older tier 1 readings and 40 newer tier 3 telemetry readings for Sudan."""
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_mixed_tiers.db"))
+    points = [
+        ind_store.IndicatorPoint(
+            source="hdx",
+            indicator=f"hdx_core_{i:02d}",
+            country_iso3="SDN",
+            value=100 + i,
+            unit="people",
+            measure_type="stock",
+            source_tier="tier_1_core",
+            as_of_date="2026-06-01",
+            source_url=f"https://data.example.org/core/{i}",
+        )
+        for i in range(25)
+    ]
+    points += [
+        ind_store.IndicatorPoint(
+            source="telemetry",
+            indicator=f"telemetry_{i:02d}",
+            country_iso3="SDN",
+            value=i,
+            unit="events",
+            measure_type="flow",
+            source_tier="tier_3_telemetry",
+            as_of_date="2026-12-10",
+            source_url=f"https://data.example.org/telemetry/{i}",
+        )
+        for i in range(40)
+    ]
+    ind_store.store_points(points)
+    yield
+    ind_store.configure("")
+
+
+def test_build_sitrep_bundle_keeps_every_tier_1_row_ahead_of_newer_telemetry(
+    app_with_corpus, mixed_tier_indicator_store
+):
+    bundle = _call(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})["data"][0]
+    core = [row for row in bundle["indicators"] if row["tier"] == "tier_1_core"]
+    assert len(core) == 25
+
+
+def test_build_sitrep_bundle_lists_at_most_five_omitted_sections(app_with_sudan_corpus):
+    sections = "; ".join(f"topic {n:04d}" for n in range(3000))
+    payload = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN", "sections": sections})
+    bundle = payload["data"][0]
+    assert len(json.dumps(bundle, ensure_ascii=False)) <= 24_000
+    assert bundle["omitted"]["sections"] == [f"topic {n:04d}" for n in range(12, 17)]
+    assert bundle["omitted"]["sections_count"] == 2988
+
+
+def test_build_sitrep_bundle_full_response_fits_the_limit(app_with_sudan_corpus, sudan_indicator_store):
+    raw = _raw(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})
+    assert len(raw) <= 24_000
+
+
+def test_build_sitrep_bundle_instructions_explain_primary_country(app_with_sudan_corpus):
+    bundle = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})["data"][0]
+    sentence = (
+        "A passage with primary_country comes from a report that also covers other countries: "
+        "check that it is about this country before using it. "
+    )
+    assert sentence in bundle["instructions"]
+    assert bundle["instructions"].index(sentence) < bundle["instructions"].index("coverage_gaps lists")
+
+
+def test_build_sitrep_bundle_full_response_stays_within_the_limit_with_long_section_names(app_with_corpus, monkeypatch):
+    """The fit budget follows the real envelope extras, so twelve long section names cannot push the reply over 24,000."""
+    from sightline_read import sitrep_bundle
+
+    def heavy_section(topic, *, focus, countries, now):
+        return [
+            {
+                "title": f"{topic} report {n} " + "t" * 230,
+                "url": f"https://example.org/{topic[-2:]}/{n}",
+                "date": "2026-12-01",
+                "source": "ReliefWeb",
+                "snippet": "s" * 400,
+                "report_id": n,
+                "chunk_id": n,
+            }
+            for n in range(5)
+        ]
+
+    monkeypatch.setattr(sitrep_bundle, "gather_section", heavy_section)
+    sections = "; ".join(f"section {n:02d} " + "word " * 19 for n in range(12))
+    text = _raw(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "SDN", "sections": sections})
+    assert len(text) <= 24_000
+    payload = json.loads(text)
+    assert len(payload["sections"]) == 12
+    assert payload["data"][0]["omitted"]["evidence_passages"] > 0

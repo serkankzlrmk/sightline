@@ -14,20 +14,73 @@ work through the returned `pipeline` array:
 2. **retrieve section evidence** — cited passages per section (situation, needs,
    displacement/protection, funding/access by default), each with title, source,
    date, URL and snippet
-3. **attach tiered indicators** — funding requirements, IDPs, refugees
-   hosted/origin, returnees, each with `source_tier` and `as_of_date`
-4. **load SITREP format + SMART rubric** — the same deterministic guide used in
-   the app
-5. **write** — by the assistant's model, following the citation contract
-6. **check_sitrep_citations(draft)** — deterministic scan for numeric sentences
+3. **check coverage gaps** — topics the local corpus covers poorly for this country
+   (see below), returned as `coverage_gaps`
+4. **attach tiered indicators** — funding requirements, IDPs, refugees
+   hosted/origin, returnees, each with `source_tier` and `as_of_date`. Up to 200 `tier_1_core` rows are read, and up to 50 rows each for `tier_2_context` and `tier_3_telemetry`
+5. **load SITREP format** — the format guide used in the app ("format guide")
+6. **write** — by the assistant's model, following the citation contract
+7. **check_sitrep_citations(draft)** — deterministic scan for numeric sentences
    without a citation; score ≥80 passes
-7. **verify_claims(claims)** — each figure with the chunk_id or url it cites (and the
+8. **verify_claims(claims)** — each figure with the chunk_id or url it cites (and the
    page, when it cites one); the source must contain it (textual presence, rounding
    tolerated) and the words next to it must agree with the claim. A `context_conflict`
    figure is not supported: check its row
 
-The bundle carries `citation_required: true` and `server_llm_used: false`, so the
-client cannot mistake it for a finished report.
+The bundle carries `citation_required: true`, `server_llm_used: false` and
+`bundle_version: 2`, so the client cannot mistake it for a finished report.
+
+## Coverage gaps and external context
+
+Each bundle carries two keys that describe what Sightline can and cannot say
+about the country:
+
+- `coverage_gaps` lists topics the local corpus covers poorly, each with a
+  `topic`, a `reason`, the number of `matching_reports`, the `newest_date` and a
+  suggested search. Reasons (defined in `sightline_read/external_context.py`):
+  `corpus_unavailable` (the corpus could not be read), `country_name_unresolved`
+  (the ISO3 code has no known country name, so no reports can be matched),
+  `no_indexed_source` (no report from the publisher or title terms expected for the
+  topic), `stale` (the newest matching report is more than 30 days old),
+  `thin_coverage` (fewer than five matching reports in the last 30 days) and
+  `no_matching_passages` (a requested section returned no passage).
+- `last_72_hours` is the latest-news check. It is `thin_coverage` when fewer than
+  three reports are dated within the last three days (today and the three days
+  before it); its `matching_reports` counts only those reports.
+- `external_context` is the SITREP section reserved for anything taken from outside
+  Sightline. It carries a fixed `title` and `notice`, and `status` is
+  `not_searched` because the bundle never searches the web. A client that adds
+  outside information must keep it in that section, under its title and notice,
+  and apart from the cited sections.
+
+Evidence always comes from the requested country (ISO3 and its country name); a
+report tagged only with another country is never included. Section evidence prefers
+passages from the last 90 days and fills any shortfall with older passages.
+
+Each section searches the requested country's own reports first. A passage is "primary" when the requested country is the first country listed on its report. Up to five passages come from these. Only if places remain does a second pass search reports that list another country first, such as a global report that also covers Sudan. These "shared" passages fill the places the primary passages leave, and each carries `primary_country` (the first country listed on its report). Primary passages do not carry that key. A client must check a passage with `primary_country` that it is about the requested country before using it. A section runs at most eight searches (four query variants, each in both passes). Each search returns up to ten hits with at most four chunks per report, and the bundle keeps at most two passages per report. Low-value passages (contents pages, bibliographies) are used only when nothing else is found, and then primary passages come first.
+
+The bundle is fitted to the response size limit (`MCP_MAX_RESPONSE_CHARS`, 24,000
+characters by default), minus the size of the envelope extras (the bundle's own keys such as `quota` and `sections`, and the untrusted-data note) and a 200-character margin. The bundle itself is never fitted below 6,000 characters.
+The limit is a target. When the bundle is too large, the cuts happen in this order,
+each one only while the bundle is still too large:
+
+1. extra passages per section, down to three per section;
+2. `tier_3_telemetry` indicator rows, from the end of the list;
+3. `tier_2_context` indicator rows, from the end of the list;
+4. `tier_1_core` market price rows (WFP prices, `measure_type` "index"), from the end
+   of the list;
+5. passages, down to one per section.
+
+Other `tier_1_core` rows are never cut, and every section keeps at least one passage.
+A country with very many `tier_1_core` rows can still exceed the limit. The response carries
+`oversized: true` when the bundle alone is larger than the full limit.
+
+What was cut is reported in `omitted`: `evidence_passages` and `indicator_rows` count
+the passages and indicator rows removed (market prices are included in
+`indicator_rows`). A note points to `search_evidence`, `get_report_passages` and
+`list_indicators`. More than 12 requested sections are not searched: `omitted.sections`
+lists the first five of their names, `omitted.sections_count` gives the total, and a
+note says that at most 12 sections are kept.
 
 ## The citation contract (anti-hallucination)
 
@@ -41,8 +94,9 @@ client cannot mistake it for a finished report.
 - Evidence items carry `report_id` and `chunk_id`; cite with them so `verify_claims`
   can check each figure against the exact passage. A `supported` result still needs
   a read of the excerpt.
-- Evidence items also carry `page_start` and `page_end` (1-based PDF pages; `null`
-  for HTML text and for PDF reports not yet backfilled). Cite `p. N` only when set.
+- Evidence items also carry `page_start` and `page_end` (1-based PDF pages), but only
+  when the page is known. For HTML text and for PDF reports not yet backfilled the keys
+  are absent. Cite `p. N` only when they are present.
 
 ## Score the draft (quality tracking)
 

@@ -694,6 +694,26 @@ def test_envelope_without_truncation_has_no_cursor():
     payload = response.envelope([{"id": 1}])
     assert "next_cursor" not in payload
     assert "truncated" not in payload
+    assert "oversized" not in payload
+
+
+def test_envelope_keeps_single_oversized_item_and_flags_it():
+    payload = response.envelope([{"id": 7, "text": "x" * 5_000}], max_chars=1_000)
+    assert payload["returned"] == 1
+    assert payload["data"][0]["id"] == 7
+    assert payload["oversized"] is True
+    assert "truncated" not in payload
+    assert "next_cursor" not in payload
+
+
+def test_envelope_oversized_first_of_two_keeps_it_and_advances_cursor():
+    items = [{"id": 1, "text": "x" * 5_000}, {"id": 2, "text": "short"}]
+    payload = response.envelope(items, max_chars=1_000, cursor_offset=4)
+    assert payload["returned"] == 1
+    assert payload["data"][0]["id"] == 1
+    assert payload["oversized"] is True
+    assert payload["truncated"] is True
+    assert response.decode_cursor(payload["next_cursor"]) == 5
 
 
 def test_snippet_and_url_hygiene():

@@ -99,7 +99,13 @@ p = json.loads(json.load(open(sys.argv[1]))["result"]["content"][0]["text"])
 b = (p.get("data") or [{}])[0]
 steps = [s.get("step") for s in b.get("pipeline") or []]
 evidence = sum(len(v) for v in (b.get("evidence") or {}).values())
-ok = bool(steps) and evidence > 0 and p.get("citation_required") is True
+ok = (
+    bool(steps)
+    and evidence > 0
+    and p.get("citation_required") is True
+    and "coverage_gaps" in b
+    and "external_context" in b
+)
 print(f"      steps: {steps}; evidence passages: {evidence}")
 sys.exit(0 if ok else 1)
 PY

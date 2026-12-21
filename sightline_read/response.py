@@ -138,13 +138,21 @@ def envelope(
     max_chars: int = DEFAULT_MAX_CHARS,
     extra: dict[str, Any] | None = None,
 ) -> dict:
-    """Wrap items in the untrusted-data envelope, enforcing the size cap."""
+    """Wrap items in the untrusted-data envelope, enforcing the size cap.
+
+    The first item is always kept, whatever its size, so a client paging with
+    next_cursor always makes progress. If that first item alone exceeds
+    max_chars, the payload carries ``oversized: True`` (absent otherwise).
+    Later items that do not fit are left out: the payload then carries
+    ``truncated: True`` and ``next_cursor`` (cursor_offset + len(kept)). Both
+    keys are absent when nothing was left out.
+    """
     kept: list[dict] = []
     used = 0
     truncated = False
     for item in items:
         size = len(json.dumps(item, ensure_ascii=False, default=str))
-        if used + size > max_chars:
+        if kept and used + size > max_chars:
             truncated = True
             break
         kept.append(item)
@@ -157,6 +165,8 @@ def envelope(
     }
     if total is not None:
         payload["total"] = total
+    if kept and len(kept) == 1 and used > max_chars:
+        payload["oversized"] = True
     if truncated:
         payload["truncated"] = True
         payload["next_cursor"] = encode_cursor(cursor_offset + len(kept))
