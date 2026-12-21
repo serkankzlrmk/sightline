@@ -1060,3 +1060,15 @@ def test_bundle_evidence_passages_carry_page_keys(app_with_figures):
     assert passages
     for passage in passages:
         assert "page_start" in passage and "page_end" in passage
+
+
+def test_verify_claims_round_trip_with_cited_page_and_context_summary(app_with_figures):
+    found = _call(app_with_figures, "search_evidence", {"query": "coverage"})
+    chunk_id = found["data"][0]["chunk_id"]
+    payload = _verify(app_with_figures, [{"text": "Coverage was 8%", "chunk_id": chunk_id, "page": 3}])
+    item = payload["data"][0]
+    assert item["cited_pages"] == {"start": 3, "end": 3, "source": "field"}
+    assert item["numbers"][0]["found"] is True
+    assert "context" in item["numbers"][0]
+    assert payload["summary"]["context_conflict"] == 0
+    assert "context_conflict" in payload["summary"]

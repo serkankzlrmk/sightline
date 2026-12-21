@@ -12,14 +12,17 @@ row, population, place, date or unit; the excerpts exist so a reader can judge.
 
 from __future__ import annotations
 
+import heapq
 import logging
 import re
 import sqlite3
 from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
-from sightline_read import corpus
+from sightline_read import claim_context, corpus
 from sightline_read.corpus import strip_chunk_header
 from sightline_read.response import clean_url, sanitize_passage, sanitize_text
 
@@ -30,6 +33,10 @@ MAX_URL_CHARS = 500
 MAX_REPORT_CHUNKS = 200
 MAX_SCAN_CHUNKS_PER_CALL = 1_000
 MAX_IGNORED_SHOWN = 12
+MAX_PAGE = 10_000
+MAX_PAGE_SPAN = 100
+MAX_OCCURRENCES_PER_PASSAGE = 4
+MAX_CONTEXT_TRIES = 6
 EXCERPT_CHARS = 200
 METHOD_NOTE = (
     "Checks textual presence only: each figure is looked up as text in the cited passage "
@@ -40,10 +47,21 @@ METHOD_NOTE = (
     "are not checked. Ranges, signs and label numbers (phase, version, codes such as COVID-19) "
     "are read as plain numbers. A figure written with more precision than an equal source value "
     "(1,200,000 vs 1.2 million) still counts as exact. Bare whole numbers from 1900 to 2100 are "
-    "treated as years and not checked."
+    "treated as years and not checked. A cited page (page or pages) is compared with the 1-based PDF "
+    "page of each matching passage (page_match); a mismatch is a warning, not a status, because printed "
+    "page labels can differ from PDF page numbers. Each found figure is also compared with the words around "
+    "it in the source (same table cell, column header or sentence): context is consistent, weak, conflicting "
+    "(the source names a different group, sex, quarter or year next to the figure) or unverified (claim "
+    "language not comparable). This is a lexical check with a curated list of qualifiers; flattened tables "
+    "can still mislead it."
+)
+PAGE_MISMATCH_WARNING = (
+    "every found figure sits on a passage from a page other than the cited one; "
+    "check the page number before relying on it"
 )
 STATUSES = (
     "supported",
+    "context_conflict",
     "partially_supported",
     "incomplete",
     "not_found_in_source",
@@ -53,6 +71,7 @@ STATUSES = (
 )
 _BUDGET_REASON = "scan budget exhausted; cite the chunk_id instead"
 _CAP_REASON = "report has more chunks than one scan covers; cite the chunk_id instead"
+_CONTEXT_RANK = {"consistent": 3, "weak": 2, "unverified": 2, "conflicting": 0}
 
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _IGNORED_SPANS = (
@@ -60,6 +79,12 @@ _IGNORED_SPANS = (
     re.compile(r"\b\d{4}-\d{2}(?:-\d{2})?\b"),
     re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b"),
 )
+_PAGE_REF = re.compile(r"\(?\b(?:pp?\.|pages?|sayfa)\s?(\d{1,5})(?:\s?[-–]\s?(\d{1,5}))?\)?", re.IGNORECASE | re.ASCII)
+_PAGES_FIELD = re.compile(r"^\s*(?:pp?\.?\s*)?(\d{1,5})(?:\s*[-–]\s*(\d{1,5}))?\s*$", re.IGNORECASE | re.ASCII)
+_PAGE_DIGITS = re.compile(r"\d{1,5}", re.ASCII)
+_PAGE_FIELD_ERROR = "page must be a positive integer"
+_PAGES_FIELD_ERROR = 'pages must look like "12" or "12-13"'
+_PAGES_BOTH_ERROR = "use page or pages, not both"
 _NUMBER = re.compile(
     r"(?P<pre>%\s?|yüzde\s)?"
     r"(?<![\w.,])"
@@ -263,6 +288,59 @@ def _as_id(value) -> int | None:
     return None
 
 
+def _valid_span(span: tuple[int, int]) -> bool:
+    start, end = span
+    return 1 <= start <= end <= MAX_PAGE and end - start + 1 <= MAX_PAGE_SPAN
+
+
+def _page_number(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str) and _PAGE_DIGITS.fullmatch(value.strip()):
+        value = int(value.strip())
+    if isinstance(value, int) and 1 <= value <= MAX_PAGE:
+        return value
+    return None
+
+
+def _page_span(value) -> tuple[int, int] | None:
+    if not isinstance(value, str):
+        return None
+    match = _PAGES_FIELD.match(value)
+    if match is None:
+        return None
+    span = (int(match.group(1)), int(match.group(2) or match.group(1)))
+    return span if _valid_span(span) else None
+
+
+def _parse_pages(raw: dict) -> tuple[tuple[int, int] | None, str | None]:
+    """The cited (start, end) pages from the claim's page or pages field, or a reason it is invalid."""
+    page, pages = raw.get("page"), raw.get("pages")
+    if page is not None and pages is not None:
+        return None, _PAGES_BOTH_ERROR
+    if page is not None:
+        number = _page_number(page)
+        return ((number, number), None) if number is not None else (None, _PAGE_FIELD_ERROR)
+    if pages is not None:
+        span = _page_span(pages)
+        return (span, None) if span is not None else (None, _PAGES_FIELD_ERROR)
+    return None, None
+
+
+def _text_page_refs(text: str) -> tuple[str, list[str], list[tuple[int, int]]]:
+    """The text with page references blanked (length kept), the references as written, and their pages."""
+    refs: list[str] = []
+    pages: list[tuple[int, int]] = []
+
+    def repl(match: re.Match) -> str:
+        refs.append(match.group(0))
+        start = int(match.group(1))
+        pages.append((start, int(match.group(2) or match.group(1))))
+        return " " * len(match.group(0))
+
+    return _PAGE_REF.sub(repl, text), refs, pages
+
+
 def _parse_claim(raw) -> tuple[dict | None, str | None]:
     if not isinstance(raw, dict):
         return None, "claim must be an object with text and a chunk_id, url or report_id"
@@ -286,11 +364,15 @@ def _parse_claim(raw) -> tuple[dict | None, str | None]:
         return None, "url must be a string"
     if isinstance(url, str) and len(url) > MAX_URL_CHARS:
         return None, "url is too long"
+    pages, problem = _parse_pages(raw)
+    if problem:
+        return None, problem
     return {
         "text": text,
         "chunk_id": ids["chunk_id"],
         "report_id": ids["report_id"],
         "url": (url or "").strip() or None,
+        "pages": pages,
     }, None
 
 
@@ -438,6 +520,7 @@ def _prepare(candidate: dict, cache: dict) -> dict:
         text = sanitize_passage(strip_chunk_header(str(candidate["content"] or "")))
         mentions, _ = extract_numbers(text)
         readings = sorted(((value, mention) for mention in mentions for value in mention.values), key=lambda p: p[0])
+        figure_spans = [(mention.start, mention.end) for mention in mentions]
         cache[key] = {
             "chunk_id": candidate["chunk_id"],
             "chunk_index": candidate["chunk_index"],
@@ -445,10 +528,38 @@ def _prepare(candidate: dict, cache: dict) -> dict:
             "page_end": candidate["page_end"],
             "text": text,
             "mentions": mentions,
+            "index_by_start": {mention.start: index for index, mention in enumerate(mentions)},
+            "figure_spans": figure_spans,
+            "context": None,
             "values": [value for value, _ in readings],
             "by_value": [mention for _, mention in readings],
         }
     return cache[key]
+
+
+def _passage_context(passage: dict) -> claim_context.PassageText:
+    """The passage prepared for the context check; built on first use, since most passages are never compared."""
+    if passage["context"] is None:
+        passage["context"] = claim_context.passage_text(_context_mask(passage["text"]), passage["figure_spans"])
+    return passage["context"]
+
+
+def _context_mask(text: str) -> str:
+    """The text with URLs and dates blanked (length kept), so their digits are never read as years or words."""
+    masked = _URL.sub(lambda match: " " * len(match.group(0)), text)
+    for pattern in _IGNORED_SPANS:
+        masked = pattern.sub(lambda match: " " * len(match.group(0)), masked)
+    return masked
+
+
+def _context_for(option: _Option, side: claim_context.ClaimSide, cache: dict) -> claim_context.ContextResult:
+    """The context result of one candidate figure against one claim figure. The passage side is cached."""
+    passage = option.passage
+    key = ("ctx", passage["chunk_id"], option.found.start)
+    if key not in cache:
+        index = passage["index_by_start"][option.found.start]
+        cache[key] = claim_context.passage_side(_passage_context(passage), index)
+    return claim_context.compare(side, cache[key])
 
 
 def _window(passage: dict, lo: float, hi: float) -> list[NumberMention]:
@@ -458,11 +569,29 @@ def _window(passage: dict, lo: float, hi: float) -> list[NumberMention]:
     return passage["by_value"][start:end]
 
 
-def _best_in_passage(claim: NumberMention, passage: dict) -> tuple[str, NumberMention] | None:
-    """Strongest match kind for one claim figure in one passage, with the passage figure it matched.
+def _page_match(passage: dict, cited: tuple[int, int] | None) -> bool | None:
+    """Whether the passage's PDF pages overlap the cited pages; None when either is unknown."""
+    if cited is None or passage["page_start"] is None:
+        return None
+    start = passage["page_start"]
+    end = passage["page_end"] if passage["page_end"] is not None else start
+    return start <= cited[1] and cited[0] <= end
 
-    Only the figures inside the value windows where a match is possible are
-    compared; match_kind still decides each candidate.
+
+def _page_rank(passage: dict, cited: tuple[int, int] | None) -> int:
+    """0 on the cited pages (or without a cited page), 1 when the passage has no pages, 2 elsewhere."""
+    match = _page_match(passage, cited)
+    if match is None:
+        return 0 if cited is None else 1
+    return 0 if match else 2
+
+
+def _hits_in_passage(claim: NumberMention, passage: dict) -> list[tuple[str, NumberMention]]:
+    """Up to MAX_OCCURRENCES_PER_PASSAGE figures of the passage that match one claim figure, strongest first.
+
+    Each passage figure is listed once with its strongest match kind. Only the
+    figures inside the value windows where a match is possible are compared;
+    match_kind still decides each candidate.
     """
     primary = claim.values[0]
     spans = [(primary, primary)]
@@ -470,84 +599,144 @@ def _best_in_passage(claim: NumberMention, passage: dict) -> tuple[str, NumberMe
         tolerance = 0.5 * 10**-claim.decimals + 1e-9
         spans.append(((claim.mantissa - tolerance) * claim.scale, (claim.mantissa + tolerance) * claim.scale))
         spans.append((claim.mantissa, claim.mantissa))
-    best: tuple[str, NumberMention] | None = None
+    best: dict[tuple[int, int], tuple[str, NumberMention]] = {}
     for lo, hi in spans:
         margin = 1e-6 * max(1.0, abs(hi))
         for found in _window(passage, lo - margin, hi + margin):
             kind = match_kind(claim, found, passage["text"])
-            if kind is not None and (best is None or _RANK[kind] > _RANK[best[0]]):
-                best = (kind, found)
-    return best
+            if kind is None:
+                continue
+            key = (found.start, found.end)
+            if key not in best or _RANK[kind] > _RANK[best[key][0]]:
+                best[key] = (kind, found)
+    hits = sorted(best.values(), key=lambda hit: (-_RANK[hit[0]], hit[1].start))
+    return hits[:MAX_OCCURRENCES_PER_PASSAGE]
 
 
-def _match(claim_mentions: list[NumberMention], prepared: list[dict], cited_id: int | None) -> list:
-    """For each claim figure, (passage, found mention, kind) or None.
+class _Option(NamedTuple):
+    """One passage figure that matches a claim figure, with its page rank (lower is better)."""
 
-    The best passage is the one matching the most figures; ties go to the cited
-    passage, then the lowest chunk_index. Figures missing there are taken from
-    the other candidates in chunk_index order.
+    page_rank: int
+    passage: dict
+    found: NumberMention
+    kind: str
+
+
+def _figure_options(
+    claim_mentions: list[NumberMention],
+    prepared: list[dict],
+    cited_id: int | None,
+    cited_pages: tuple[int, int] | None,
+) -> list[list[_Option]]:
+    """For each claim figure, its candidate passage figures in preference order (empty when none match).
+
+    Passages are ranked by how many figures they match, then by whether they sit on
+    the cited pages, then by the cited chunk, then by lowest chunk_index. Candidates
+    for a figure are ordered by page (cited pages first, unknown pages next, other
+    pages last), then the best passage before the others, the others by lowest
+    chunk_index, then match kind and position.
     """
-    hits_per_passage: list[dict[int, tuple[str, NumberMention]]] = []
+    hits_per_passage: list[dict[int, list[tuple[str, NumberMention]]]] = []
     for passage in prepared:
-        hits: dict[int, tuple[str, NumberMention]] = {}
+        hits: dict[int, list[tuple[str, NumberMention]]] = {}
         for k, claim in enumerate(claim_mentions):
-            best = _best_in_passage(claim, passage)
-            if best is not None:
-                hits[k] = best
+            found_hits = _hits_in_passage(claim, passage)
+            if found_hits:
+                hits[k] = found_hits
         hits_per_passage.append(hits)
 
+    options: list[list[_Option]] = [[] for _ in claim_mentions]
     if not any(hits_per_passage):
-        return [None] * len(claim_mentions)
-    best_index = max(
-        range(len(prepared)),
-        key=lambda i: (
-            len(hits_per_passage[i]),
-            prepared[i]["chunk_id"] == cited_id,
-            -prepared[i]["chunk_index"],
-        ),
-    )
+        return options
 
-    result: list = []
+    def passage_key(i: int) -> tuple:
+        passage = prepared[i]
+        on_cited = cited_pages is not None and _page_match(passage, cited_pages) is True
+        count = len(hits_per_passage[i])
+        return (count, count if on_cited else 0, passage["chunk_id"] == cited_id, -passage["chunk_index"])
+
+    best = max(range(len(prepared)), key=passage_key)
     for k in range(len(claim_mentions)):
-        hit = None
-        if k in hits_per_passage[best_index]:
-            kind, found = hits_per_passage[best_index][k]
-            hit = (prepared[best_index], found, kind)
-        else:
-            for i, passage in enumerate(prepared):
-                if k in hits_per_passage[i]:
-                    kind, found = hits_per_passage[i][k]
-                    hit = (passage, found, kind)
-                    break
-        result.append(hit)
+        keyed: list[tuple[tuple, int, str, NumberMention]] = []
+        for i, passage in enumerate(prepared):
+            hits = hits_per_passage[i].get(k)
+            if not hits:
+                continue
+            page_rank = _page_rank(passage, cited_pages)
+            for kind, found in hits:
+                keyed.append(
+                    ((page_rank, i != best, passage["chunk_index"], -_RANK[kind], found.start), i, kind, found)
+                )
+        # choose() reads at most MAX_CONTEXT_TRIES options, so only those are built.
+        top = heapq.nsmallest(MAX_CONTEXT_TRIES, keyed, key=lambda item: item[0])
+        options[k] = [_Option(key[0], prepared[i], found, kind) for key, i, kind, found in top]
+    return options
+
+
+def _choose_all(options: list[list[_Option]], choose: Callable) -> list:
+    """For each claim figure, (passage, found mention, kind, context) for the option choose() picks, or None."""
+    result: list = []
+    for k, figure_options in enumerate(options):
+        if not figure_options:
+            result.append(None)
+            continue
+        chosen, context = choose(k, figure_options)
+        result.append((chosen.passage, chosen.found, chosen.kind, context))
     return result
 
 
+def _match(
+    claim_mentions: list[NumberMention],
+    prepared: list[dict],
+    cited_id: int | None,
+    cited_pages: tuple[int, int] | None,
+    choose: Callable[[int, list[_Option]], tuple[_Option, claim_context.ContextResult]],
+) -> list:
+    """For each claim figure, (passage, found mention, kind, context) or None. See _figure_options."""
+    return _choose_all(_figure_options(claim_mentions, prepared, cited_id, cited_pages), choose)
+
+
+def _figure_key(claim_mentions: list[NumberMention]) -> tuple:
+    """The part of a claim that matching reads: values, precision, scale and percent (not its wording)."""
+    return tuple((m.values, m.mantissa, m.decimals, m.scale, m.percent) for m in claim_mentions)
+
+
 def _scan(
-    claim_mentions: list[NumberMention], candidates: list[dict], citation: dict, cache: dict
+    claim_mentions: list[NumberMention],
+    candidates: list[dict],
+    citation: dict,
+    cache: dict,
+    cited_pages: tuple[int, int] | None,
+    choose: Callable,
 ) -> tuple[list, bool]:
     """Match figures against the candidate passages; (hits, scan was cut short by the call budget).
 
     Chunk-mode citations scan at most three passages and are always served. Report-mode
     scans parse only chunks that are not yet cached while the per-call budget lasts; a
     chunk that would need a parse beyond the budget is skipped, but chunks already parsed
-    are always matched. Results are cached per report and figure set.
+    are always matched. The expensive part, the candidate figures per claim figure, is
+    cached per report, figure set and cited pages; only the cheap context choice runs
+    for each claim.
     """
     if citation["resolved_by"] == "chunk_id":
         prepared = [_prepare(candidate, cache) for candidate in candidates]
-        return _match(claim_mentions, prepared, citation["chunk_id"]), False
+        return _match(claim_mentions, prepared, citation["chunk_id"], cited_pages, choose), False
 
-    key = ("match", citation["report_id"], tuple(claim_mentions))
+    key = ("options", citation["report_id"], _figure_key(claim_mentions), cited_pages)
     if key not in cache:
+        ordered = candidates
+        if cited_pages is not None:
+            ordered = sorted(candidates, key=lambda candidate: _page_match(candidate, cited_pages) is not True)
         prepared_passages: list[dict] = []
         skipped = False
-        for candidate in candidates:
+        for candidate in ordered:
             if ("parsed", candidate["chunk_id"]) not in cache and cache["scan_budget"] <= 0:
                 skipped = True
                 continue
             prepared_passages.append(_prepare(candidate, cache))
-        cache[key] = (_match(claim_mentions, prepared_passages, None), skipped)
-    return cache[key]
+        cache[key] = (_figure_options(claim_mentions, prepared_passages, None, cited_pages), skipped)
+    options, skipped = cache[key]
+    return _choose_all(options, choose), skipped
 
 
 def _excerpt(text: str, start: int, end: int) -> str:
@@ -600,13 +789,23 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
     if claim is None:
         return {"index": index, "status": "invalid", "reason": problem}
 
-    mentions, ignored = extract_numbers(claim["text"])
+    # Page references are blanked before figures are read, so "(p. 12)" is never a figure.
+    masked_text, page_refs, text_pages = _text_page_refs(claim["text"])
+    mentions, ignored = extract_numbers(masked_text)
+    ignored = page_refs + ignored
     claim_mentions = mentions[:MAX_NUMBERS_PER_CLAIM]
     item: dict = {"index": index, "claim": _echo(claim["text"])}
     if ignored:
         item["ignored_numbers"] = ignored[:MAX_IGNORED_SHOWN]
     if len(mentions) > MAX_NUMBERS_PER_CLAIM:
         item["numbers_truncated"] = True
+
+    cited, cited_source = claim["pages"], "field"
+    distinct_refs = set(text_pages)
+    if cited is None and len(distinct_refs) == 1 and _valid_span(next(iter(distinct_refs))):
+        cited, cited_source = next(iter(distinct_refs)), "text"
+    if cited is not None:
+        item["cited_pages"] = {"start": cited[0], "end": cited[1], "source": cited_source}
 
     citation, candidates, failure = _resolve(conn, claim, cache)
     if failure:
@@ -622,7 +821,21 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
         item.update(status="no_numbers", numbers=[])
         return item
 
-    hits, cut_short = _scan(claim_mentions, candidates, citation, cache)
+    sides = claim_context.claim_sides(_context_mask(masked_text), [(m.start, m.end) for m in claim_mentions])
+
+    def choose(k: int, options: list[_Option]) -> tuple[_Option, claim_context.ContextResult]:
+        """The candidate whose words agree best with the claim, among the first few; the page rank comes first."""
+        best: tuple[_Option, claim_context.ContextResult] | None = None
+        best_key: tuple[int, int] | None = None
+        for option in options[:MAX_CONTEXT_TRIES]:
+            result = _context_for(option, sides[k], cache)
+            key = (-option.page_rank, _CONTEXT_RANK[result.status], _RANK[option.kind])
+            if best_key is None or key > best_key:
+                best, best_key = (option, result), key
+        assert best is not None
+        return best
+
+    hits, cut_short = _scan(claim_mentions, candidates, citation, cache, cited, choose)
     if cut_short:
         citation["scan_truncated"] = True
         citation["scan_reason"] = _BUDGET_REASON
@@ -635,7 +848,7 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
         if hit is None:
             entry["found"] = None if incomplete else False
         else:
-            passage, found, kind = hit
+            passage, found, kind, context = hit
             entry.update(
                 found=True,
                 match=kind,
@@ -645,13 +858,30 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
                 page_end=passage["page_end"],
                 excerpt=_excerpt(passage["text"], found.start, found.end),
             )
+            if context is not None:
+                entry.update(
+                    context=context.status,
+                    context_basis=context.basis,
+                    terms_found=list(context.terms_found),
+                    terms_missing=list(context.terms_missing),
+                )
+                if context.reason:
+                    entry["context_reason"] = context.reason
+                if context.conflicts:
+                    entry["qualifier_conflicts"] = [
+                        {"claim": claim_label, "source": source_label}
+                        for claim_label, source_label in context.conflicts
+                    ]
             if chunk_mode:
                 entry["in_cited_chunk"] = passage["chunk_id"] == citation["chunk_id"]
+            if cited is not None:
+                entry["page_match"] = _page_match(passage, cited)
         numbers.append(entry)
 
     found_count = sum(1 for number in numbers if number["found"])
+    conflicting = [number for number in numbers if number.get("context") == "conflicting"]
     if found_count == len(numbers):
-        status = "supported"
+        status = "context_conflict" if conflicting else "supported"
     elif incomplete:
         status = "incomplete"
     elif found_count:
@@ -659,6 +889,21 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
     else:
         status = "not_found_in_source"
     item.update(status=status, numbers=numbers)
+    warnings: list[str] = []
+    found_numbers = [number for number in numbers if number["found"]]
+    if cited is not None and found_numbers and all(number["page_match"] is False for number in found_numbers):
+        item["page_mismatch"] = True
+        warnings.append(PAGE_MISMATCH_WARNING)
+    if conflicting:
+        item["context_conflicts"] = len(conflicting)
+        for number in conflicting:
+            for conflict in number.get("qualifier_conflicts", []):
+                warnings.append(
+                    f'figure "{number["text"]}" sits next to {conflict["source"]}, '
+                    f"not {conflict['claim']}; check the row"
+                )
+    if warnings:
+        item["warnings"] = warnings
     return item
 
 
@@ -681,13 +926,21 @@ def verify_claims(claims: list) -> dict:
     for item in items:
         summary[item["status"]] += 1
     summary["claims"] = len(claims)
+    summary["page_mismatch"] = sum(1 for item in items if item.get("page_mismatch"))
+    page_note = (
+        f"{summary['page_mismatch']} with figures on pages other than the cited one; "
+        if summary["page_mismatch"]
+        else ""
+    )
     overall = (
         f"{summary['supported']} of {len(claims)} claims supported; "
         f"{summary['partially_supported']} partially supported; "
+        f"{summary['context_conflict']} with a figure next to a different group, period or row (context_conflict); "
         f"{summary['not_found_in_source']} not found in source; "
         f"{summary['incomplete']} could not be fully checked (scan limit reached; cite the chunk_id instead); "
         f"{summary['citation_not_found']} citation not found; "
         f"{summary['no_numbers']} without figures; "
+        f"{page_note}"
         f"{summary['invalid']} invalid. "
         "Fix or remove every figure that is not supported before finalising."
     )

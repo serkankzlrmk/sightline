@@ -87,3 +87,38 @@ def test_verify_claims_overlap_points_to_each_other(tools):
     assert "verify_claims" in by_name["check_sitrep_citations"]
     assert "check_sitrep_citations" in by_name["verify_claims"]
     assert "get_report_passages" in by_name["verify_claims"]
+
+
+def test_verify_claims_description_names_page_context_and_conflicts(tools):
+    description = next(t.description for t in tools if t.name == "verify_claims")
+    assert "context_conflict" in description
+    assert "page" in description and "pages" in description
+    assert "page_match" in description
+    assert "context" in description
+    assert "check_sitrep_citations" in description
+
+
+def test_mcp_instructions_and_prompts_tell_clients_to_pass_the_cited_page():
+    from pathlib import Path
+
+    from mcp_server.app import _INSTRUCTIONS
+
+    root = Path(__file__).resolve().parent.parent
+    assert "and page, when you cite one" in _INSTRUCTIONS
+    prompts_text = (root / "mcp_server" / "prompts.py").read_text(encoding="utf-8")
+    assert "context_conflict" in prompts_text
+    assert "pass the page" in prompts_text.lower() or "add the page" in prompts_text
+
+
+def test_skill_and_client_guides_name_the_new_status():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    skill = (root / "skills" / "sitrep-evidence-synthesis" / "SKILL.md").read_text(encoding="utf-8")
+    gemini = (root / "GEMINI.md").read_text(encoding="utf-8")
+    clients = (root / "docs" / "MCP_CLIENTS.md").read_text(encoding="utf-8")
+    bundle = (root / "docs" / "MCP_SITREP_BUNDLE.md").read_text(encoding="utf-8")
+    assert "context_conflict" in skill
+    assert "context_conflict" in gemini
+    assert "page_match" in clients and "context" in clients
+    assert "context_conflict" in bundle and "page" in bundle

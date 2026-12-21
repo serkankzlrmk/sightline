@@ -5,6 +5,7 @@ extraction, match rules, citation resolution, excerpts and status counts.
 Runs on a fixture database, no network.
 """
 
+import itertools
 import json
 import sqlite3
 
@@ -665,3 +666,578 @@ def test_chunk_citation_and_found_numbers_carry_the_page_range(corpus_db):
     assert (item["citation"]["page_start"], item["citation"]["page_end"]) == (2, 3)
     number = item["numbers"][0]
     assert (number["page_start"], number["page_end"]) == (2, 3)
+
+
+# ── Step 1: cited page (page / pages), page references in text, page_match ──
+
+
+def _set_pages(pages: dict[int, tuple[int, int]]) -> None:
+    """Add the page columns to the fixture corpus and set (page_start, page_end) per chunk id."""
+    conn = sqlite3.connect(corpus.db_path())
+    conn.execute("ALTER TABLE chunks ADD COLUMN page_start INTEGER")
+    conn.execute("ALTER TABLE chunks ADD COLUMN page_end INTEGER")
+    for chunk_id, (start, end) in pages.items():
+        conn.execute("UPDATE chunks SET page_start = ?, page_end = ? WHERE id = ?", (start, end, chunk_id))
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        ({"page": 2}, (2, 2)),
+        ({"page": "2"}, (2, 2)),
+        ({"pages": "12"}, (12, 12)),
+        ({"pages": "12-13"}, (12, 13)),
+        ({"pages": "12\u201313"}, (12, 13)),
+        ({"pages": "p. 12"}, (12, 12)),
+        ({"pages": "pp. 12-13"}, (12, 13)),
+        ({"page": None, "pages": "7"}, (7, 7)),
+    ],
+)
+def test_valid_page_fields_are_the_cited_pages(corpus_db, fields, expected):
+    item = _check("An estimated 25,612,000 people need assistance.", chunk_id=corpus_db[(7, 0)], **fields)
+    assert item["status"] == "supported"
+    assert item["cited_pages"] == {"start": expected[0], "end": expected[1], "source": "field"}
+
+
+@pytest.mark.parametrize(
+    "fields, reason",
+    [
+        ({"page": 0}, "page must be a positive integer"),
+        ({"page": -3}, "page must be a positive integer"),
+        ({"page": True}, "page must be a positive integer"),
+        ({"page": "abc"}, "page must be a positive integer"),
+        ({"page": verify.MAX_PAGE + 1}, "page must be a positive integer"),
+        ({"pages": "13-12"}, 'pages must look like "12" or "12-13"'),
+        ({"pages": "12-"}, 'pages must look like "12" or "12-13"'),
+        ({"pages": "0"}, 'pages must look like "12" or "12-13"'),
+        ({"pages": f"1-{verify.MAX_PAGE_SPAN + 1}"}, 'pages must look like "12" or "12-13"'),
+        ({"pages": 12}, 'pages must look like "12" or "12-13"'),
+        ({"page": 12, "pages": "12"}, "use page or pages, not both"),
+    ],
+)
+def test_invalid_page_fields_make_the_claim_invalid_and_batch_continues(corpus_db, fields, reason):
+    claims = [
+        {"text": "An estimated 25,612,000 people need assistance.", "chunk_id": corpus_db[(7, 0)], **fields},
+        {"text": "Funding coverage was 8.2%.", "chunk_id": corpus_db[(7, 1)]},
+    ]
+    first, second = verify.verify_claims(claims)["items"]
+    assert first["status"] == "invalid"
+    assert first["reason"] == reason
+    assert second["status"] == "supported"
+
+
+def test_page_reference_in_text_is_not_a_figure_and_is_listed_as_ignored(corpus_db):
+    item = _check("An estimated 25,612,000 people need assistance (p. 12).", chunk_id=corpus_db[(7, 0)])
+    assert item["status"] == "supported"
+    assert [n["text"] for n in item["numbers"]] == ["25,612,000"]
+    assert "(p. 12)" in item["ignored_numbers"]
+
+
+def test_page_reference_in_text_becomes_cited_page_when_no_field_is_sent(corpus_db):
+    item = _check("An estimated 25,612,000 people need assistance on page 12.", chunk_id=corpus_db[(7, 0)])
+    assert item["cited_pages"] == {"start": 12, "end": 12, "source": "text"}
+
+
+def test_page_range_in_text_is_the_cited_range(corpus_db):
+    item = _check("An estimated 25,612,000 people need assistance (pp. 12-13).", chunk_id=corpus_db[(7, 0)])
+    assert item["cited_pages"] == {"start": 12, "end": 13, "source": "text"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "An estimated 25,612,000 people need assistance (p. 12) and (p. 14).",
+        "An estimated 25,612,000 people need assistance (p. 0).",
+    ],
+)
+def test_unusable_or_ambiguous_page_references_give_no_cited_page(corpus_db, text):
+    item = _check(text, chunk_id=corpus_db[(7, 0)])
+    assert "cited_pages" not in item
+    assert item["status"] == "supported"
+
+
+def test_field_page_wins_over_page_reference_in_text(corpus_db):
+    item = _check(
+        "An estimated 25,612,000 people need assistance (p. 14).",
+        chunk_id=corpus_db[(7, 0)],
+        page=12,
+    )
+    assert item["cited_pages"] == {"start": 12, "end": 12, "source": "field"}
+    assert "(p. 14)" in item["ignored_numbers"]
+
+
+def test_page_match_is_true_or_false_against_the_chunk_pages(corpus_db):
+    _set_pages({corpus_db[(7, 0)]: (2, 3)})
+    on_page = _check("An estimated 25,612,000 people need assistance.", chunk_id=corpus_db[(7, 0)], page=3)
+    assert on_page["numbers"][0]["page_match"] is True
+    assert "page_mismatch" not in on_page
+    assert "warnings" not in on_page
+
+    off_page = _check("An estimated 25,612,000 people need assistance.", chunk_id=corpus_db[(7, 0)], page=9)
+    assert off_page["numbers"][0]["page_match"] is False
+    assert off_page["numbers"][0]["found"] is True
+
+
+def test_page_mismatch_is_a_warning_and_does_not_change_the_status(corpus_db):
+    _set_pages({corpus_db[(7, 0)]: (2, 3)})
+    item = _check("An estimated 25,612,000 people need assistance.", chunk_id=corpus_db[(7, 0)], page=9)
+    assert item["status"] == "supported"
+    assert item["page_mismatch"] is True
+    assert len(item["warnings"]) == 1
+    assert "page" in item["warnings"][0]
+
+
+def test_page_mismatch_needs_every_found_figure_off_the_cited_page(corpus_db):
+    _set_pages({corpus_db[(7, 0)]: (2, 3)})
+    item = _check(
+        "An estimated 25,612,000 people and 1,200,000 children need assistance.",
+        chunk_id=corpus_db[(7, 0)],
+        page=9,
+    )
+    assert [n["page_match"] for n in item["numbers"]] == [False, False]
+    assert item["page_mismatch"] is True
+
+
+def test_page_match_is_null_when_passage_pages_are_unknown(corpus_db):
+    item = _check("An estimated 25,612,000 people need assistance.", chunk_id=corpus_db[(7, 0)], page=3)
+    assert item["numbers"][0]["found"] is True
+    assert item["numbers"][0]["page_match"] is None
+    assert "page_mismatch" not in item
+
+
+def test_no_cited_page_means_no_page_match_keys(corpus_db):
+    _set_pages({corpus_db[(7, 0)]: (2, 3)})
+    item = _check("An estimated 25,612,000 people need assistance.", chunk_id=corpus_db[(7, 0)])
+    assert "cited_pages" not in item
+    assert "page_match" not in item["numbers"][0]
+
+
+def test_report_mode_figure_is_taken_from_the_chunk_on_the_cited_page(corpus_db):
+    conn = sqlite3.connect(corpus.db_path())
+    body = "Funding coverage reached 8.2% of requirements in the north."
+    conn.execute(CHUNK_INSERT, (7, 5, "html", _header(REPORTS[7][0], "html") + body, len(body)))
+    conn.commit()
+    later_id = conn.execute("SELECT id FROM chunks WHERE report_id = 7 AND chunk_index = 5").fetchone()[0]
+    conn.close()
+    _set_pages({corpus_db[(7, 1)]: (4, 5), later_id: (9, 9)})
+
+    claim = "Funding coverage reached 8.2% of requirements."
+    unpaged = _check(claim, report_id=7)
+    assert unpaged["numbers"][0]["chunk_id"] == corpus_db[(7, 1)]
+
+    paged = _check(claim, report_id=7, page=9)
+    assert paged["numbers"][0]["chunk_id"] == later_id
+    assert paged["numbers"][0]["page_match"] is True
+
+
+def test_chunk_mode_page_decides_between_cited_chunk_and_neighbour(corpus_db):
+    conn = sqlite3.connect(corpus.db_path())
+    conn.execute(
+        "UPDATE chunks SET content = ? WHERE id = ?",
+        (
+            _header(REPORTS[7][0], "html") + "Funding coverage reached 8.2% of requirements in the south.",
+            corpus_db[(7, 0)],
+        ),
+    )
+    conn.commit()
+    conn.close()
+    _set_pages({corpus_db[(7, 1)]: (4, 5), corpus_db[(7, 0)]: (9, 9)})
+
+    item = _check("Funding coverage reached 8.2% of requirements.", chunk_id=corpus_db[(7, 1)], page=9)
+    number = item["numbers"][0]
+    assert number["chunk_id"] == corpus_db[(7, 0)]
+    assert number["in_cited_chunk"] is False
+    assert number["page_match"] is True
+
+
+def test_chunk_mode_without_page_keeps_the_cited_chunk(corpus_db):
+    _set_pages({corpus_db[(7, 1)]: (4, 5), corpus_db[(7, 0)]: (9, 9)})
+    item = _check("Funding coverage reached 8.2% of requirements.", chunk_id=corpus_db[(7, 1)])
+    assert item["numbers"][0]["chunk_id"] == corpus_db[(7, 1)]
+    assert item["numbers"][0]["in_cited_chunk"] is True
+
+
+def test_method_note_explains_page_match(corpus_db):
+    assert "1-based PDF page" in verify.METHOD_NOTE
+    assert "warning, not a status" in verify.METHOD_NOTE
+
+
+def test_summary_counts_page_mismatch(corpus_db):
+    _set_pages({corpus_db[(7, 0)]: (2, 3)})
+    claims = [
+        {"text": "An estimated 25,612,000 people need assistance.", "chunk_id": corpus_db[(7, 0)], "page": 9},
+        {"text": "An estimated 25,612,000 people need assistance.", "chunk_id": corpus_db[(7, 0)], "page": 2},
+    ]
+    summary = verify.verify_claims(claims)["summary"]
+    assert summary["page_mismatch"] == 1
+    assert summary["supported"] == 2
+
+
+# ── Step 2: context check (words and layout around a found figure) ─────────
+
+LAYOUT_A = "Lack of civil documentation | Refugee returnees 8% | IDP returnees 10% | Host community 6%"
+LAYOUT_B = "Indicator | Refugee returnees | IDP returnees | Host community\nLack of civil documentation | 8% | 10% | 6%"
+LAYOUT_C = (
+    "Indicator Refugee returnees IDP returnees Host community\n"
+    "Lack of civil documentation 8% 10% 6%\n"
+    "Lack of birth registration 7% 9% 4%"
+)
+LAYOUT_D = "Lack of civil documentation Refugee returnees 8% IDP returnees 10% Host community 6%"
+LAYOUT_E = "Refugee returnees IDP returnees Host community\n8%\n10%\n6%"
+CONFLICT_CLAIM = "10% of refugee returnees lack civil documentation"
+CONSISTENT_CLAIM = "8% of refugee returnees lack civil documentation"
+CONFLICT_PAIR = [{"claim": "refugee returnees", "source": "IDP returnees"}]
+
+
+def _add_chunk(report_id: int, body: str, chunk_index: int = 0, source_type: str = "html") -> int:
+    """Insert one chunk (creating its report on first use) into the fixture corpus and return its id."""
+    title = f"Context fixture {report_id}"
+    conn = sqlite3.connect(corpus.db_path())
+    if conn.execute("SELECT 1 FROM reports WHERE report_id = ?", (report_id,)).fetchone() is None:
+        conn.execute(
+            REPORT_INSERT,
+            (
+                report_id,
+                title,
+                "2026-11-20",
+                "OCHA",
+                f"https://rw.test/context/{report_id}",
+                '["Sudan"]',
+                '["Health"]',
+                "HTML",
+                "English",
+                "2026-11-21",
+            ),
+        )
+    content = _header(title, source_type) + body
+    cur = conn.execute(CHUNK_INSERT, (report_id, chunk_index, source_type, content, len(body)))
+    conn.commit()
+    chunk_id = cur.lastrowid
+    conn.close()
+    return chunk_id
+
+
+@pytest.mark.parametrize(
+    "report_id, body, basis",
+    [
+        (41, LAYOUT_A, "table_cell"),
+        (42, LAYOUT_B, "table_column"),
+        (43, LAYOUT_C, "table_aligned"),
+        (44, LAYOUT_D, "segment"),
+        (45, LAYOUT_E, "table_aligned"),
+    ],
+)
+def test_other_group_next_to_the_figure_is_a_context_conflict_in_every_layout(corpus_db, report_id, body, basis):
+    chunk = _add_chunk(report_id, body)
+    item = _check(CONFLICT_CLAIM, chunk_id=chunk)
+    assert item["status"] == "context_conflict"
+    number = item["numbers"][0]
+    assert number["found"] is True
+    assert number["context"] == "conflicting"
+    assert number["context_basis"] == basis
+    assert number["qualifier_conflicts"] == CONFLICT_PAIR
+    assert item["context_conflicts"] == 1
+    assert item["warnings"] == [
+        'figure "10%" sits next to IDP returnees, not refugee returnees; check the row',
+    ]
+
+
+@pytest.mark.parametrize(
+    "report_id, body, basis",
+    [
+        (51, LAYOUT_A, "table_cell"),
+        (52, LAYOUT_B, "table_column"),
+        (53, LAYOUT_C, "table_aligned"),
+        (54, LAYOUT_D, "segment"),
+    ],
+)
+def test_same_group_next_to_the_figure_is_consistent_in_every_layout(corpus_db, report_id, body, basis):
+    chunk = _add_chunk(report_id, body)
+    item = _check(CONSISTENT_CLAIM, chunk_id=chunk)
+    assert item["status"] == "supported"
+    number = item["numbers"][0]
+    assert number["context"] == "consistent"
+    assert number["context_basis"] == basis
+    assert number["terms_found"] == ["lack", "civil", "documentation"]
+    assert number["terms_missing"] == []
+    assert "qualifier_conflicts" not in number
+    assert "context_conflicts" not in item
+
+
+def test_value_only_lines_give_a_weak_context_for_a_supported_figure(corpus_db):
+    # One value per line has no row label to compare, so the match is not confirmed by words.
+    chunk = _add_chunk(45, LAYOUT_E)
+    item = _check(CONSISTENT_CLAIM, chunk_id=chunk)
+    assert item["status"] == "supported"
+    assert item["numbers"][0]["context"] == "weak"
+    assert item["numbers"][0]["context_basis"] == "table_aligned"
+
+
+def test_figure_missing_from_every_layout_is_not_a_context_problem(corpus_db):
+    chunk = _add_chunk(41, LAYOUT_A)
+    item = _check("18% of refugee returnees lack civil documentation", chunk_id=chunk)
+    assert item["status"] == "not_found_in_source"
+    assert "context" not in item["numbers"][0]
+
+
+def test_extra_column_makes_the_row_ambiguous_and_the_context_weak(corpus_db):
+    body = "Indicator Total Refugee returnees IDP returnees Host community\nLack of civil documentation 12% 8% 10% 6%"
+    chunk = _add_chunk(46, body)
+    item = _check(CONSISTENT_CLAIM, chunk_id=chunk)
+    assert item["status"] == "supported"
+    number = item["numbers"][0]
+    assert number["context"] == "weak"
+    assert number["context_basis"] == "table_row"
+    assert number["context_reason"] == "several groups named near the figure"
+
+
+def test_prose_with_two_groups_is_weak_not_conflicting(corpus_db):
+    body = "Among refugee returnees, 8% lacked civil documentation, compared with 10% of IDP returnees."
+    chunk = _add_chunk(47, body)
+    item = _check(CONFLICT_CLAIM, chunk_id=chunk)
+    assert item["status"] == "supported"
+    assert item["numbers"][0]["context"] == "weak"
+    assert item["numbers"][0]["context_basis"] == "sentence"
+
+
+def test_turkish_claim_with_known_qualifier_can_conflict(corpus_db):
+    body = "Belge eksikliği | Geri dönen mülteciler 8% | Geri dönen yerinden edilmiş kişiler 10%"
+    chunk = _add_chunk(48, body)
+    item = _check("Geri dönen mültecilerin %10'u belgesiz", chunk_id=chunk)
+    assert item["status"] == "context_conflict"
+    assert item["numbers"][0]["context"] == "conflicting"
+    assert item["numbers"][0]["qualifier_conflicts"] == CONFLICT_PAIR
+
+
+def test_turkish_claim_without_known_qualifier_is_unverified_and_still_supported(corpus_db):
+    body = "Belge eksikliği | Geri dönen mülteciler 8% | Geri dönen yerinden edilmiş kişiler 10%"
+    chunk = _add_chunk(49, body)
+    item = _check("%8'i belge eksikliği yaşıyor", chunk_id=chunk)
+    assert item["status"] == "supported"
+    number = item["numbers"][0]
+    assert number["context"] == "unverified"
+    assert number["context_reason"] == "claim language not comparable; only known qualifiers were checked"
+
+
+def test_year_in_prose_is_weak_not_a_conflict(corpus_db):
+    chunk = _add_chunk(50, "As of December 2024, coverage was 8%.")
+    item = _check("8% coverage in 2025", chunk_id=chunk)
+    assert item["status"] == "supported"
+    number = item["numbers"][0]
+    assert number["context"] == "weak"
+    assert number["context_basis"] == "sentence"
+    assert number["context_reason"] == "a different year or quarter is named near the figure"
+    assert "qualifier_conflicts" not in number
+
+
+def test_cited_chunk_loses_to_a_neighbour_whose_words_agree(corpus_db):
+    cited = _add_chunk(55, "Lack of civil documentation | Refugee returnees 8% | IDP returnees 10%", chunk_index=0)
+    neighbour = _add_chunk(55, "Lack of civil documentation | Refugee returnees 10%", chunk_index=1)
+    item = _check(CONFLICT_CLAIM, chunk_id=cited)
+    number = item["numbers"][0]
+    assert number["chunk_id"] == neighbour
+    assert number["in_cited_chunk"] is False
+    assert number["context"] == "consistent"
+    assert item["status"] == "supported"
+
+
+def test_context_tries_are_capped_per_figure(corpus_db, monkeypatch):
+    cited = _add_chunk(56, "Lack of civil documentation | Refugee returnees 8% | IDP returnees 10%", chunk_index=0)
+    _add_chunk(56, "Lack of civil documentation | Refugee returnees 10%", chunk_index=1)
+    calls = []
+    real_compare = verify.claim_context.compare
+
+    def counting(side, passage):
+        calls.append(1)
+        return real_compare(side, passage)
+
+    monkeypatch.setattr(verify.claim_context, "compare", counting)
+    monkeypatch.setattr(verify, "MAX_CONTEXT_TRIES", 1)
+    item = _check(CONFLICT_CLAIM, chunk_id=cited)
+    assert len(calls) == 1
+    assert item["numbers"][0]["chunk_id"] == cited
+    assert item["status"] == "context_conflict"
+
+
+def test_context_conflict_in_partial_status_keeps_the_status_and_warns(corpus_db):
+    chunk = _add_chunk(57, LAYOUT_A)
+    item = _check(CONFLICT_CLAIM + " and 18% need shelter", chunk_id=chunk)
+    assert item["status"] == "partially_supported"
+    assert item["context_conflicts"] == 1
+    assert len(item["warnings"]) == 1
+
+
+def test_summary_counts_context_conflict_and_overall_line(corpus_db):
+    chunk = _add_chunk(58, LAYOUT_A)
+    claims = [
+        {"text": CONFLICT_CLAIM, "chunk_id": chunk},
+        {"text": CONSISTENT_CLAIM, "chunk_id": chunk},
+    ]
+    result = verify.verify_claims(claims)
+    assert result["summary"]["context_conflict"] == 1
+    assert result["summary"]["supported"] == 1
+    assert sum(result["summary"][s] for s in verify.STATUSES) == 2
+    assert "1 with a figure next to a different group, period or row (context_conflict);" in result["overall"]
+
+
+def test_method_note_explains_the_context_check(corpus_db):
+    assert "compared with the words around it in the source" in verify.METHOD_NOTE
+    assert "context is consistent, weak, conflicting" in verify.METHOD_NOTE
+    assert "flattened tables can still mislead it" in verify.METHOD_NOTE
+
+
+# ── Review fixes: false context conflicts and nits ─────────────────────────
+
+_REVIEW_REPORTS = itertools.count(100)
+
+
+def _assert_no_context_conflict(item: dict) -> None:
+    assert item["status"] != "context_conflict"
+    assert all(number.get("context") != "conflicting" for number in item["numbers"])
+
+
+def _review_item(claim: str, body: str, corpus_db) -> dict:
+    chunk = _add_chunk(next(_REVIEW_REPORTS), body)
+    return _check(claim, chunk_id=chunk)
+
+
+@pytest.mark.parametrize(
+    "claim, body",
+    [
+        (
+            "8% of refugee returnees lack documentation",
+            "Compared with host communities, 8% of refugee returnees lack documentation.",
+        ),
+        ("40% of refugees have documents", "Unlike IDPs, 40% of refugees have documents."),
+        ("30% of men reported", "In 2025, 40% of women and 30% of men reported."),
+        ("8 million displaced since April 2023", "As of 2025, 8 million people have been displaced since April 2023."),
+    ],
+)
+def test_a_label_before_the_figure_does_not_make_a_false_conflict(corpus_db, claim, body):
+    _assert_no_context_conflict(_review_item(claim, body, corpus_db))
+
+
+@pytest.mark.parametrize(
+    "claim, body",
+    [
+        (
+            "In 2026, 30.4 million people need aid",
+            "Since 2023, 30.4 million people have needed humanitarian aid, the highest number since 2019.",
+        ),
+        (
+            "In 2026, 30.4 million people need aid",
+            "30.4 million people need humanitarian aid, 5 million more than in 2025.",
+        ),
+        (
+            "3.5 million children are acutely malnourished in 2026",
+            "Some 3.5 million children are acutely malnourished, according to the IPC analysis of December 2025.",
+        ),
+        ("Coverage reached 8% in 2026", "Coverage: 8% (2025: 12%)"),
+        (
+            "In Q3, 1,200 incidents were recorded",
+            "1,200 incidents were recorded between July and September, 20% more than in Q2.",
+        ),
+    ],
+)
+def test_a_year_or_quarter_elsewhere_in_prose_is_weak_not_a_conflict(corpus_db, claim, body):
+    item = _review_item(claim, body, corpus_db)
+    _assert_no_context_conflict(item)
+    assert item["numbers"][0]["context"] == "weak"
+
+
+def test_year_conflict_in_a_table_row_still_conflicts(corpus_db):
+    body = "Year 2024 2025\nPeople in need 24.8 million 30.4 million"
+    chunk = _add_chunk(next(_REVIEW_REPORTS), body)
+    item = _check("In 2025, 24.8 million people need assistance", chunk_id=chunk)
+    assert item["status"] == "context_conflict"
+    number = item["numbers"][0]
+    assert number["context_basis"] == "table_aligned"
+    assert number["qualifier_conflicts"] == [{"claim": "2025", "source": "2024"}]
+
+
+@pytest.mark.parametrize(
+    "claim, body",
+    [
+        (
+            "1,300 refugees in Chad",
+            "| Country | Refugees | Returnees |\n| Chad | 1,300 | 200 |",
+        ),
+        ("1,300 refugees in Chad", "Refugees\n1,300\nReturnees\n200"),
+        (
+            "1,300 refugees in Chad",
+            "| Country | Refugees | Returnees | IDPs |\n|---|---|---|---|\n| Chad | 1,300 | 200 | 400 |",
+        ),
+    ],
+)
+def test_alias_split_by_a_pipe_or_a_line_break_is_not_a_group(corpus_db, claim, body):
+    _assert_no_context_conflict(_review_item(claim, body, corpus_db))
+
+
+@pytest.mark.parametrize(
+    "claim, body",
+    [
+        ("400,000 IDPs in the camp", "400,000 IDP returnees were registered in the camp."),
+        ("1.2 million refugee returnees", "1.2 million refugees returned to South Sudan."),
+        ("1.2 million refugees have returned", "Some 1.2 million refugee returnees were recorded."),
+        ("%12 mülteci", "12% of refugee returnees"),
+        (
+            "1,300 refugees in Chad",
+            "Location Refugees Returnees IDPs\nChad 1,300 200 400",
+        ),
+        (
+            "1,300 refugees in Chad",
+            "Country Refugees\nReturnees IDPs\nChad 1,300 200 400",
+        ),
+    ],
+)
+def test_generic_and_specific_groups_are_related_not_conflicting(corpus_db, claim, body):
+    _assert_no_context_conflict(_review_item(claim, body, corpus_db))
+
+
+@pytest.mark.parametrize(
+    "claim, body",
+    [
+        (
+            "1,200 tents were distributed to women",
+            "The Turkish Red Crescent (Kizilay) distributed 1,200 tents.",
+        ),
+        (
+            "Kızamık nedeniyle 1.200 vaka",
+            "1.200 measles cases were reported, mostly among boys.",
+        ),
+    ],
+)
+def test_turkish_prefix_does_not_match_longer_words(corpus_db, claim, body):
+    _assert_no_context_conflict(_review_item(claim, body, corpus_db))
+
+
+@pytest.mark.parametrize("pages", ["١٢", "١٢-١٣"])
+def test_page_digits_must_be_ascii(corpus_db, pages):
+    item = _check("An estimated 25,612,000 people need assistance.", chunk_id=corpus_db[(7, 0)], pages=pages)
+    assert item["status"] == "invalid"
+
+
+def test_page_prefix_is_case_insensitive(corpus_db):
+    item = _check("An estimated 25,612,000 people need assistance.", chunk_id=corpus_db[(7, 0)], pages="P.12")
+    assert item["cited_pages"] == {"start": 12, "end": 12, "source": "field"}
+
+
+def test_exact_figure_beats_a_rounded_one_when_context_ties(corpus_db):
+    rounded = _add_chunk(150, "Refugee returnees lack civil documentation: 8.2%.", chunk_index=0)
+    exact = _add_chunk(150, "Refugee returnees lack civil documentation: 8%.", chunk_index=1)
+    item = _check("8% of refugee returnees lack civil documentation", report_id=150)
+    number = item["numbers"][0]
+    assert number["match"] == "exact"
+    assert number["chunk_id"] == exact
+    assert rounded != exact
+
+
+def test_figure_missing_from_the_best_passage_comes_from_the_lowest_chunk_index(corpus_db):
+    lowest = _add_chunk(151, "Coverage was 8%.", chunk_index=0)
+    _add_chunk(151, "Coverage was 8% and 15%.", chunk_index=1)
+    _add_chunk(151, "Coverage was 15%, 20% and 25%.", chunk_index=3)
+    item = _check("8%, 15%, 20% and 25% were reported", report_id=151)
+    by_text = {number["text"]: number for number in item["numbers"]}
+    assert by_text["8%"]["chunk_id"] == lowest

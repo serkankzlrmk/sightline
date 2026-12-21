@@ -402,9 +402,15 @@ def register(app, settings: Settings) -> None:
             "Verify the figures in your draft against Sightline's corpus before you finalise. "
             "Pass a JSON array of claims, each the sentence with its figure(s) and the citation you used: "
             "chunk_id from search_evidence or get_report_passages (preferred), or the report url, or report_id. "
-            "For each claim, returns supported / partially_supported / incomplete / not_found_in_source / "
-            "citation_not_found / no_numbers, with each number found, missing or unknown (null) and a short excerpt "
-            "where it was found. " + PAGE_NOTE + " "
+            'Add page (one PDF page) or pages ("12" or "12-13") when you cite a page. '
+            "For each claim, returns supported / context_conflict / partially_supported / incomplete / "
+            "not_found_in_source / citation_not_found / no_numbers, with each number found, missing or unknown (null) "
+            "and a short excerpt where it was found. " + PAGE_NOTE + " "
+            "page_match on a found number says whether its passage sits on the cited page (null when pages are "
+            "unknown); a page mismatch is a warning, not a failure. "
+            "context_conflict means a figure was found next to a different group, sex, quarter or year than the "
+            "claim names: it is not supported, so check the row. context is consistent, weak or unverified "
+            "(weak is not a failure). "
             "incomplete means the scan limit was reached before the whole report was checked: "
             "cite the chunk_id to check those figures. Tolerates "
             "1.2 million vs 1,200,000, 8% vs 8 percent and decimal commas. It checks textual presence only, not "
@@ -415,7 +421,7 @@ def register(app, settings: Settings) -> None:
     @describe_params
     def verify_claims(ctx: Context, claims_json: str) -> str:
         """Args:
-        claims_json: JSON array of up to 30 claims, e.g. [{"text": "25.6 million people need assistance", "chunk_id": 1234}, {"text": "Funding coverage was 8%", "url": "https://reliefweb.int/node/1"}]. Each claim needs text plus chunk_id, url or report_id.
+        claims_json: JSON array of up to 30 claims, e.g. [{"text": "25.6 million people need assistance", "chunk_id": 1234}, {"text": "Funding coverage was 8%", "url": "https://reliefweb.int/node/1", "page": 12}]. Each claim needs text plus chunk_id, url or report_id; page or pages is optional.
         """
         raw = claims_json or ""
         if not raw.strip():
@@ -716,8 +722,9 @@ def register(app, settings: Settings) -> None:
                 "tier_2_context as context, and list tier_3_telemetry separately as "
                 "'live operational signals — awaiting field verification'. After writing, call "
                 "check_sitrep_citations with the draft and fix any uncited numeric sentence, then call "
-                "verify_claims with each figure's sentence and the chunk_id or url it cites, and fix or "
-                "remove every figure that is not supported before delivering the report."
+                "verify_claims with each figure's sentence, the chunk_id or url it cites (and the page when "
+                "you cite one), and fix or remove every figure that is not supported before delivering the "
+                "report; a context_conflict figure is not supported: check its row."
             )
 
             payload = {

@@ -123,12 +123,43 @@ search, every indicator row — through curated read-only tools:
 `get_country_brief`, `get_funding_and_displacement`, `list_sitreps`, `get_sitrep` | country cards, indicator summaries, existing analyses |
 `build_sitrep_bundle` | the evidence bundle for a report, with visible pipeline steps |
 `check_sitrep_citations` | deterministic citation audit of a draft |
-`verify_claims` | checks that the cited passage or report contains each figure in a claim (textual presence, deterministic) |
+`verify_claims` | checks that the cited passage or report contains each figure in a claim (textual presence, deterministic), and that the words next to each found figure agree with the claim (context) |
 
 Passages and figure checks carry `page_start` and `page_end`: the 1-based PDF page
 numbers from text extraction (the page a PDF viewer shows, which can differ from the
 printed page label). They are `null` for HTML text and for PDF reports ingested before
 the page backfill ran, so a client cites a page only when it is set.
+
+`verify_claims` accepts an optional `page` (one page) or `pages` (`"12"` or `"12-13"`)
+for the page a claim cites. Each found number then carries `page_match`: `true` or
+`false` when the passage's pages are known, `null` when they are not. A page mismatch
+is a warning, not a failure, because printed page labels can differ from PDF page
+numbers.
+
+Each found number also carries `context` (`consistent`, `weak`, `conflicting` or
+`unverified`), with `context_basis` (the layout it was read from, such as a table cell
+or a sentence) and the claim words that were and were not found next to it. A
+`conflicting` context means the source names a different group, sex, quarter or year
+next to the figure; the item then has the status `context_conflict`, which is not
+supported: check the row. `weak` is not a failure. The check is lexical, uses a short
+list of qualifiers, and reads flattened PDF tables less reliably than pipe tables.
+
+The check is deliberately cautious, because a false `context_conflict` demotes a correct
+claim:
+
+- **Generic and specific groups are related, not conflicting.** Refugee returnees is a
+  specific kind of refugees, and IDP returnees of IDPs. A claim about refugees next to a
+  source figure for refugee returnees (or the reverse) gives `weak`, with the reason
+  "a related group is named near the figure". Refugee returnees against IDP returnees,
+  or refugees against IDPs, still conflict.
+- **A year or quarter elsewhere in a sentence is not a conflict.** In running text, a
+  different year or quarter is often another figure's period, so it gives `weak`. A
+  year or quarter conflicts only in a table cell, a table column, an aligned table
+  value, or in a segment where two or more figures each have their own year or quarter.
+- **A label before a figure does not decide its group on its own.** A figure with no
+  other figure in its sentence is read against the whole sentence, so "Compared with host
+  communities, 8% of refugee returnees ..." gives `weak`, not a conflict. Two or more
+  figures are split only where the wording clearly separates them.
 
 There is **no write, update, delete or raw-SQL path** anywhere in the connector:
 the database is opened read-only, so "see everything, change nothing, cite

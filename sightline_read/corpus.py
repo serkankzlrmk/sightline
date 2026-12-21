@@ -67,6 +67,10 @@ _STOPWORDS = frozenset(
 )
 
 
+# Public name for the same list, used by sightline_read.claim_context.
+STOPWORDS = _STOPWORDS
+
+
 def _norm_token(tok: str) -> str:
     return "".join(ch for ch in tok.lower() if ch.isalnum())
 
