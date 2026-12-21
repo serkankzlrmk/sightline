@@ -87,9 +87,17 @@ sudo docker exec sightline-daily-ingest python scripts/backfill_chunk_pages.py -
 # Pilot: download and compare, write nothing
 sudo docker exec sightline-daily-ingest nice -n 10 python scripts/backfill_chunk_pages.py --dry-run --max-reports 200
 
+# Pilot limited to recent reports (published on or after the given date)
+sudo docker exec sightline-daily-ingest nice -n 10 python scripts/backfill_chunk_pages.py --dry-run --since 2026-12-14 --max-reports 500
+
 # Real run, detached (newest reports first; resumes from the saved cursor)
-sudo docker exec sightline-daily-ingest sh -c 'nohup nice -n 10 python scripts/backfill_chunk_pages.py --max-reports 3000 > /app/data/page_backfill.log 2>&1 &'
+sudo docker exec sightline-daily-ingest sh -c 'nohup nice -n 10 python scripts/backfill_chunk_pages.py --since 2026-12-14 --max-reports 3000 > /app/data/page_backfill.log 2>&1 &'
 ```
+
+- Roll out by date window: start with the last week, check the results, then
+  widen `--since` (for example to the last month). A wider window continues from
+  the saved cursor. Reports older than the retention window
+  (`CORPUS_RETENTION_DAYS`) are purged anyway, so a full backfill is optional.
 
 - Repeat the real run until `remaining` is 0 in the output. Reports counted as
   `mismatch` keep NULL pages and stay listed by `--status`; they are not retried

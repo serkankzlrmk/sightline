@@ -392,3 +392,34 @@ def test_report_changed_during_write_is_rolled_back(corpus_db, network, monkeypa
 
     assert result["mismatch"] == 1
     assert all(row[4] is None for row in _chunk_rows(corpus_db, 203) if row[2] == "pdf")
+
+
+def _set_date(db_path: str, report_id: int, value: str) -> None:
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE reports SET date = ? WHERE report_id = ?", (value, report_id))
+    conn.commit()
+    conn.close()
+
+
+def test_since_limits_run_to_recent_reports_then_wider_since_continues(corpus_db, network):
+    _set_date(corpus_db, 203, "2026-12-18T09:00:00+00:00")
+    _set_date(corpus_db, 202, "2026-11-30T09:00:00+00:00")
+    _set_date(corpus_db, 201, "2026-09-01T09:00:00+00:00")
+
+    week = _run(corpus_db, since="2026-12-14")
+    assert week["examined"] == 1
+    assert week["remaining"] == 0
+    assert week["since"] == "2026-12-14"
+    assert network["metadata"] == [[203]]
+    assert all(row[4] is None for row in _chunk_rows(corpus_db, 202) if row[2] == "pdf")
+
+    month = _run(corpus_db, since="2026-11-21")
+    assert month["examined"] == 1
+    assert network["metadata"][-1] == [202]
+    assert all(row[4] is None for row in _chunk_rows(corpus_db, 201) if row[2] == "pdf")
+
+
+def test_since_must_be_an_iso_date(corpus_db, network):
+    with pytest.raises(ValueError):
+        _run(corpus_db, since="last week")
+    assert network["metadata"] == []
