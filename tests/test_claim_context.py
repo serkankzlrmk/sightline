@@ -598,3 +598,25 @@ def test_words_shared_with_another_member_do_not_make_a_split_name():
     side = _side((("population", "refugee returnees"),))
     passage = _psg([_pop("IDP returnees")], stems=PASSAGE_TERMS | {"returnee"})
     assert cc.compare(side, passage).status == "conflicting"
+
+
+WRAPPED_SENTENCE = (
+    "1.2 Freedom of Movement\n"
+    "Most surveyed respondents reported being able to move freely within their areas of residence, including 97%\n"
+    "of refugee returnees, 89% of IDP returnees and 91% of host community members. Findings remained stable\n"
+    "among refugee and IDP returnees compared with Q2."
+)
+
+
+@pytest.mark.parametrize(("index", "member"), [(1, "refugee returnees"), (2, "IDP returnees"), (3, "host community")])
+def test_sentence_wrapped_across_lines_segments_each_figure(index, member):
+    # Figure 0 is the heading number "1.2", which has no group of its own.
+    passage = cc.passage_text(WRAPPED_SENTENCE, _figure_spans(WRAPPED_SENTENCE))
+    side = cc.passage_side(passage, index)
+    assert dict(side.members)["population"] == {member}
+
+
+def test_figure_of_another_group_in_a_wrapped_sentence_conflicts():
+    side = _side((("population", "refugee returnees"),))
+    passage = cc.passage_text(WRAPPED_SENTENCE, _figure_spans(WRAPPED_SENTENCE))
+    assert cc.compare(side, cc.passage_side(passage, 2)).status == "conflicting"

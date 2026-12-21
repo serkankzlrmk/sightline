@@ -581,6 +581,11 @@ def _value_line_side(p: PassageText, index: int, li: int, bare: bool) -> Passage
             if _has_words(p.masked, lo, hi):
                 return _side(p, "label_above", [(lo, hi)], [(q.group, q.member) for q in _quals_between(p, lo, hi)])
         return _side(p, "label_above", [], [])
+    # A prose line can start or end mid-sentence (PDF line wraps), so its first or last
+    # figure would take the label of a neighbour: the whole sentence decides first.
+    lo, hi, figures, sentence_sets = _sentence_window(p, index)
+    if sentence_sets is not None and all(i in figures for i in run):
+        return _side(p, "segment", [(lo, hi)], sentence_sets[figures.index(index)], _period_split(sentence_sets))
     spans = [p.spans[i] for i in run]
     sets = _segment_sets(list(p.quals), list(p.qual_starts), spans, ls, le)
     if sets is not None:
@@ -598,7 +603,8 @@ def _value_line_side(p: PassageText, index: int, li: int, bare: bool) -> Passage
     return _sentence_side(p, index)
 
 
-def _sentence_side(p: PassageText, index: int) -> PassageSide:
+def _sentence_window(p: PassageText, index: int) -> tuple[int, int, list[int], list[set] | None]:
+    """The sentence around the figure: its bounds, its figures and their segment members (or None)."""
     fs, fe = p.spans[index]
     lo = max(0, fs - CONTEXT_CHARS)
     hi = min(len(p.masked), fe + CONTEXT_CHARS)
@@ -610,6 +616,20 @@ def _sentence_side(p: PassageText, index: int) -> PassageSide:
         hi = end_match.start()
     figures = _span_indexes(p, lo, hi)
     sets = _segment_sets(list(p.quals), list(p.qual_starts), [p.spans[i] for i in figures], lo, hi)
+    if sets is None:
+        # A leading unlabelled number (a heading such as "1.2 Freedom of Movement") has no
+        # group before or after it; segment the figures that follow it without it.
+        while len(figures) > 2 and not _quals_between(p, lo, p.spans[figures[1]][0]):
+            lo = p.spans[figures[0]][1]
+            figures = figures[1:]
+        sets = _segment_sets(list(p.quals), list(p.qual_starts), [p.spans[i] for i in figures], lo, hi)
+        if sets is not None and index not in figures:
+            sets = None
+    return lo, hi, figures, sets
+
+
+def _sentence_side(p: PassageText, index: int) -> PassageSide:
+    lo, hi, figures, sets = _sentence_window(p, index)
     if sets is not None:
         members = sets[figures.index(index)]
     else:
