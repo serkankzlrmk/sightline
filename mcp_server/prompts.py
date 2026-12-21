@@ -30,14 +30,15 @@ Follow this workflow with the Sightline tools (read-only; Sightline never writes
 4. Only if indexed evidence is genuinely missing: say so explicitly; do not invent data.
 5. Draft the report, then run `check_sitrep_citations` on your draft and fix every uncited
    numeric sentence (score >= 80 required). Then run `verify_claims` with every key figure, its
-   sentence and the chunk_id (or url) you cite, and fix or remove any figure that is not
-   `supported` before delivering it.
+   sentence, the chunk_id (or url) you cite and the page (or pages) when you cite one, and fix or
+   remove any figure that is not `supported` before delivering it. A `context_conflict` figure is
+   not supported: check its row.
 
 Then write the report using the Sightline SITREP format:
 - Sections: situation overview, key figures, needs by sector, response and access, operational signals, sources.
 - Cite every factual claim inline as [[n]](url) using the URLs returned by the tools.
   `check_sitrep_citations` must pass (>=80) — uncited numbers are a defect, not a preference.
-- Cite by the chunk_id or url returned by the tools so `verify_claims` can check each figure. When a passage carries page_start, add the page (p. N, or pp. N-M when page_end differs).
+- Cite by the chunk_id or url returned by the tools so `verify_claims` can check each figure. When a passage carries page_start, add the page (p. N, or pp. N-M when page_end differs) and pass it to `verify_claims` as page or pages.
 - Numbers must come from tier_1_core indicator rows; include the as_of date.
 - Put tier_3_telemetry (early-warning/news) ONLY in "Operational signals", labelled
   "awaiting field verification", never in the key figures.

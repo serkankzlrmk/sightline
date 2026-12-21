@@ -21,8 +21,10 @@ work through the returned `pipeline` array:
 5. **write** — by the assistant's model, following the citation contract
 6. **check_sitrep_citations(draft)** — deterministic scan for numeric sentences
    without a citation; score ≥80 passes
-7. **verify_claims(claims)** — each figure with the chunk_id or url it cites; the
-   source must contain it (textual presence, rounding tolerated)
+7. **verify_claims(claims)** — each figure with the chunk_id or url it cites (and the
+   page, when it cites one); the source must contain it (textual presence, rounding
+   tolerated) and the words next to it must agree with the claim. A `context_conflict`
+   figure is not supported: check its row
 
 The bundle carries `citation_required: true` and `server_llm_used: false`, so the
 client cannot mistake it for a finished report.
