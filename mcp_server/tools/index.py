@@ -869,8 +869,9 @@ def register(app, settings: Settings) -> None:
             "Country intelligence card: report coverage, themes, funding, displacement and "
             "active GDACS alerts, built from Sightline's own stores (report corpus, stored "
             "indicators with tier and as-of date, hourly hazard feed). No live upstream calls. "
-            "Use it for a quick country orientation before deeper evidence search. Cached "
-            "responses are flagged with cache_hit."
+            "Use it for a quick country orientation before deeper evidence search. Sections "
+            "with no stored data are listed in empty_sections: report them as unavailable, "
+            "never as zero. Cached responses are flagged with cache_hit."
         ),
     )
     @describe_params

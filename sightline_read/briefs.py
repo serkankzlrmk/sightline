@@ -45,6 +45,33 @@ def _cache_set(key: str, value: dict) -> None:
 # Common abbreviations that are neither ISO3 codes nor names in sitrep.countries.
 _COUNTRY_ABBREVIATIONS = {"drc": "COD", "car": "CAF", "uae": "ARE"}
 
+# Brief sections that can be empty, with the reason a reader should be given.
+# An empty section means "no data in Sightline's stores", never "zero".
+_SECTION_REASONS = {
+    "narrative": "no generated narrative in this brief; use search_evidence for the situation",
+    "hdx_key_figures": "the live HDX snapshot is not part of this local-only brief; stored HDX figures are in indicators",
+    "hdx_context_text": "the live HDX snapshot is not part of this local-only brief",
+    "hdx_data": "the live HDX snapshot is not part of this local-only brief; stored HDX figures are in indicators",
+    "hdx_data_sources": "the live HDX snapshot is not part of this local-only brief",
+    "worldbank_indicators": "World Bank indicators are not stored locally",
+    "gdacs_alerts": "no active GDACS alert stored for this country",
+    "indicators": "no stored indicator rows for this country yet",
+    "live_hazards": "no active live hazard signal stored for this country",
+}
+EMPTY_SECTIONS_NOTE = (
+    "Sections listed in empty_sections have no data in Sightline's stores. Say that the data "
+    "is not available here; do not fill them from memory or treat them as zero."
+)
+
+
+def empty_sections(brief: dict) -> list[dict]:
+    """The known brief sections that are present but empty, each with a short reason."""
+    out = []
+    for section, reason in _SECTION_REASONS.items():
+        if section in brief and not brief[section]:
+            out.append({"section": section, "reason": reason})
+    return out
+
 
 def resolve_country(country: str) -> tuple[str, str]:
     """Return (ISO3, error) for an ISO3 code or an English country name ("Sudan", "DRC").
@@ -131,6 +158,10 @@ def country_brief(country: str) -> dict:
         except Exception as exc:  # noqa: BLE001 — additive, never fatal
             logger.warning("brief live_hazards failed for %s: %s", iso, exc)
 
+        gaps = empty_sections(brief)
+        if gaps:
+            brief["empty_sections"] = gaps
+            brief["empty_sections_note"] = EMPTY_SECTIONS_NOTE
         payload = {"ok": True, "country": iso, "brief": brief, "error": ""}
     except ImportError:
         return {
