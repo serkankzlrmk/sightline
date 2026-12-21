@@ -371,6 +371,7 @@ def ingest_from_api(
             has_pdf=has_pdf,
             has_content=has_content,
             pdf_pages=pdf_pages,
+            source_object_key=source_object_key,
         )
         db.close()
     except Exception as e:

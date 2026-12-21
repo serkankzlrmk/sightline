@@ -229,6 +229,37 @@ def test_ingest_from_api_stores_pdf_page_ranges_and_html_nulls(tmp_path, monkeyp
     assert max(r["page_end"] for r in pdf_rows) == 3
 
 
+def test_ingest_from_api_stores_the_archived_pdf_key(tmp_path, monkeypatch):
+    from reliefweb_api import ingest_pipeline
+
+    fields = {
+        "title": "Archive test",
+        "date": {"original": "2025-01-15"},
+        "source": [{"shortname": "OCHA"}],
+        "country": [{"name": "Sudan"}],
+        "file": [{"mimetype": "application/pdf", "url": "https://example.invalid/a.pdf", "filesize": 1000}],
+    }
+    payload = {"data": [{"fields": fields}]}
+
+    def fake_retry(method, url, **kwargs):
+        return _Resp(content=b"%PDF-fake") if url.endswith(".pdf") else _Resp(payload=payload)
+
+    monkeypatch.setattr(ingest_pipeline, "retry_request", fake_retry)
+    monkeypatch.setattr(ingest_pipeline, "_archive_pdf_to_r2", lambda report_id, data: f"reports/{report_id}.pdf")
+    monkeypatch.setattr(pypdf, "PdfReader", lambda source: _FakeReader(["Archived page text. " * 20]))
+    monkeypatch.setenv("INGEST_SKIP_VECTORSTORE", "true")
+
+    db_path = str(tmp_path / "reliefweb.db")
+    result = ingest_pipeline.ingest_from_api(778, db_path=db_path, chroma_dir=str(tmp_path / "chroma"))
+    assert result["success"] is True
+    assert result["source_object_key"] == "reports/778.pdf"
+
+    conn = sqlite3.connect(db_path)
+    stored = conn.execute("SELECT source_object_key FROM reports WHERE report_id = 778").fetchone()[0]
+    conn.close()
+    assert stored == "reports/778.pdf"
+
+
 # ── migration of an old chunks table ───────────────────────────────────────────
 
 

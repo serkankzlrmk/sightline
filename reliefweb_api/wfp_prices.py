@@ -16,6 +16,10 @@ INGEST_WINDOW_DAYS = 365
 LIVE_WINDOW_DAYS = 180
 MAX_PAGES = 20
 LIVE_MAX_PAGES = 3
+# Commodities report on different schedules (fuel and exchange rates often weekly,
+# food monthly), so each series keeps its own newest period. A series whose newest
+# period is this far behind the country's newest is treated as discontinued.
+SERIES_MAX_LAG_DAYS = 92
 
 _HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
 
@@ -61,22 +65,40 @@ def _matches(row: dict, needle: str) -> bool:
     return not needle or any(needle in str(row.get(k) or "").lower() for k in ("commodity_name", "commodity_category"))
 
 
-def latest_rows(rows: list, commodity: str = "") -> list[dict]:
-    """The rows of the newest reference period (ties kept), optionally filtered by commodity."""
+def series_key(row: dict) -> tuple[str, str, str]:
+    """(commodity, currency, unit): prices are never compared across currencies or units."""
+    return (
+        str(row.get("commodity_name") or "").strip(),
+        str(row.get("currency_code") or "LOCAL").strip().upper(),
+        str(row.get("unit") or "unit").strip(),
+    )
+
+
+def _end(row: dict) -> str:
+    return str(row.get("reference_period_end") or "")[:10]
+
+
+def latest_rows(rows: list, commodity: str = "", max_lag_days: int = SERIES_MAX_LAG_DAYS) -> list[dict]:
+    """The rows of each series' newest reference period (ties kept), optionally filtered by commodity.
+
+    A series is one (commodity, currency, unit). Series whose newest period ends more
+    than ``max_lag_days`` before the newest period of any series are left out.
+    """
     needle = commodity.strip().lower()
-    latest = ""
-    matching: list[dict] = []
-    for row in rows:
-        if not isinstance(row, dict) or not _matches(row, needle):
-            continue
-        end = str(row.get("reference_period_end") or "")[:10]
-        if not end or end < latest:
-            continue
-        if end > latest:
-            matching = []
-            latest = end
-        matching.append(row)
-    return matching
+    matching = [r for r in rows if isinstance(r, dict) and _end(r) and _matches(r, needle)]
+    newest: dict[tuple[str, str, str], str] = {}
+    for row in matching:
+        key = series_key(row)
+        if _end(row) > newest.get(key, ""):
+            newest[key] = _end(row)
+    if not newest:
+        return []
+    overall = max(newest.values())
+    try:
+        cutoff = (date.fromisoformat(overall) - timedelta(days=max_lag_days)).isoformat()
+    except ValueError:
+        cutoff = ""
+    return [r for r in matching if _end(r) == newest[series_key(r)] and newest[series_key(r)] >= cutoff]
 
 
 def all_rows(read_page: Callable[[int], dict], max_pages: int = MAX_PAGES) -> dict:

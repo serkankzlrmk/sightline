@@ -166,3 +166,59 @@ def test_ingest_still_fails_when_every_country_fails(store):
         countries=("SYR", "TCD"), scheduled_for="2026-12-13", client=Client(), max_attempts=1
     )
     assert run["status"] == source_runs.STATUS_FAILED
+
+
+# ── Series on different reporting schedules ─────────────────────────────────
+
+
+def test_latest_rows_keeps_each_series_newest_period():
+    rows = [
+        _row("A", 100, "2026-10-31", "Wheat flour"),
+        _row("A", 110, "2026-11-30", "Wheat flour"),
+        _row("A", 9000, "2026-12-14", "Fuel (diesel)"),
+    ]
+    got = wfp_prices.latest_rows(rows)
+    assert sorted((r["commodity_name"], r["price"]) for r in got) == [("Fuel (diesel)", 9000), ("Wheat flour", 110)]
+
+
+def test_latest_rows_drops_discontinued_series():
+    rows = [_row("A", 5, "2026-03-31", "Lentils"), _row("A", 9000, "2026-12-14", "Fuel (diesel)")]
+    assert [r["commodity_name"] for r in wfp_prices.latest_rows(rows)] == ["Fuel (diesel)"]
+
+
+def test_chat_tool_reports_food_next_to_weekly_fuel(store, monkeypatch):
+    wfp_markets.replace_country(
+        "SYR",
+        [
+            _row("Aleppo", 9000, "2026-11-30"),
+            _row("Homs", 11000, "2026-11-30"),
+            _row("Aleppo", 15000, "2026-12-14", "Fuel (diesel)"),
+        ],
+    )
+    monkeypatch.setattr(hdx_tools, "get_hdx_client", lambda: None)
+    out = json.loads(hdx_tools.hdx_get_wfp_food_prices.invoke({"country_code": "SYR"}))
+    by_commodity = {s["commodity"]: s for s in out["series_summary"]}
+    assert set(by_commodity) == {"Wheat flour", "Fuel (diesel)"}
+    assert by_commodity["Wheat flour"]["period_end"] == "2026-11-30"
+    assert by_commodity["Fuel (diesel)"]["period_end"] == "2026-12-14"
+    assert out["latest_period_end"] == "2026-12-14"
+
+
+def test_indicator_points_carry_each_series_own_period():
+    from datasources import ingest
+
+    rows = wfp_prices.latest_rows(
+        [_row("Aleppo", 9000, "2026-11-30"), _row("Aleppo", 15000, "2026-12-14", "Fuel (diesel)")]
+    )
+    points = {p.meta["commodity"]: p for p in ingest._wfp_period_points("SYR", rows, max_commodities=10)}
+    assert points["Wheat flour"].as_of_date == "2026-11-30"
+    assert points["Fuel (diesel)"].as_of_date == "2026-12-14"
+
+
+def test_chat_tool_raw_rows_cover_every_series(store, monkeypatch):
+    rows = [_row(f"M{i}", 100 + i, "2026-11-30") for i in range(5)]
+    rows.append(_row("Aleppo", 15000, "2026-12-14", "Fuel (diesel)"))
+    wfp_markets.replace_country("SYR", rows)
+    monkeypatch.setattr(hdx_tools, "get_hdx_client", lambda: None)
+    out = json.loads(hdx_tools.hdx_get_wfp_food_prices.invoke({"country_code": "SYR", "limit": 2}))
+    assert {r["commodity_name"] for r in out["data"]} == {"Wheat flour", "Fuel (diesel)"}

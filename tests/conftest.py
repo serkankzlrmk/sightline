@@ -20,6 +20,11 @@ os.environ.setdefault("DEV_AUTH_BYPASS", "true")
 os.environ.setdefault("UPSTREAM_BUDGET_ENABLED", "0")
 # Tool tests exercise the live path unless they opt in to local-first serving.
 os.environ.setdefault("LOCAL_FIRST_TOOLS", "0")
+# The external MCP servers start a background connection when the agent is
+# imported (arXiv and sequential-thinking subprocesses, the IOM DTM HTTP server).
+# Tests must not reach the network, so they are off unless a test enables them.
+for _mcp_flag in ("MCP_ARXIV_ENABLED", "MCP_SEQUENTIAL_THINKING_ENABLED", "MCP_IOM_DTM_ENABLED"):
+    os.environ.setdefault(_mcp_flag, "false")
 
 import pytest
 

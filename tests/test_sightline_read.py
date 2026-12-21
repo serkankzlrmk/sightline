@@ -374,6 +374,31 @@ def test_country_brief_attaches_tiered_indicators(monkeypatch):
     assert result["brief"]["indicator_note"] == "tier labels"
 
 
+def test_country_brief_lists_empty_sections_with_reasons(monkeypatch):
+    """Empty fields must be disclosed, so a client does not fill them from memory."""
+    from sightline_read import briefs
+
+    monkeypatch.setattr(
+        "sitrep.country_summary.generate_country_summary",
+        lambda *a, **k: {
+            "country": "Ukraine",
+            "iso3": "UKR",
+            "narrative": "",
+            "hdx_key_figures": [],
+            "worldbank_indicators": {},
+            "top_themes": ["Health"],
+        },
+    )
+    monkeypatch.setattr("sightline_read.indicators.series", lambda q: {"points": [{"indicator": "x"}]})
+    briefs._CACHE.clear()
+    brief = briefs.country_brief("UKR")["brief"]
+    sections = [gap["section"] for gap in brief["empty_sections"]]
+    assert sections[:3] == ["narrative", "hdx_key_figures", "worldbank_indicators"]
+    assert "indicators" not in sections and "top_themes" not in sections
+    assert all(gap["reason"] for gap in brief["empty_sections"])
+    assert brief["empty_sections_note"] == briefs.EMPTY_SECTIONS_NOTE
+
+
 def test_country_brief_is_local_only(monkeypatch):
     """The MCP card must not call upstream APIs or write the product artifact."""
     from sightline_read import briefs

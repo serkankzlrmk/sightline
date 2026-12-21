@@ -30,6 +30,7 @@ def _clear_servers_json(monkeypatch):
         "MCP_SEQUENTIAL_THINKING_ENABLED",
         "MCP_BRAVE_ENABLED",
         "MCP_TAVILY_ENABLED",
+        "MCP_IOM_DTM_ENABLED",
     ):
         monkeypatch.delenv(var, raising=False)
 

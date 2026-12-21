@@ -912,8 +912,8 @@ def _wfp_period_points(code: str, rows: list[dict], max_commodities: int) -> lis
 
     if not rows:
         return []
-    latest = str(rows[0]["reference_period_end"])[:10]
     points = []
+    ends_by_group: dict[tuple[str, str, str], str] = {}
     grouped: dict[tuple[str, str, str], list[float]] = {}
     markets_by_group: dict[tuple[str, str, str], set[str]] = {}
     starts_by_group: dict[tuple[str, str, str], set[str]] = {}
@@ -929,6 +929,9 @@ def _wfp_period_points(code: str, rows: list[dict], max_commodities: int) -> lis
             continue
         key = (commodity, currency, unit)
         grouped.setdefault(key, []).append(price)
+        p_end = str(r.get("reference_period_end") or "")[:10]
+        if p_end > ends_by_group.get(key, ""):
+            ends_by_group[key] = p_end
         market = str(r.get("market_name") or "").strip()
         if market:
             markets_by_group.setdefault(key, set()).add(market)
@@ -949,6 +952,7 @@ def _wfp_period_points(code: str, rows: list[dict], max_commodities: int) -> lis
         markets = sorted(markets_by_group.get(key, ()))
         starts = sorted(starts_by_group.get(key, ()))
         res_ids = sorted(resources_by_group.get(key, ()))
+        latest = ends_by_group.get(key, "")
         source_url = (
             f"https://hapi.humdata.org/api/v2/food-security-nutrition-poverty/food-prices-market-monitor"
             f"?location_code={code}"

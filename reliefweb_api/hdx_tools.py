@@ -20,6 +20,7 @@ Usage:
 
 import json
 import logging
+from itertools import zip_longest
 
 from langchain.tools import tool
 
@@ -506,7 +507,7 @@ def hdx_get_wfp_food_prices(country_code: str, commodity: str = "", limit: int =
             return format_error("HDXError", period["error"], {"partial": period["rows_seen"] > 0})
         latest_rows = period["data"]
     try:
-        latest_end = str(latest_rows[0]["reference_period_end"])[:10] if latest_rows else ""
+        latest_end = max((str(r.get("reference_period_end") or "")[:10] for r in latest_rows), default="")
 
         # Build per-(commodity, currency, unit) summary without mixing currencies/units.
         grouped: dict[tuple[str, str, str], list[dict]] = {}
@@ -520,12 +521,7 @@ def hdx_get_wfp_food_prices(country_code: str, commodity: str = "", limit: int =
                 continue
             if p_val <= 0:
                 continue
-            key = (
-                str(r.get("commodity_name") or "").strip(),
-                str(r.get("currency_code") or "LOCAL").strip().upper(),
-                str(r.get("unit") or "unit").strip(),
-            )
-            grouped.setdefault(key, []).append(r)
+            grouped.setdefault(wfp_prices.series_key(r), []).append(r)
 
         series_summary = []
         for (comm, cur, unit), grp in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
@@ -535,6 +531,7 @@ def hdx_get_wfp_food_prices(country_code: str, commodity: str = "", limit: int =
                 {str(x.get("reference_period_start") or "")[:10] for x in grp if x.get("reference_period_start")}
             )
             res_ids = sorted({str(x.get("resource_hdx_id") or "").strip() for x in grp if x.get("resource_hdx_id")})
+            series_end = max((str(x.get("reference_period_end") or "")[:10] for x in grp), default=latest_end)
             series_summary.append(
                 {
                     "commodity": comm,
@@ -544,8 +541,8 @@ def hdx_get_wfp_food_prices(country_code: str, commodity: str = "", limit: int =
                     "median_price": round(float(median(prices)), 4),
                     "min_price": round(min(prices), 4),
                     "max_price": round(max(prices), 4),
-                    "period_start": starts[0] if starts else latest_end,
-                    "period_end": latest_end,
+                    "period_start": starts[0] if starts else series_end,
+                    "period_end": series_end,
                     "price_types": sorted({str(x.get("price_type") or "").strip() for x in grp if x.get("price_type")}),
                     "markets_reporting": len(markets),
                     "markets": markets[:15],
@@ -554,7 +551,10 @@ def hdx_get_wfp_food_prices(country_code: str, commodity: str = "", limit: int =
                 }
             )
 
-        out_rows = latest_rows[: min(max(limit, 1), 100)]
+        # Raw rows are taken from each series in turn, so one series cannot fill the list.
+        by_series = [sorted(grp, key=lambda x: str(x.get("market_name") or "")) for _, grp in sorted(grouped.items())]
+        interleaved = [row for batch in zip_longest(*by_series) for row in batch if row is not None]
+        out_rows = interleaved[: min(max(limit, 1), 100)]
         return json.dumps(
             {
                 "source": "WFP VAM Market Monitor (via HDX HAPI)",

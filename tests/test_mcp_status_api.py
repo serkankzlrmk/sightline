@@ -5,6 +5,14 @@ import sqlite3
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_health_probe(monkeypatch):
+    """The MCP health probe calls an internal container URL; tests must not reach the network."""
+    from blueprints import mcp_status_bp
+
+    monkeypatch.setattr(mcp_status_bp, "_probe_service", lambda: {"ok": False, "error": "URLError"})
+
+
 @pytest.fixture()
 def client():
     import server
