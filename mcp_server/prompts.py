@@ -25,7 +25,7 @@ Follow this workflow with the Sightline tools (read-only; Sightline never writes
 2. Read the bundle and tell the user what each pipeline step produced (evidence counts,
    indicator rows) — the steps are visible by design.
 3. If a section is empty in the bundle, run `search_evidence` yourself for that angle and
-   cite what you find. You may also call `list_reports`, `get_report`, `browse_corpus`,
+   cite what you find. You may also call `list_reports`, `get_report`, `get_report_passages`, `browse_corpus`,
    `list_indicators` and `get_country_brief` as much as needed — reading is generous.
 4. Only if indexed evidence is genuinely missing: say so explicitly; do not invent data.
 5. Draft the report, then run `check_sitrep_citations` on your draft and fix every uncited
@@ -127,7 +127,7 @@ def register(app, settings) -> None:
             f"You are conducting a humanitarian food security analysis for {country} ({period}).\n\n"
             "1. Call `get_skill(skill_id='ipc-food-security-analysis')` and load "
             "`get_skill(skill_id='ipc-food-security-analysis', reference='ipc_v3_cutoffs.md')`.\n"
-            "2. Follow the tool sequence (`get_index_status`, `get_country_brief`, `search_evidence`, `get_report`).\n"
+            "2. Follow the tool sequence (`get_index_status`, `get_country_brief`, `search_evidence`, `get_report_passages`).\n"
             "3. Never declare 'Famine' or 'IPC Phase 5' without an official IPC/FRC/FEWS NET classification.\n"
             "4. Run `check_ethics_guardrail` before delivering the final analysis."
         )
@@ -159,7 +159,7 @@ def register(app, settings) -> None:
             f"You are performing an M&E evidence quality critique on: {scope}.\n\n"
             "1. Call `get_skill(skill_id='me-data-quality-critique')` and load "
             "`get_skill(skill_id='me-data-quality-critique', reference='evidence_grading_rubric.md')`.\n"
-            "2. Retrieve the full source text with `search_evidence` and `get_report` before grading.\n"
+            "2. Retrieve the full source text with `search_evidence` and `get_report_passages` before grading.\n"
             "3. Flag KII-to-population over-generalization, attribution vs. contribution errors, access bias, "
             "and missing SADDD disaggregation. Run `check_ethics_guardrail` before finishing."
         )
@@ -206,7 +206,7 @@ def register(app, settings) -> None:
             f"You are preparing a 72-hour rapid-onset triage brief for {hazard} in {country}.\n\n"
             "1. Call `get_skill(skill_id='rapid-onset-disaster-triage')` and load "
             "`get_skill(skill_id='rapid-onset-disaster-triage', reference='mira_72h_triage_matrix.md')`.\n"
-            "2. Call `get_index_status`, `get_country_brief`, `list_indicators`, `search_evidence`, and `get_report`.\n"
+            "2. Call `get_index_status`, `get_country_brief`, `list_indicators`, `search_evidence`, and `get_report_passages`.\n"
             "3. Quarantine all tier_3_telemetry (GDACS, FIRMS, EONET, weather) as 'awaiting field verification' "
             "and separate modelled exposure from verified casualties/displacement.\n"
             "4. Run `check_ethics_guardrail` before delivering the final triage brief."

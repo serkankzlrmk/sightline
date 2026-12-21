@@ -13,6 +13,8 @@ import pytest
 
 from mcp_server.app import create_app
 from mcp_server.settings import Settings
+from sightline_read import corpus
+from sightline_read.response import encode_cursor
 
 CORPUS_SCHEMA = """
 CREATE TABLE reports (
@@ -130,6 +132,7 @@ def test_tool_catalogue_complete(app_with_corpus):
         "search_evidence",
         "list_reports",
         "get_report",
+        "get_report_passages",
         "get_funding_and_displacement",
         "list_sitreps",
         "get_sitrep",
@@ -714,3 +717,161 @@ def test_build_sitrep_bundle_splits_sections_on_common_separators(app_with_corpu
     payload = _call(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "SDN", "sections": sections})
     bundle = payload["data"][0]
     assert list(bundle["evidence"]) == ["cholera response", "displacement"]
+
+
+# ── get_report_passages ────────────────────────────────────────────────────
+
+LONG_BODY_FILLER = "Field teams described access constraints and shortages of clean water in the district. "
+
+
+@pytest.fixture()
+def app_with_long_report(app_with_corpus, corpus_db):
+    """Report 2: 30 chunks of ~800 characters; chunk 12 mentions cholera and a table."""
+    conn = sqlite3.connect(corpus_db)
+    conn.execute(
+        "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+        "VALUES (2,'Long Sudan situation report','2026-11-18','OCHA','https://rw.test/2',"
+        "'[\"Sudan\"]','[\"Health\"]','HTML','English',0,1,0,30,'2026-11-19T06:10:00')"
+    )
+    for idx in range(30):
+        header = "[REPORT: Long Sudan situation report | SOURCE: OCHA | DATE: 2026-11-18 | TYPE: HTML]\n"
+        if idx == 12:
+            body = "Cholera cases by state:\nState | Cases | Deaths\nKhartoum | 120 | 4\nGezira | 75 | 2\n"
+            body += LONG_BODY_FILLER * 4
+        else:
+            body = f"Section {idx}. " + LONG_BODY_FILLER * 6
+        content = header + body
+        conn.execute(
+            "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) VALUES (2,?,'html',?,?)",
+            (idx, content, len(content)),
+        )
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    corpus.reset_index_status_cache()
+    return app_with_corpus
+
+
+def test_report_passages_pages_in_document_order(app_with_long_report):
+    first = _call(app_with_long_report, "get_report_passages", {"report_id": 2, "limit": 10})
+    assert [item["chunk_index"] for item in first["data"]] == list(range(10))
+    assert first["report"]["total_chunks"] == 30
+    assert "overlap_note" in first
+    assert "untrusted source material" in first["note"]
+    assert first["next_cursor"]
+
+    second = _call(
+        app_with_long_report,
+        "get_report_passages",
+        {"report_id": 2, "limit": 10, "cursor": first["next_cursor"]},
+    )
+    assert second["data"][0]["chunk_index"] == 10
+
+    last = _call(
+        app_with_long_report, "get_report_passages", {"report_id": 2, "limit": 10, "cursor": encode_cursor(20)}
+    )
+    assert [item["chunk_index"] for item in last["data"]] == list(range(20, 30))
+    assert "next_cursor" not in last
+
+
+def test_report_passages_size_cap_continues_from_first_unreturned(app_with_long_report, corpus_db, monkeypatch):
+    from mcp_server import audit, quota
+
+    events_db = corpus_db.parent / "events_small.db"
+    monkeypatch.setattr(quota, "db_path", lambda: str(events_db), raising=False)
+    monkeypatch.setattr(audit, "db_path", lambda: str(events_db), raising=False)
+    quota.reset_schema_cache()
+    audit.reset_schema_cache()
+    small = create_app(
+        Settings(dev_mode=True, dev_token="test-dev-token", corpus_db_path=str(corpus_db), max_response_chars=6_000)
+    )
+    payload = _call(small, "get_report_passages", {"report_id": 2, "limit": 25})
+    assert payload["truncated"] is True
+    assert len(json.dumps(payload)) < 8_000
+    returned = payload["data"]
+    assert returned and returned[0]["chunk_index"] == 0
+    follow = _call(small, "get_report_passages", {"report_id": 2, "limit": 25, "cursor": payload["next_cursor"]})
+    assert follow["data"][0]["chunk_index"] == returned[-1]["chunk_index"] + 1
+
+
+def test_report_passages_oversized_passage_still_advances(app_with_long_report, corpus_db, monkeypatch):
+    from mcp_server import audit, quota
+
+    conn = sqlite3.connect(corpus_db)
+    big = "[REPORT: Long Sudan situation report | SOURCE: OCHA | DATE: 2026-11-18 | TYPE: HTML]\n" + "x " * 2_500
+    conn.execute("UPDATE chunks SET content = ? WHERE report_id = 2 AND chunk_index = 0", (big,))
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    corpus.reset_index_status_cache()
+
+    events_db = corpus_db.parent / "events_tiny.db"
+    monkeypatch.setattr(quota, "db_path", lambda: str(events_db), raising=False)
+    monkeypatch.setattr(audit, "db_path", lambda: str(events_db), raising=False)
+    quota.reset_schema_cache()
+    audit.reset_schema_cache()
+    tiny = create_app(
+        Settings(dev_mode=True, dev_token="test-dev-token", corpus_db_path=str(corpus_db), max_response_chars=2_000)
+    )
+    payload = _call(tiny, "get_report_passages", {"report_id": 2, "limit": 5})
+    assert [item["chunk_index"] for item in payload["data"]] == [0]
+    assert payload["truncated"] is True
+    follow = _call(tiny, "get_report_passages", {"report_id": 2, "limit": 5, "cursor": payload["next_cursor"]})
+    assert follow["data"][0]["chunk_index"] == 1
+
+
+def test_report_passages_query_returns_hit_with_neighbours(app_with_long_report):
+    payload = _call(app_with_long_report, "get_report_passages", {"report_id": 2, "query": "cholera"})
+    assert [item["chunk_index"] for item in payload["data"]] == [11, 12, 13]
+    assert [item["matched"] for item in payload["data"]] == [False, True, False]
+    assert payload["matched_chunks"] == 1
+    assert "next_cursor" not in payload
+    assert "cursor was ignored" not in payload.get("match_note", "")
+    assert "Khartoum | 120 | 4" in payload["data"][1]["content"]
+
+
+def test_report_passages_query_without_matches_says_how_to_read(app_with_long_report):
+    payload = _call(app_with_long_report, "get_report_passages", {"report_id": 2, "query": "zyxwvu"})
+    assert payload["data"] == []
+    assert "without a query" in payload["match_note"]
+
+
+def test_report_passages_unknown_report_is_not_found(app_with_corpus):
+    payload = _call(app_with_corpus, "get_report_passages", {"report_id": 424242})
+    assert payload["ok"] is False
+    assert "424242" in payload["error"]
+
+
+def test_report_passages_manual_upload_is_not_served(app_with_corpus, corpus_db):
+    conn = sqlite3.connect(corpus_db)
+    conn.execute(
+        "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+        "VALUES (3,'Manual upload','2026-11-17','Manual','manual://upload/3','[\"Sudan\"]','[]','PDF','English',1,1,1,1,"
+        "'2026-11-17T06:10:00')"
+    )
+    conn.execute(
+        "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) VALUES (3,0,'pdf','Private text.',13)"
+    )
+    conn.commit()
+    conn.close()
+    corpus.reset_index_status_cache()
+    payload = _call(app_with_corpus, "get_report_passages", {"report_id": 3})
+    assert payload["ok"] is False
+
+
+def test_report_passages_limit_is_capped_at_25(app_with_long_report):
+    payload = _call(app_with_long_report, "get_report_passages", {"report_id": 2, "limit": 999})
+    assert payload["returned"] <= 25
+
+
+def test_report_passages_rejects_long_query(app_with_long_report):
+    payload = _call(app_with_long_report, "get_report_passages", {"report_id": 2, "query": "a" * 301})
+    assert payload["ok"] is False
+    assert "too long" in payload["error"]
+
+
+def test_search_evidence_items_carry_chunk_id(app_with_corpus):
+    payload = _call(app_with_corpus, "search_evidence", {"query": "cholera"})
+    assert isinstance(payload["data"][0]["chunk_id"], int)

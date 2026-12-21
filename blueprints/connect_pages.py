@@ -255,7 +255,11 @@ _LLMS_TOOLS = (
             ),
             ("get_country_brief", "a cited country overview combining recent reports and indicators"),
             ("list_reports", "newest reports, filterable by country, publisher, theme and date"),
-            ("get_report", "the full text of one report by ID"),
+            ("get_report", "metadata, URL and chunk count of one report by ID"),
+            (
+                "get_report_passages",
+                "read one report's full text in order, or only the passages matching a query, with chunk ids for exact citation",
+            ),
             ("browse_corpus", "browse the indexed corpus by facet"),
             ("list_indicators", "available standardised indicators and their as-of dates"),
         ),

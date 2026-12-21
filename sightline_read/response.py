@@ -53,6 +53,35 @@ def sanitize_text(text: str | None) -> str:
     return " ".join(clean.split())
 
 
+_SCHEME_JS = _re.compile(r"(?i)\b(?:javascript|vbscript):")
+_DATA_HTML = _re.compile(r"(?i)\bdata:text/html")
+_INLINE_SPACE = _re.compile(r"[ \t]+")
+_BLANK_RUN = _re.compile(r"\n{3,}")
+
+
+def sanitize_passage(text: str | None) -> str:
+    """Neutralise markup in a full passage but keep its line structure.
+
+    Same markup removal as `sanitize_text` (scripts, comments, tags, control
+    characters), plus script-scheme and `data:text/html` URLs. Unlike
+    `sanitize_text` it keeps line breaks, so tables and lists in a passage
+    stay readable: runs of spaces are collapsed per line, runs of blank lines
+    are reduced to one, and the result is stripped.
+    """
+    if not text:
+        return ""
+    clean = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    clean = _SCRIPT_BLOCK.sub(" ", clean)
+    clean = _HTML_COMMENT.sub(" ", clean)
+    clean = _TAG.sub(" ", clean)
+    clean = _CONTROL.sub(" ", clean)
+    clean = _SCHEME_JS.sub(" ", clean)
+    clean = _DATA_HTML.sub(" ", clean)
+    clean = "\n".join(_INLINE_SPACE.sub(" ", line).rstrip() for line in clean.split("\n"))
+    clean = _BLANK_RUN.sub("\n\n", clean)
+    return clean.strip()
+
+
 def snippet(text: str | None, limit: int = DEFAULT_SNIPPET_CHARS) -> str:
     """Sanitise, collapse whitespace and cap a passage; never returns markup."""
     clean = sanitize_text(text)

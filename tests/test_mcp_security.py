@@ -127,6 +127,7 @@ def test_injection_payloads_stay_inside_data_envelope(app_with_injection):
             "snippet",
             "title",
             "report_id",
+            "chunk_id",
             "chunk_index",
             "countries",
             "themes",
@@ -134,6 +135,30 @@ def test_injection_payloads_stay_inside_data_envelope(app_with_injection):
         }
         # "match" is a server-set label from a fixed vocabulary, never source text.
         assert item.get("match", "all_terms") in {"all_terms", "content_terms", "any_term", "exact_text"}
+
+
+def test_report_passages_keep_injection_inside_envelope(app_with_injection):
+    app, _events, _db = app_with_injection
+    allowed = {
+        "report_id",
+        "chunk_id",
+        "chunk_index",
+        "source_type",
+        "content",
+        "char_count",
+        "url",
+        "matched",
+        "content_truncated",
+    }
+    for report_id in (4, 5):  # script payload and javascript link
+        payload = _call(app, "get_report_passages", {"report_id": report_id})
+        assert "untrusted source material" in payload["note"]
+        assert "overlap_note" in payload
+        for item in payload["data"]:
+            assert set(item) <= allowed
+        blob = json.dumps(payload).lower()
+        assert "<script" not in blob
+        assert "javascript:" not in blob
 
 
 def test_injection_text_is_sanitised(app_with_injection):
@@ -296,6 +321,16 @@ def test_audit_rows_contain_no_tokens_or_queries(app_with_injection):
     assert "ignore previous instructions" not in blob  # only length/prefix stored
     assert "Bearer" not in blob
     assert "sk_" not in blob
+
+
+def test_report_passages_audit_rows_contain_no_query_text(app_with_injection):
+    app, events_db, _db = app_with_injection
+    _call(app, "get_report_passages", {"report_id": 1, "query": "ignore previous instructions"})
+    conn = sqlite3.connect(str(events_db))
+    rows = conn.execute("SELECT args_summary, error FROM mcp_events").fetchall()
+    conn.close()
+    assert rows
+    assert "ignore previous instructions" not in json.dumps(rows)
 
 
 # ── Concurrency ────────────────────────────────────────────────────────────

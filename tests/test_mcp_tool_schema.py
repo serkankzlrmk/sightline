@@ -49,7 +49,9 @@ def test_overlapping_tools_point_to_each_other(tools):
     assert "list_reports" in by_name["browse_corpus"]
     assert "check_sitrep_citations" in by_name["score_sitrep_draft"]
     assert "score_sitrep_draft" in by_name["check_sitrep_citations"]
-    assert "search_evidence" in by_name["get_report"]
+    assert "get_report_passages" in by_name["get_report"]
+    assert "get_report_passages" in by_name["search_evidence"]
+    assert "search_evidence" in by_name["get_report_passages"]
 
 
 def test_parse_args_section_handles_shared_and_wrapped_lines():

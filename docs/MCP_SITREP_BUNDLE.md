@@ -76,7 +76,7 @@ and listed at `/api/admin/access-requests`; no call is required, and the free
 ## Read everything, write nothing
 
 Full read access is intentional and safe: `browse_corpus` enumerates all reports,
-`search_evidence` searches every chunk, `get_report` returns any report in full,
+`search_evidence` searches every chunk, `get_report_passages` pages through the stored text of any report, in order,
 and `list_indicators` returns every indicator row. All of it is opened read-only
 and every response carries `read_only: true` plus the citation requirement. What
 is not exposed is any write/update/delete path or raw SQL — the risk there is

@@ -11,6 +11,7 @@ required_tools:
   - get_index_status
   - search_evidence
   - get_report
+  - get_report_passages
   - check_ethics_guardrail
 ---
 
@@ -20,7 +21,7 @@ Use this workflow whenever critically appraising humanitarian reports, survey fi
 
 ## 1. Mandatory Tool Sequence
 
-1. **Retrieve primary report text:** Call `search_evidence` and `get_report` to inspect the actual methodology, sample size, dates, and geographic coverage of the cited document (do not judge from a snippet alone).
+1. **Retrieve primary report text:** Call `search_evidence` and `get_report_passages` to inspect the actual methodology, sample size, dates, and geographic coverage of the cited document (do not judge from a snippet alone).
 2. **Load grading rubric on demand:** Call `get_skill("me-data-quality-critique", reference="evidence_grading_rubric.md")` to attach an explicit 4-tier evidence grade (`High` / `Moderate` / `Low` / `Unverified`) to each major claim.
 3. **Run ethics & data responsibility check:** Call `check_ethics_guardrail` before delivering the critique.
 

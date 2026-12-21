@@ -14,6 +14,7 @@ required_tools:
   - list_indicators
   - search_evidence
   - get_report
+  - get_report_passages
   - check_ethics_guardrail
 ---
 

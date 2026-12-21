@@ -10,15 +10,23 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sightline_read.corpus import _json_list, connect
+from sightline_read.corpus import _fts_stages, _json_list, connect
 from sightline_read.corpus import country_variants as _country_variants
-from sightline_read.response import citation
+from sightline_read.response import citation, sanitize_passage
 
 logger = logging.getLogger(__name__)
+
+CHUNK_OVERLAP_CHARS = 150  # must match reliefweb_api.db_manager.CHUNK_OVERLAP
+MAX_PASSAGE_CHARS = 6_000
+MAX_PASSAGES = 25
+_CHUNK_HEADER = re.compile(r"\A\[REPORT: [^\n]*\]\n")
+_QUERY_MAX_CHARS = 300
+_QUERY_HITS_CAP = 100
 
 
 def _row_to_item(row: sqlite3.Row) -> dict:
@@ -187,6 +195,158 @@ def get_report(report_id: int) -> dict | None:
     finally:
         conn.close()
     return _row_to_item(row) if row else None
+
+
+# ── Report passages ────────────────────────────────────────────────────────
+
+
+def _passage(row: sqlite3.Row, url: str, *, matched: bool | None = None) -> dict:
+    """One chunk of a report as readable text: chunk header removed, markup neutralised, capped."""
+    content = sanitize_passage(_CHUNK_HEADER.sub("", str(row["content"] or ""), count=1))
+    item: dict = {
+        "report_id": row["report_id"],
+        "chunk_id": row["chunk_id"],
+        "chunk_index": row["chunk_index"],
+        "source_type": row["source_type"] or "",
+        "content": content[:MAX_PASSAGE_CHARS],
+        "char_count": min(len(content), MAX_PASSAGE_CHARS),
+        "url": url,
+    }
+    if len(content) > MAX_PASSAGE_CHARS:
+        item["content_truncated"] = True
+    if matched is not None:
+        item["matched"] = matched
+    return item
+
+
+def report_passages(
+    report_id: int,
+    *,
+    query: str = "",
+    offset: int = 0,
+    limit: int = 20,
+) -> dict | None:
+    """Read the passages of one report, in order or around query hits.
+
+    Without a query: chunks in `chunk_index` order, paged by offset/limit.
+    With a query: the report's chunks matching the query (strict stages first,
+    widened like `search`), each hit plus its same-source neighbours for context.
+    `offset` is not applied in query mode. Returns None when the corpus is
+    unavailable, the report is unknown, or it is a manual upload without an
+    http(s) url (manual uploads are never served).
+    """
+    limit = max(1, min(int(limit or 20), MAX_PASSAGES))
+    offset = max(0, int(offset or 0))
+    try:
+        rid = int(report_id)
+    except (TypeError, ValueError):
+        return None
+    try:
+        conn = connect(readonly=True)
+    except sqlite3.OperationalError:
+        return None
+    try:
+        row = conn.execute("SELECT * FROM reports WHERE report_id = ? AND url LIKE 'http%'", (rid,)).fetchone()
+        if row is None:
+            return None
+        total = int(conn.execute("SELECT COUNT(*) FROM chunks WHERE report_id = ?", (rid,)).fetchone()[0])
+        header = _row_to_item(row)
+        header.pop("chunks", None)
+        header["total_chunks"] = total
+        url = header["url"]
+        select = "SELECT id AS chunk_id, report_id, chunk_index, source_type, content FROM chunks WHERE report_id = ?"
+        query = (query or "").strip()[:_QUERY_MAX_CHARS]
+
+        if not query:
+            rows = conn.execute(
+                select + " ORDER BY chunk_index LIMIT ? OFFSET ?",
+                (rid, limit, offset),
+            ).fetchall()
+            return {
+                "report": header,
+                "items": [_passage(r, url) for r in rows],
+                "total_chunks": total,
+                "mode": "sequential",
+                "match": "",
+                "matched_chunks": 0,
+                "more_matches": False,
+            }
+
+        # Source type per chunk_index: neighbours must come from the same kind of text.
+        meta = {
+            r["chunk_index"]: (r["chunk_id"], r["source_type"])
+            for r in conn.execute(
+                "SELECT id AS chunk_id, chunk_index, source_type FROM chunks WHERE report_id = ?",
+                (rid,),
+            ).fetchall()
+        }
+        mode = "query"
+        match = ""
+        hits: list[int] = []
+        try:
+            for stage, stage_query in _fts_stages(query, widen=True):
+                found = conn.execute(
+                    """
+                    SELECT c.chunk_index
+                    FROM chunks_fts
+                    JOIN chunks c ON c.id = chunks_fts.rowid
+                    WHERE chunks_fts MATCH ? AND c.report_id = ?
+                    ORDER BY bm25(chunks_fts)
+                    LIMIT ?
+                    """,
+                    (stage_query, rid, _QUERY_HITS_CAP),
+                ).fetchall()
+                if found:
+                    hits = [r[0] for r in found]
+                    match = stage
+                    break
+        except sqlite3.OperationalError:
+            mode = "like"
+            hits = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT chunk_index FROM chunks WHERE report_id = ? AND content LIKE ? "
+                    "ORDER BY chunk_index LIMIT ?",
+                    (rid, f"%{query}%", _QUERY_HITS_CAP),
+                ).fetchall()
+            ]
+            match = "exact_text" if hits else ""
+
+        # Hits first (BM25 order), then same-source neighbours while room remains.
+        selected: dict[int, bool] = {}
+        for idx in hits:
+            if len(selected) >= limit:
+                break
+            selected[idx] = True
+        for idx in hits:
+            for neighbour in (idx - 1, idx + 1):
+                if len(selected) >= limit:
+                    break
+                if neighbour in selected or neighbour not in meta or meta[neighbour][1] != meta[idx][1]:
+                    continue
+                selected[neighbour] = False
+
+        items: list[dict] = []
+        if selected:
+            placeholders = ",".join("?" for _ in selected)
+            rows = conn.execute(
+                select + f" AND chunk_index IN ({placeholders}) ORDER BY chunk_index",
+                (rid, *selected),
+            ).fetchall()
+            items = [_passage(r, url, matched=selected[r["chunk_index"]]) for r in rows]
+        return {
+            "report": header,
+            "items": items,
+            "total_chunks": total,
+            "mode": mode,
+            "match": match,
+            "matched_chunks": len(hits),
+            "more_matches": any(idx not in selected for idx in hits),
+        }
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
 
 
 # ── SITREP artifacts ───────────────────────────────────────────────────────
