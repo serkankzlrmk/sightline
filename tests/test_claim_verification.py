@@ -623,3 +623,45 @@ def test_method_note_explains_ranges_and_labels():
     assert (
         "Ranges, signs and label numbers (phase, version, codes such as COVID-19) are read as plain numbers."
     ) in verify.METHOD_NOTE
+
+
+# ── Page ranges (chunks.page_start / page_end) ─────────────────────────────
+
+
+def test_legacy_schema_gives_null_page_keys_on_citation_and_numbers(corpus_db):
+    item = _check("An estimated 25,612,000 people need assistance.", chunk_id=corpus_db[(7, 0)])
+    assert item["citation"]["page_start"] is None and item["citation"]["page_end"] is None
+    number = item["numbers"][0]
+    assert number["found"] is True
+    assert "page_start" in number and number["page_start"] is None
+    assert "page_end" in number and number["page_end"] is None
+
+
+def test_report_mode_citation_has_no_page_keys_but_numbers_do(corpus_db):
+    conn = sqlite3.connect(corpus.db_path())
+    conn.execute("ALTER TABLE chunks ADD COLUMN page_start INTEGER")
+    conn.execute("ALTER TABLE chunks ADD COLUMN page_end INTEGER")
+    conn.execute("UPDATE chunks SET page_start = 4, page_end = 5 WHERE id = ?", (corpus_db[(7, 1)],))
+    conn.commit()
+    conn.close()
+
+    item = _check("Funding coverage was 8.2% of requirements.", report_id=7)
+    assert item["status"] == "supported"
+    assert "page_start" not in item["citation"] and "page_end" not in item["citation"]
+    number = item["numbers"][0]
+    assert number["chunk_id"] == corpus_db[(7, 1)]
+    assert (number["page_start"], number["page_end"]) == (4, 5)
+
+
+def test_chunk_citation_and_found_numbers_carry_the_page_range(corpus_db):
+    conn = sqlite3.connect(corpus.db_path())
+    conn.execute("ALTER TABLE chunks ADD COLUMN page_start INTEGER")
+    conn.execute("ALTER TABLE chunks ADD COLUMN page_end INTEGER")
+    conn.execute("UPDATE chunks SET page_start = 2, page_end = 3 WHERE id = ?", (corpus_db[(7, 0)],))
+    conn.commit()
+    conn.close()
+
+    item = _check("An estimated 25,612,000 people need assistance.", chunk_id=corpus_db[(7, 0)])
+    assert (item["citation"]["page_start"], item["citation"]["page_end"]) == (2, 3)
+    number = item["numbers"][0]
+    assert (number["page_start"], number["page_end"]) == (2, 3)

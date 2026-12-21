@@ -1362,6 +1362,8 @@ def _search_knowledge_base_fts(query: str, n_results: int, country, source_org) 
                 "url": item.get("url"),
                 "chunk_preview": item.get("snippet") or item.get("text") or "",
                 "match": item.get("match"),
+                "page_start": item.get("page_start"),
+                "page_end": item.get("page_end"),
                 "retrieved_at": item.get("retrieved_at"),
             }
         )

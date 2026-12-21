@@ -39,6 +39,8 @@ client cannot mistake it for a finished report.
 - Evidence items carry `report_id` and `chunk_id`; cite with them so `verify_claims`
   can check each figure against the exact passage. A `supported` result still needs
   a read of the excerpt.
+- Evidence items also carry `page_start` and `page_end` (1-based PDF pages; `null`
+  for HTML text and for PDF reports not yet backfilled). Cite `p. N` only when set.
 
 ## Score the draft (quality tracking)
 

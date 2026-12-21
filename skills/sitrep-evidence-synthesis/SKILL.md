@@ -57,4 +57,4 @@ Use this workflow whenever drafting a humanitarian Situation Report, flash updat
 4. **Needs by Sector** (evidence-backed; no summed sectoral PiN)
 5. **Response & Humanitarian Access** (operational presence, access constraints, funding gap)
 6. **Operational Signals** (`tier_3_telemetry` only — explicitly labelled *"awaiting field verification"*)
-7. **Sources** (numbered list with full URLs and publication dates)
+7. **Sources** (numbered list with full URLs and publication dates; when a cited passage carries `page_start`, add its page as `p. N`, or `pp. N-M` when `page_end` differs)

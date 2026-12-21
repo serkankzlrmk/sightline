@@ -43,6 +43,7 @@ Indexes: `idx_reports_date`, `idx_reports_source`,
 | `id` PK | rowid also used as the FTS docid |
 | `report_id` FK → reports | `UNIQUE(report_id, chunk_index)` |
 | `chunk_index`, `source_type` (`pdf`/`html`), `content`, `char_count` | passage text |
+| `page_start`, `page_end` | 1-based physical PDF page range of the chunk. NULL for HTML chunks and for PDF chunks ingested before page tracking (not yet backfilled) |
 
 Indexes: `idx_chunks_report_id`; the unique constraint covers
 `(report_id, chunk_index)`.
@@ -50,7 +51,11 @@ Indexes: `idx_chunks_report_id`; the unique constraint covers
 ### `chunks_fts` — FTS5 index (derived)
 
 `USING fts5(content, report_id UNINDEXED, chunk_index UNINDEXED, tokenize='porter')`
-with insert/update/delete triggers on `chunks`. Maintained by
+with insert/delete triggers and an update trigger on `chunks`. The update trigger
+(`chunks_au`) fires only on `UPDATE OF content, report_id, chunk_index`, so
+setting `page_start` / `page_end` (the page backfill) does not rewrite FTS rows.
+Databases built before that scope was added are upgraded in place by
+`sightline_read.corpus.ensure_fts`. Maintained by
 `scripts/prepare_corpus.py` / `scripts/build_fts_index.py`; searched by
 `sightline_read.corpus.search` (BM25) with a LIKE fallback when absent.
 

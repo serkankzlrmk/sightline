@@ -124,14 +124,51 @@ def ensure_fts(conn: sqlite3.Connection) -> bool:
             CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
                 DELETE FROM chunks_fts WHERE rowid = old.id;
             END;
-            CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE ON chunks BEGIN
-                DELETE FROM chunks_fts WHERE rowid = old.id;
-                INSERT INTO chunks_fts(rowid, content, report_id, chunk_index)
-                VALUES (new.id, new.content, new.report_id, new.chunk_index);
-            END;
             """
         )
+    ensure_fts_update_trigger(conn)
     return True
+
+
+# Column-scoped update trigger: only edits to the indexed columns re-index a chunk.
+# Page-only updates (page_start / page_end backfill) must not rewrite FTS rows.
+_FTS_UPDATE_TRIGGER_SQL = """
+CREATE TRIGGER chunks_au AFTER UPDATE OF content, report_id, chunk_index ON chunks BEGIN
+    DELETE FROM chunks_fts WHERE rowid = old.id;
+    INSERT INTO chunks_fts(rowid, content, report_id, chunk_index)
+    VALUES (new.id, new.content, new.report_id, new.chunk_index);
+END;
+"""
+
+
+def fts_update_trigger_scoped(conn: sqlite3.Connection) -> bool:
+    """True when chunks_au exists and fires only on the indexed columns."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_au'").fetchone()
+    return row is not None and "UPDATE OF" in (row[0] or "")
+
+
+def ensure_fts_update_trigger(conn: sqlite3.Connection) -> bool:
+    """Replace an unscoped chunks_au trigger with the column-scoped one.
+
+    Returns True when the trigger is column-scoped afterwards, False when there is
+    no FTS index (no trigger to maintain). Already-scoped triggers are left alone.
+    """
+    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunks_fts'").fetchone()
+    if not exists:
+        return False
+    if fts_update_trigger_scoped(conn):
+        return True
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DROP TRIGGER IF EXISTS chunks_au")
+        conn.execute(_FTS_UPDATE_TRIGGER_SQL)
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return fts_update_trigger_scoped(conn)
 
 
 def rebuild(conn: sqlite3.Connection) -> dict:
@@ -324,6 +361,20 @@ def _fts_stages(query: str, *, widen: bool = True) -> list[tuple[str, str]]:
     return stages
 
 
+def page_columns_sql(conn: sqlite3.Connection, alias: str = "") -> str:
+    """Select list for chunks.page_start / page_end, NULL when the columns are missing.
+
+    Corpus DBs built before the page columns existed (and the read-only MCP mount
+    of such a DB) still work: the keys come back as null. Checked per call, so
+    no cache can go stale after an ingest adds the columns.
+    """
+    prefix = f"{alias}." if alias else ""
+    names = {row[1] for row in conn.execute("PRAGMA table_info(chunks)").fetchall()}
+    if {"page_start", "page_end"} <= names:
+        return f"{prefix}page_start, {prefix}page_end"
+    return "NULL AS page_start, NULL AS page_end"
+
+
 def search(
     query: str,
     *,
@@ -372,8 +423,9 @@ def search(
         mode = "fts"
         stages = _fts_stages(query, widen=(offset == 0))
 
+        pages = page_columns_sql(conn, "c")
         select_fts = f"""
-                SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content,
+                SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content, {pages},
                        r.title, r.date, r.source, r.url, r.countries, r.themes, r.ingested_at,
                        bm25(chunks_fts) AS rank
                 FROM chunks_fts
@@ -400,7 +452,7 @@ def search(
             mode = "like"
             rows = conn.execute(
                 f"""
-                SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content,
+                SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content, {pages},
                        r.title, r.date, r.source, r.url, r.countries, r.themes, r.ingested_at,
                        0 AS rank
                 FROM chunks c
@@ -430,6 +482,8 @@ def search(
                     "report_id": row["report_id"],
                     "chunk_id": row["chunk_id"],
                     "chunk_index": row["chunk_index"],
+                    "page_start": row["page_start"],
+                    "page_end": row["page_end"],
                     "countries": _json_list(row["countries"]),
                     "themes": _json_list(row["themes"]),
                     "match": match,
