@@ -130,5 +130,137 @@ def test_agent_registers_composites_instead_of_per_source_tools():
     from agent.relief_agent import all_tools
 
     names = {t.name for t in all_tools}
-    assert not names & ct.REPLACED_TOOLS
+    # Widened composites keep the name of the tool they replace.
+    same_name = {"search_disasters", "gdacs_get_alerts", "worldbank_country_profile", "fx_convert"}
+    assert not names & (ct.REPLACED_TOOLS - same_name)
     assert {"get_displacement", "get_funding"} <= names
+
+
+def _rw_available(calls):
+    names = [
+        "get_sitrep_summary",
+        "get_report_full_content",
+        "download_and_read_full_pdf",
+        "parse_reliefweb_url",
+        "get_latest_headlines",
+        "get_latest_blog_posts",
+        "get_recent_updates_summary",
+        "search_disasters",
+        "search_disasters_by_date",
+    ]
+    avail = {n: _stub(n, calls) for n in names}
+    avail["parse_reliefweb_url"] = _stub("parse_reliefweb_url", calls, payload={"id": 4205377, "title": "t"})
+    return avail
+
+
+def test_get_report_dispatches_on_detail():
+    calls: list = []
+    tools = _tools(_rw_available(calls))
+    tools["get_report"].invoke({"report_id": 1})
+    tools["get_report"].invoke({"report_id": 2, "detail": "full"})
+    tools["get_report"].invoke({"report_id": 3, "detail": "PDF"})
+    tools["get_report"].invoke({"report_id": 4, "detail": "nonsense"})
+    assert calls == [
+        ("get_sitrep_summary", {"report_id": 1}),
+        ("get_report_full_content", {"report_id": 2}),
+        ("download_and_read_full_pdf", {"report_id": 3}),
+        ("get_sitrep_summary", {"report_id": 4}),
+    ]
+
+
+def test_get_report_by_url():
+    calls: list = []
+    tools = _tools(_rw_available(calls))
+    slug = "https://reliefweb.int/report/sudan/some-report"
+    tools["get_report"].invoke({"url": slug})
+    assert calls[-1] == ("parse_reliefweb_url", {"url": slug})
+    tools["get_report"].invoke({"url": "https://reliefweb.int/node/4100000", "detail": "full"})
+    assert calls[-1] == ("get_report_full_content", {"report_id": 4100000})
+    tools["get_report"].invoke({"url": slug, "detail": "pdf"})
+    assert calls[-2:] == [
+        ("parse_reliefweb_url", {"url": slug}),
+        ("download_and_read_full_pdf", {"report_id": 4205377}),
+    ]
+    assert "report_id" in tools["get_report"].invoke({})
+
+
+def test_get_recent_updates_kinds_and_limits():
+    calls: list = []
+    tools = _tools(_rw_available(calls))
+    tools["get_recent_updates"].invoke({})
+    tools["get_recent_updates"].invoke({"kind": "analysis", "limit": 99})
+    tools["get_recent_updates"].invoke({"kind": "summary", "days": 30})
+    assert calls == [
+        ("get_latest_headlines", {"limit": 15}),
+        ("get_latest_blog_posts", {"limit": 30}),
+        ("get_recent_updates_summary", {"days": 30}),
+    ]
+
+
+def test_search_disasters_switches_to_date_range():
+    calls: list = []
+    tools = _tools(_rw_available(calls))
+    tools["search_disasters"].invoke({"country": "Syria"})
+    tools["search_disasters"].invoke({"start_date": "2025-01-01", "end_date": "2025-06-30"})
+    assert calls == [
+        ("search_disasters", {"status": "current", "limit": 20, "country": "Syria"}),
+        ("search_disasters_by_date", {"start_date": "2025-01-01", "limit": 20, "end_date": "2025-06-30"}),
+    ]
+
+
+def test_agent_registers_reliefweb_composites():
+    from agent.relief_agent import TOOL_GROUP_MAP, all_tools
+
+    names = {t.name for t in all_tools}
+    for old in ("get_sitrep_summary", "parse_reliefweb_url", "get_latest_headlines", "search_disasters_by_date"):
+        assert old not in names
+    assert {"get_report", "get_recent_updates", "search_disasters"} <= names
+    assert TOOL_GROUP_MAP["get_report"] == "ReliefWeb"
+
+
+def test_small_folds_dispatch_to_the_sibling_tool():
+    calls: list = []
+    names = [
+        "gdacs_get_alerts",
+        "gdacs_get_event_detail",
+        "worldbank_country_profile",
+        "worldbank_get_indicator",
+        "fx_convert",
+    ]
+    tools = _tools({n: _stub(n, calls) for n in names})
+    tools["gdacs_get_alerts"].invoke({"country_iso3": "TUR"})
+    tools["gdacs_get_alerts"].invoke({"event_id": "1103920"})
+    tools["worldbank_country_profile"].invoke({"country_code": "SDN"})
+    tools["worldbank_country_profile"].invoke({"country_code": "SDN", "indicator_code": "SP.POP.TOTL"})
+    tools["fx_convert"].invoke({"base": "USD", "quote": "SDG"})
+    assert calls == [
+        ("gdacs_get_alerts", {"event_type": "", "alert_level": "", "country_iso3": "TUR", "limit": 20}),
+        ("gdacs_get_event_detail", {"event_id": "1103920"}),
+        ("worldbank_country_profile", {"country_code": "SDN"}),
+        ("worldbank_get_indicator", {"country_code": "SDN", "indicator_code": "SP.POP.TOTL", "limit": 5}),
+        ("fx_convert", {"amount": 1.0, "base": "USD", "quote": "SDG"}),
+    ]
+
+
+def test_consolidate_drops_geocode_and_keeps_folds_in_their_groups():
+    calls: list = []
+    groups = [
+        [_stub("weather_get_forecast", calls), _stub("weather_geocode", calls)],
+        [_stub("gdacs_get_alerts", calls), _stub("gdacs_get_event_detail", calls)],
+        [_stub("fx_rate", calls), _stub("fx_convert", calls)],
+    ]
+    new_groups, new_labels = ct.consolidate(groups, ["2 Weather", "2 GDACS", "2 FX"])
+    assert new_labels == ["1 Weather", "1 GDACS", "1 FX"]
+    assert [[t.name for t in g] for g in new_groups] == [["weather_get_forecast"], ["gdacs_get_alerts"], ["fx_convert"]]
+
+
+def test_default_tool_counts_by_role():
+    from agent.relief_agent import get_tools_for_mode
+
+    free = {t.name for t in get_tools_for_mode(role="free")}
+    premium = {t.name for t in get_tools_for_mode(role="premium")}
+    admin = {t.name for t in get_tools_for_mode(role="admin")}
+    for gone in ("weather_geocode", "fx_rate", "gdacs_get_event_detail", "worldbank_get_indicator"):
+        assert gone not in admin
+    assert premium - free == {"sql_query"}
+    assert len(admin) - len(premium) == 5

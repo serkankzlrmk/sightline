@@ -48,7 +48,7 @@ class TestRoleBasedToolFiltering:
         tools = get_tools_for_mode(mode="analyst", role="free")
         tool_names = {t.name for t in tools}
         # These tools should always be available to free users
-        expected_tools = {"search_sitreps", "search_disasters", "get_latest_headlines"}
+        expected_tools = {"search_sitreps", "search_disasters", "get_recent_updates"}
         assert expected_tools.issubset(tool_names), (
             f"Free users should have basic tools, missing: {expected_tools - tool_names}"
         )
