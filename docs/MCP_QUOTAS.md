@@ -8,7 +8,7 @@ service fair (**30 requests/minute** across all groups).
 
 | Group | Daily limit | What it covers |
 |---|---|---|
-| `index` | **500** | `search_evidence`, `list_reports`, `get_report`, `get_report_passages`, `browse_corpus`, `list_indicators`, `get_country_brief`, `get_funding_and_displacement`, `list_sitreps`, `get_sitrep`, `check_sitrep_citations`, `score_sitrep_draft`, donor templates and SMART checks |
+| `index` | **500** | `search_evidence`, `list_reports`, `get_report`, `get_report_passages`, `browse_corpus`, `list_indicators`, `get_country_brief`, `get_funding_and_displacement`, `list_sitreps`, `get_sitrep`, `check_sitrep_citations`, `score_sitrep_draft`, `verify_claims`, donor templates and SMART checks |
 | `live` | **30** | upstream live lookups (news/HDX live tools) |
 | `generate` | **1** | `build_sitrep_bundle` — the front door to a full SITREP |
 

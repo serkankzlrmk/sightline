@@ -277,6 +277,7 @@ _LLMS_TOOLS = (
         "Quality checks",
         (
             ("check_sitrep_citations", "flag numeric sentences without a verifiable source"),
+            ("verify_claims", "check that each cited source actually contains the figures quoted from it"),
             ("check_ethics_guardrail", "flag PII, sensitive locations and unverified famine claims before publishing"),
             ("check_smart_indicators", "check logframe indicators against SMART criteria"),
             ("check_section_consistency", "find figures that disagree across sections of a document"),

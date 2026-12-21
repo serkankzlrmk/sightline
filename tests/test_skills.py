@@ -695,3 +695,19 @@ def test_wfp_latest_period_spans_pages_and_partial_fetch_preserves_snapshot(tmp_
         assert ingest("2026-12-02")["accepted"] == 1
     finally:
         indicators.configure("")
+
+
+@pytest.mark.parametrize(
+    "skill",
+    [
+        "sitrep-evidence-synthesis",
+        "me-data-quality-critique",
+        "ipc-food-security-analysis",
+        "rapid-onset-disaster-triage",
+        "cva-targeting-market-rigor",
+    ],
+)
+def test_figure_skills_require_verify_claims(skill):
+    text = (Path(__file__).resolve().parent.parent / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert "required_tools:" in text
+    assert "  - verify_claims" in text

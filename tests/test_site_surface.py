@@ -273,3 +273,8 @@ def test_privacy_policy_discloses_retention_and_required_sections(client):
     assert f"{config.MCP_EVENTS_RETENTION_DAYS} days" in html
     assert f"{config.OBS_RETENTION_DAYS} days" in html
     assert "{{" not in html
+
+
+def test_llms_txt_lists_verify_claims(client):
+    body = client.get("/llms.txt").get_data(as_text=True)
+    assert "verify_claims" in body

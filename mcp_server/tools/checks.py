@@ -345,7 +345,8 @@ def register(app, settings: Settings) -> None:
             "(>=70 and citations >=80). Pass sources_json with the URLs you used so the citation "
             "checks can verify them. Use this for the final quality gate on a finished draft; "
             "for a quick citations-only pass while drafting, use check_sitrep_citations. "
-            "The tool returns advice only; it does not change any data."
+            "The tool returns advice only; it does not change any data. It does not check that a cited "
+            "source contains the figure; use verify_claims for that."
         ),
     )
     @describe_params
@@ -423,7 +424,8 @@ def register(app, settings: Settings) -> None:
             "must carry a citation ([n] or a URL). Returns the uncited sentences, a citation "
             "ratio and a pass/fail score (>=80). Fast and citations-only: use it repeatedly "
             "while drafting; use score_sitrep_draft once for the full structure + citation "
-            "score. Fix flagged sentences rather than deleting the numbers."
+            "score. Fix flagged sentences rather than deleting the numbers. It checks only that a citation "
+            "is present; to check that the cited source actually contains each figure, use verify_claims."
         ),
     )
     @describe_params

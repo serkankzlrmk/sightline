@@ -29,12 +29,15 @@ Follow this workflow with the Sightline tools (read-only; Sightline never writes
    `list_indicators` and `get_country_brief` as much as needed — reading is generous.
 4. Only if indexed evidence is genuinely missing: say so explicitly; do not invent data.
 5. Draft the report, then run `check_sitrep_citations` on your draft and fix every uncited
-   numeric sentence before delivering it (score >= 80 required).
+   numeric sentence (score >= 80 required). Then run `verify_claims` with every key figure, its
+   sentence and the chunk_id (or url) you cite, and fix or remove any figure that is not
+   `supported` before delivering it.
 
 Then write the report using the Sightline SITREP format:
 - Sections: situation overview, key figures, needs by sector, response and access, operational signals, sources.
 - Cite every factual claim inline as [[n]](url) using the URLs returned by the tools.
   `check_sitrep_citations` must pass (>=80) — uncited numbers are a defect, not a preference.
+- Cite by the chunk_id or url returned by the tools so `verify_claims` can check each figure.
 - Numbers must come from tier_1_core indicator rows; include the as_of date.
 - Put tier_3_telemetry (early-warning/news) ONLY in "Operational signals", labelled
   "awaiting field verification", never in the key figures.
@@ -113,7 +116,7 @@ def register(app, settings) -> None:
             "2. Load `get_skill(skill_id='proposal-logframe-auditor', reference='sphere_minimums.md')` and "
             "`get_skill(skill_id='proposal-logframe-auditor', reference='chs_2024_audit.md')`.\n"
             "3. Validate indicators with `check_smart_indicators`, check cross-section alignment with "
-            "`check_section_consistency`, and run `check_ethics_guardrail` before delivering your audit.\n\n"
+            "`check_section_consistency`, and run `verify_claims` on every figure you quote (chunk_id or url of its source), fix any figure that is not `supported`, then run `check_ethics_guardrail` before delivering your audit.\n\n"
             f"Draft provided by user:\n{draft or '(none provided — ask the user to paste the draft sections or logframe)'}"
         )
 
@@ -129,7 +132,7 @@ def register(app, settings) -> None:
             "`get_skill(skill_id='ipc-food-security-analysis', reference='ipc_v3_cutoffs.md')`.\n"
             "2. Follow the tool sequence (`get_index_status`, `get_country_brief`, `search_evidence`, `get_report_passages`).\n"
             "3. Never declare 'Famine' or 'IPC Phase 5' without an official IPC/FRC/FEWS NET classification.\n"
-            "4. Run `check_ethics_guardrail` before delivering the final analysis."
+            "4. Run `verify_claims` on every figure you quote (chunk_id or url of its source), fix any figure that is not `supported`, then run `check_ethics_guardrail` before delivering the final analysis."
         )
 
     @app.prompt(
@@ -144,7 +147,7 @@ def register(app, settings) -> None:
             "`get_skill(skill_id='cva-targeting-market-rigor', reference='cva_preconditions_meb.md')`.\n"
             "2. Check Sightline evidence for recent (<90d) market, inflation, FSP, and MEB reports. "
             "If live market prices are missing, state the gap honestly and never invent transfer values.\n"
-            "3. Run `check_ethics_guardrail` before delivering the assessment.\n\n"
+            "3. Run `verify_claims` on every figure you quote (chunk_id or url of its source), fix any figure that is not `supported`, then run `check_ethics_guardrail` before delivering the assessment.\n\n"
             f"Additional context:\n{context or '(none provided)'}"
         )
 
@@ -161,7 +164,7 @@ def register(app, settings) -> None:
             "`get_skill(skill_id='me-data-quality-critique', reference='evidence_grading_rubric.md')`.\n"
             "2. Retrieve the full source text with `search_evidence` and `get_report_passages` before grading.\n"
             "3. Flag KII-to-population over-generalization, attribution vs. contribution errors, access bias, "
-            "and missing SADDD disaggregation. Run `check_ethics_guardrail` before finishing."
+            "and missing SADDD disaggregation. Run `verify_claims` on every figure you quote (chunk_id or url of its source), fix any figure that is not `supported`, then run `check_ethics_guardrail` before finishing."
         )
 
     @app.prompt(
@@ -177,7 +180,7 @@ def register(app, settings) -> None:
             "2. Follow the tool sequence (`get_index_status`, `get_funding_and_displacement`, `list_indicators`, "
             "`get_country_brief`, `search_evidence`).\n"
             "3. Never conflate refugees, asylum-seekers, IDPs, and returnees, and never sum stock with flow figures.\n"
-            "4. Run `check_ethics_guardrail` before delivering the final analysis."
+            "4. Run `verify_claims` on every figure you quote (chunk_id or url of its source), fix any figure that is not `supported`, then run `check_ethics_guardrail` before delivering the final analysis."
         )
 
     @app.prompt(
@@ -193,7 +196,7 @@ def register(app, settings) -> None:
             "2. Call `get_index_status`, `get_funding_and_displacement`, `list_indicators`, `get_country_brief`, "
             "and `search_evidence`.\n"
             "3. Keep pledges separate from paid/committed funds and never merge outside-plan funding into HRP % funded.\n"
-            "4. Run `check_ethics_guardrail` before delivering the final analysis."
+            "4. Run `verify_claims` on every figure you quote (chunk_id or url of its source), fix any figure that is not `supported`, then run `check_ethics_guardrail` before delivering the final analysis."
         )
 
     @app.prompt(
@@ -209,5 +212,5 @@ def register(app, settings) -> None:
             "2. Call `get_index_status`, `get_country_brief`, `list_indicators`, `search_evidence`, and `get_report_passages`.\n"
             "3. Quarantine all tier_3_telemetry (GDACS, FIRMS, EONET, weather) as 'awaiting field verification' "
             "and separate modelled exposure from verified casualties/displacement.\n"
-            "4. Run `check_ethics_guardrail` before delivering the final triage brief."
+            "4. Run `verify_claims` on every figure you quote (chunk_id or url of its source), fix any figure that is not `supported`, then run `check_ethics_guardrail` before delivering the final triage brief."
         )

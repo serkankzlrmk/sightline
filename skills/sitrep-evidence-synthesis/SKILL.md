@@ -16,6 +16,7 @@ required_tools:
   - get_report_passages
   - build_sitrep_bundle
   - check_sitrep_citations
+  - verify_claims
   - check_ethics_guardrail
 ---
 
@@ -28,7 +29,7 @@ Use this workflow whenever drafting a humanitarian Situation Report, flash updat
 1. **Check corpus freshness first:** Call `get_index_status` (or inspect `as_of` dates in `build_sitrep_bundle`) to verify how recent the indexed reports and indicators are.
 2. **Pull baseline & quantitative indicators:** Call `get_country_brief` and `get_funding_and_displacement` (or `build_sitrep_bundle` for a full SITREP draft).
 3. **Fill sector & sub-national gaps:** Call `search_evidence` and `get_report_passages` for each sector (WASH, Health, Food Security, Shelter, Protection, Access) that lacks recent evidence.
-4. **Audit citations & ethics before delivering:** Run `check_sitrep_citations` (must score >= 80) and `check_ethics_guardrail` (must return `risk_level: "clear"`).
+4. **Audit citations & ethics before delivering:** Run `check_sitrep_citations` (must score >= 80), then `verify_claims` on every Key Figure (each must be `supported`; read the excerpt to confirm it is the right row and population), and `check_ethics_guardrail` (must return `risk_level: "clear"`).
 
 ## 2. Non-Negotiable JIAF 2.0 & ACAPS Rules
 

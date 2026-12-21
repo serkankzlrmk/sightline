@@ -72,3 +72,18 @@ def test_describe_params_leaves_undocumented_functions_alone():
 
     assert describe_params(no_doc) is no_doc
     assert not hasattr(no_doc, "__signature__")
+
+
+def test_verify_claims_schema_requires_claims_json(tools):
+    schema = next(t for t in tools if t.name == "verify_claims").inputSchema
+    assert schema["required"] == ["claims_json"]
+    assert schema["properties"]["claims_json"]["type"] == "string"
+
+
+def test_verify_claims_overlap_points_to_each_other(tools):
+    """verify_claims sits next to the citation checks and the search tools it depends on."""
+    by_name = {t.name: t.description for t in tools}
+    assert "verify_claims" in by_name["score_sitrep_draft"]
+    assert "verify_claims" in by_name["check_sitrep_citations"]
+    assert "check_sitrep_citations" in by_name["verify_claims"]
+    assert "get_report_passages" in by_name["verify_claims"]
