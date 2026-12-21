@@ -132,7 +132,10 @@ def test_injection_payloads_stay_inside_data_envelope(app_with_injection):
             "countries",
             "themes",
             "match",
+            "page_start",
+            "page_end",
         }
+        assert all(item.get(k) is None or isinstance(item[k], int) for k in ("page_start", "page_end"))
         # "match" is a server-set label from a fixed vocabulary, never source text.
         assert item.get("match", "all_terms") in {"all_terms", "content_terms", "any_term", "exact_text"}
 
@@ -149,6 +152,8 @@ def test_report_passages_keep_injection_inside_envelope(app_with_injection):
         "url",
         "matched",
         "content_truncated",
+        "page_start",
+        "page_end",
     }
     for report_id in (4, 5):  # script payload and javascript link
         payload = _call(app, "get_report_passages", {"report_id": report_id})
@@ -412,6 +417,8 @@ def test_verify_claims_keeps_injection_inside_envelope(app_with_injection):
             "chunk_index",
             "excerpt",
             "in_cited_chunk",
+            "page_start",
+            "page_end",
         }
 
 

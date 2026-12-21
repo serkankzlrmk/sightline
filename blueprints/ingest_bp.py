@@ -170,8 +170,8 @@ def api_ingest_upload():
         CHUNK_SIZE,
         DatabaseManager,
         build_chunk_with_header,
-        chunk_text,
-        extract_pdf_text,
+        chunk_pdf_pages,
+        extract_pdf_pages,
     )
     from reliefweb_api.vector_store import VectorStore
 
@@ -226,8 +226,8 @@ def api_ingest_upload():
         pdf_path = os.path.join(tmp, safe_nm)
         pdf_file.save(pdf_path)
 
-        pdf_text, pdf_pages = extract_pdf_text(pdf_path)
-        if not pdf_text.strip():
+        pdf_page_texts, pdf_pages = extract_pdf_pages(pdf_path)
+        if not any(text for _, text in pdf_page_texts):
             return jsonify({"error": "Could not extract text from PDF"}), 422
 
         countries_list = [c.strip() for c in country.split(",") if c.strip()]
@@ -245,9 +245,16 @@ def api_ingest_upload():
         }
 
         chunks = []
-        for raw in chunk_text(pdf_text, CHUNK_SIZE, CHUNK_OVERLAP):
-            enriched = build_chunk_with_header(raw, metadata, "pdf")
-            chunks.append({"source_type": "pdf", "content": enriched})
+        for piece in chunk_pdf_pages(pdf_page_texts, CHUNK_SIZE, CHUNK_OVERLAP):
+            enriched = build_chunk_with_header(piece["text"], metadata, "pdf")
+            chunks.append(
+                {
+                    "source_type": "pdf",
+                    "content": enriched,
+                    "page_start": piece["page_start"],
+                    "page_end": piece["page_end"],
+                }
+            )
 
         try:
             db = DatabaseManager(str(DB_PATH))

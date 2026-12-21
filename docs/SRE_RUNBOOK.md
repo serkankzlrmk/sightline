@@ -72,6 +72,36 @@ docker exec sightline python scripts/prepare_corpus.py --index-only
 Run after ingest changes or before exposing a new consumer. Consumers read the
 `v_*` views and the read layer, never raw tables (docs/DATA_MODEL.md).
 
+## Chunk page backfill (one-off)
+
+PDF chunks ingested before page tracking have `page_start` / `page_end` NULL.
+`scripts/backfill_chunk_pages.py` re-downloads those PDFs from ReliefWeb, checks
+that the stored chunks match a fresh extraction, and only then writes the page
+range. Content, chunk ids and the FTS index are not changed. Each run is recorded
+in the source run ledger as `reliefweb_pages`.
+
+```bash
+# Coverage: PDF chunks with and without pages, and the saved cursor
+sudo docker exec sightline-daily-ingest python scripts/backfill_chunk_pages.py --status
+
+# Pilot: download and compare, write nothing
+sudo docker exec sightline-daily-ingest nice -n 10 python scripts/backfill_chunk_pages.py --dry-run --max-reports 200
+
+# Real run, detached (newest reports first; resumes from the saved cursor)
+sudo docker exec sightline-daily-ingest sh -c 'nohup nice -n 10 python scripts/backfill_chunk_pages.py --max-reports 3000 > /app/data/page_backfill.log 2>&1 &'
+```
+
+- Repeat the real run until `remaining` is 0 in the output. Reports counted as
+  `mismatch` keep NULL pages and stay listed by `--status`; they are not retried
+  automatically. Start it after the 03:00 UTC backup has finished.
+- A deploy stops the background process. Rerun the same command; it resumes from
+  the cursor, so nothing is processed twice.
+- `status` `failed` in the ledger means no PDF could be downloaded or the upstream
+  metadata request failed; the cursor is kept. `partial` means some downloads
+  failed; those reports are skipped in this pass (use `--from-start` to retry them,
+  which only re-examines reports that still have NULL pages).
+- Mismatches are logged by report id and reason only and left NULL.
+
 ## Daily ingest scheduling
 
 `daily_scheduler.sh` runs the ingest at 06:00 UTC and **catches up**: if the

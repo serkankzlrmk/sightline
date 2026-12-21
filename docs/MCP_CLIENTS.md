@@ -125,6 +125,11 @@ search, every indicator row — through curated read-only tools:
 `check_sitrep_citations` | deterministic citation audit of a draft |
 `verify_claims` | checks that the cited passage or report contains each figure in a claim (textual presence, deterministic) |
 
+Passages and figure checks carry `page_start` and `page_end`: the 1-based PDF page
+numbers from text extraction (the page a PDF viewer shows, which can differ from the
+printed page label). They are `null` for HTML text and for PDF reports ingested before
+the page backfill ran, so a client cites a page only when it is set.
+
 There is **no write, update, delete or raw-SQL path** anywhere in the connector:
 the database is opened read-only, so "see everything, change nothing, cite
 everything" is enforced by construction rather than by policy.

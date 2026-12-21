@@ -1032,3 +1032,31 @@ def test_verify_claims_oversized_first_item_is_still_served(app_with_figures, co
     assert payload["truncated"] is True
     assert payload["next_claim_index"] == 1
     assert "next_cursor" not in payload
+
+
+# ── Page ranges on passages, figures and bundle evidence ───────────────────
+
+
+def test_search_evidence_items_carry_page_keys(app_with_corpus):
+    item = _call(app_with_corpus, "search_evidence", {"query": "cholera"})["data"][0]
+    assert "page_start" in item and "page_end" in item
+    assert item["page_start"] is None or isinstance(item["page_start"], int)
+
+
+def test_page_range_is_described_on_passage_and_figure_tools():
+    import asyncio
+
+    from mcp_server.app import create_app
+
+    by_name = {t.name: t.description for t in asyncio.run(create_app().list_tools())}
+    for name in ("search_evidence", "get_report_passages", "verify_claims"):
+        assert "page_start" in by_name[name], name
+        assert "null" in by_name[name], name
+
+
+def test_bundle_evidence_passages_carry_page_keys(app_with_figures):
+    payload = _call(app_with_figures, "build_sitrep_bundle", {"country_iso3": "SDN", "sections": "coverage"})
+    passages = payload["data"][0]["evidence"]["coverage"]
+    assert passages
+    for passage in passages:
+        assert "page_start" in passage and "page_end" in passage

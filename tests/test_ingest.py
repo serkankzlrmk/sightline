@@ -153,6 +153,22 @@ class TestDatabaseManager:
         assert db.insert_report(metadata, chunks) is True
         assert db.insert_report(metadata, chunks) is False
 
+    def test_insert_stores_page_ranges_and_null_for_html(self, db):
+        import sqlite3
+
+        metadata = {"id": 31337, "title": "Paged", "date": {}, "source": [], "countries": [], "themes": []}
+        chunks = [
+            {"source_type": "pdf", "content": "PDF one", "page_start": 1, "page_end": 2},
+            {"source_type": "html", "content": "HTML text"},
+        ]
+        assert db.insert_report(metadata, chunks, has_pdf=True, has_content=True) is True
+        conn = sqlite3.connect(db.db_path)
+        rows = conn.execute(
+            "SELECT source_type, page_start, page_end FROM chunks WHERE report_id = 31337 ORDER BY chunk_index"
+        ).fetchall()
+        conn.close()
+        assert rows == [("pdf", 1, 2), ("html", None, None)]
+
     def test_report_has_pdf(self, db):
         metadata = {
             "id": 55555,

@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import sqlite3
+from bisect import bisect_right
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,11 +23,25 @@ logger = logging.getLogger(__name__)
 DEFAULT_DB_PATH = "reliefweb.db"
 CHUNK_SIZE = 800  # characters per chunk
 CHUNK_OVERLAP = 150  # overlap between consecutive chunks
+NORMALISE_NEWLINES_RE = re.compile(r"\n{3,}")
 
 
 # ============================================================================
 # DATABASE MANAGER
 # ============================================================================
+
+
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+    """Add a column to an existing table; no-op if it is already there."""
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column in columns:
+        return
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    except sqlite3.OperationalError as e:
+        # Another process may have added it between the check and the ALTER.
+        if "duplicate column name" not in str(e):
+            raise
 
 
 class DatabaseManager:
@@ -85,6 +100,8 @@ class DatabaseManager:
                 source_type   TEXT    NOT NULL,  -- 'pdf' | 'html'
                 content       TEXT    NOT NULL,
                 char_count    INTEGER,
+                page_start    INTEGER,  -- 1-based PDF page range; NULL for HTML
+                page_end      INTEGER,
                 FOREIGN KEY (report_id) REFERENCES reports(report_id),
                 UNIQUE (report_id, chunk_index)
             );
@@ -122,9 +139,9 @@ class DatabaseManager:
             CREATE INDEX IF NOT EXISTS idx_visual_units_report ON visual_units(report_id);
             CREATE INDEX IF NOT EXISTS idx_visual_units_type ON visual_units(visual_type);
         """)
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(reports)").fetchall()}
-        if "source_object_key" not in columns:
-            conn.execute("ALTER TABLE reports ADD COLUMN source_object_key TEXT")
+        _add_column_if_missing(conn, "reports", "source_object_key", "TEXT")
+        _add_column_if_missing(conn, "chunks", "page_start", "INTEGER")
+        _add_column_if_missing(conn, "chunks", "page_end", "INTEGER")
         conn.commit()
 
     # -------------------------------------------------------------------------
@@ -170,7 +187,8 @@ class DatabaseManager:
 
         Args:
             metadata: Parsed metadata.json dict
-            chunks: List of {"source_type": "pdf"|"html", "content": str}
+            chunks: List of {"source_type": "pdf"|"html", "content": str}, optionally
+                with "page_start" / "page_end" (1-based PDF pages; NULL when absent)
             has_pdf: Whether a PDF file was found
             has_content: Whether an HTML content file was found
             pdf_pages: Page count of the PDF
@@ -238,8 +256,9 @@ class DatabaseManager:
                     conn.execute(
                         """
                         INSERT OR IGNORE INTO chunks
-                            (report_id, chunk_index, source_type, content, char_count)
-                        VALUES (?, ?, ?, ?, ?)
+                            (report_id, chunk_index, source_type, content, char_count,
+                             page_start, page_end)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             report_id,
@@ -247,6 +266,8 @@ class DatabaseManager:
                             chunk["source_type"],
                             chunk["content"],
                             len(chunk["content"]),
+                            chunk.get("page_start"),
+                            chunk.get("page_end"),
                         ),
                     )
         finally:
@@ -352,10 +373,13 @@ class DatabaseManager:
 # ============================================================================
 
 
-def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
+def chunk_spans(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[tuple[str, int, int]]:
     """
-    Split text into overlapping chunks for RAG embedding.
-    Tries to break at sentence/paragraph boundaries when possible.
+    Split text into overlapping chunks, returning each chunk with its offsets.
+
+    Returns (chunk, start, end) where text[start:end] of the normalised text
+    equals chunk (end exclusive). Tries to break at sentence/paragraph
+    boundaries when possible.
     """
     text = text.strip()
     if not text:
@@ -364,7 +388,7 @@ def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVE
     # Normalize whitespace
     text = re.sub(r"\n{3,}", "\n\n", text)
 
-    chunks = []
+    spans = []
     start = 0
     while start < len(text):
         end = start + chunk_size
@@ -377,13 +401,62 @@ def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVE
                     end = boundary + len(sep)
                     break
 
-        chunk = text[start:end].strip()
+        segment = text[start:end]
+        chunk = segment.strip()
         if chunk:
-            chunks.append(chunk)
+            lead = len(segment) - len(segment.lstrip())
+            trail = len(segment) - len(segment.rstrip())
+            spans.append((chunk, start + lead, end - trail))
 
         start = end - overlap
 
-    return chunks
+    return spans
+
+
+def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
+    """
+    Split text into overlapping chunks for RAG embedding.
+    Tries to break at sentence/paragraph boundaries when possible.
+    """
+    return [chunk for chunk, _, _ in chunk_spans(text, chunk_size, overlap)]
+
+
+def chunk_pdf_pages(
+    pages: list[tuple[int, str]], chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP
+) -> list[dict]:
+    """
+    Chunk PDF pages and record the 1-based physical page range of each chunk.
+
+    The chunk texts are identical to chunk_text() of the pages joined by blank
+    lines, so this is a drop-in replacement for the text-only path.
+    Each returned dict has "text", "page_start" and "page_end".
+    Pages with no text are skipped but keep their own page numbers.
+    """
+    segments = []
+    for number, page_text in pages:
+        cleaned = NORMALISE_NEWLINES_RE.sub("\n\n", page_text.strip())
+        if cleaned:
+            segments.append((number, cleaned))
+
+    text = "\n\n".join(cleaned for _, cleaned in segments)
+    starts = []
+    position = 0
+    for _, cleaned in segments:
+        starts.append(position)
+        position += len(cleaned) + 2  # the "\n\n" separator
+
+    pieces = []
+    for chunk, start, end in chunk_spans(text, chunk_size, overlap):
+        first = bisect_right(starts, start) - 1
+        last = bisect_right(starts, end - 1) - 1
+        pieces.append(
+            {
+                "text": chunk,
+                "page_start": segments[first][0],
+                "page_end": segments[last][0],
+            }
+        )
+    return pieces
 
 
 def build_chunk_with_header(raw_chunk: str, metadata: dict, source_type: str) -> str:
@@ -421,24 +494,43 @@ def build_chunk_with_header(raw_chunk: str, metadata: dict, source_type: str) ->
 # ============================================================================
 
 
+def read_pdf_pages(source) -> tuple[list[tuple[int, str]], int]:
+    """
+    Read a PDF with pypdf and return ([(page_number, text), ...], page_count).
+
+    page_number is the 1-based physical page index. Pages without text are
+    kept in the list with an empty string. Raises on any reader error.
+    """
+    from pypdf import PdfReader
+
+    reader = PdfReader(source)
+    pages = []
+    for number, page in enumerate(reader.pages, 1):
+        page_text = page.extract_text()
+        if page_text:
+            pages.append((number, page_text.strip()))
+    return pages, len(reader.pages)
+
+
+def extract_pdf_pages(source) -> tuple[list[tuple[int, str]], int]:
+    """
+    Extract per-page text from a PDF path or binary file object.
+    Returns ([(page_number, text), ...], page_count), or ([], 0) on any failure.
+    """
+    try:
+        return read_pdf_pages(source)
+    except Exception as e:
+        logger.warning(f"PDF text extraction failed for {source}: {e}")
+        return [], 0
+
+
 def extract_pdf_text(pdf_path: str) -> tuple[str, int]:
     """
     Extract text from a PDF file using PyPDF2.
     Returns (text, page_count).
     """
-    try:
-        from pypdf import PdfReader
-
-        reader = PdfReader(pdf_path)
-        pages = []
-        for page in reader.pages:
-            t = page.extract_text()
-            if t:
-                pages.append(t.strip())
-        return "\n\n".join(pages), len(reader.pages)
-    except Exception as e:
-        logger.warning(f"PDF text extraction failed for {pdf_path}: {e}")
-        return "", 0
+    pages, page_count = extract_pdf_pages(pdf_path)
+    return "\n\n".join(text for _, text in pages), page_count
 
 
 def get_db(db_path: str = DEFAULT_DB_PATH) -> DatabaseManager:

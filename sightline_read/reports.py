@@ -14,7 +14,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sightline_read.corpus import CHUNK_HEADER_RE, _fts_stages, _json_list, connect
+from sightline_read.corpus import CHUNK_HEADER_RE, _fts_stages, _json_list, connect, page_columns_sql
 from sightline_read.corpus import country_variants as _country_variants
 from sightline_read.response import citation, sanitize_passage
 
@@ -210,6 +210,8 @@ def _passage(row: sqlite3.Row, url: str, *, matched: bool | None = None) -> dict
         "content": content[:MAX_PASSAGE_CHARS],
         "char_count": min(len(content), MAX_PASSAGE_CHARS),
         "url": url,
+        "page_start": row["page_start"],
+        "page_end": row["page_end"],
     }
     if len(content) > MAX_PASSAGE_CHARS:
         item["content_truncated"] = True
@@ -253,7 +255,10 @@ def report_passages(
         header.pop("chunks", None)
         header["total_chunks"] = total
         url = header["url"]
-        select = "SELECT id AS chunk_id, report_id, chunk_index, source_type, content FROM chunks WHERE report_id = ?"
+        select = (
+            "SELECT id AS chunk_id, report_id, chunk_index, source_type, content, "
+            f"{page_columns_sql(conn)} FROM chunks WHERE report_id = ?"
+        )
         query = (query or "").strip()[:_QUERY_MAX_CHARS]
 
         if not query:

@@ -299,6 +299,7 @@ def _chunk_row(conn: sqlite3.Connection, chunk_id: int, cache: dict) -> dict | N
     if key not in cache:
         row = conn.execute(
             "SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.source_type, c.content, "
+            f"{corpus.page_columns_sql(conn, 'c')}, "
             "r.url, r.title, r.date FROM chunks c JOIN reports r ON r.report_id = c.report_id "
             "WHERE c.id = ? AND r.url LIKE 'http%'",
             (chunk_id,),
@@ -335,7 +336,8 @@ def _report_chunks(conn: sqlite3.Connection, report_id: int, cache: dict) -> lis
     key = ("chunks", report_id)
     if key not in cache:
         rows = conn.execute(
-            "SELECT id AS chunk_id, chunk_index, source_type, content FROM chunks "
+            "SELECT id AS chunk_id, chunk_index, source_type, content, "
+            f"{corpus.page_columns_sql(conn)} FROM chunks "
             "WHERE report_id = ? ORDER BY chunk_index LIMIT ?",
             (report_id, MAX_REPORT_CHUNKS + 1),
         ).fetchall()
@@ -372,7 +374,8 @@ def _resolve_citation(conn: sqlite3.Connection, claim: dict, cache: dict) -> tup
         if report_id is not None and report_id != row["report_id"]:
             return None, [], "chunk_id does not belong to report_id"
         neighbours = conn.execute(
-            "SELECT id AS chunk_id, chunk_index, source_type, content FROM chunks "
+            "SELECT id AS chunk_id, chunk_index, source_type, content, "
+            f"{corpus.page_columns_sql(conn)} FROM chunks "
             "WHERE report_id = ? AND chunk_index IN (?, ?) AND source_type = ?",
             (row["report_id"], row["chunk_index"] - 1, row["chunk_index"] + 1, row["source_type"]),
         ).fetchall()
@@ -380,7 +383,10 @@ def _resolve_citation(conn: sqlite3.Connection, claim: dict, cache: dict) -> tup
             [row, *(dict(n) for n in neighbours)],
             key=lambda candidate: candidate["chunk_index"],
         )
-        return _citation("chunk_id", row, chunk_id=row["chunk_id"]), candidates, ""
+        citation = _citation("chunk_id", row, chunk_id=row["chunk_id"])
+        citation["page_start"] = row["page_start"]
+        citation["page_end"] = row["page_end"]
+        return citation, candidates, ""
 
     if url is not None:
         node_id = reliefweb_node_id(url)
@@ -435,6 +441,8 @@ def _prepare(candidate: dict, cache: dict) -> dict:
         cache[key] = {
             "chunk_id": candidate["chunk_id"],
             "chunk_index": candidate["chunk_index"],
+            "page_start": candidate["page_start"],
+            "page_end": candidate["page_end"],
             "text": text,
             "mentions": mentions,
             "values": [value for value, _ in readings],
@@ -633,6 +641,8 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
                 match=kind,
                 chunk_id=passage["chunk_id"],
                 chunk_index=passage["chunk_index"],
+                page_start=passage["page_start"],
+                page_end=passage["page_end"],
                 excerpt=_excerpt(passage["text"], found.start, found.end),
             )
             if chunk_mode:

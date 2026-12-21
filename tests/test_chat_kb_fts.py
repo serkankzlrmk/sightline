@@ -99,3 +99,14 @@ def test_index_status_is_cached_between_searches(kb_db, monkeypatch):
     monkeypatch.setenv("CORPUS_INDEX_STATUS_TTL_S", "0")
     corpus.search("cholera")
     assert calls["n"] == 2
+
+
+def test_fts_text_results_carry_page_range_keys(kb_db, monkeypatch):
+    monkeypatch.setattr(reliefweb, "_kb_visual_hits", lambda *a, **k: [])
+    out = _call(query="cholera", country="Sudan", n_results=10)
+    data = out.get("data", out)
+    results = data.get("text_results") or []
+    assert results
+    for result in results:
+        assert "page_start" in result and "page_end" in result
+        assert result["page_start"] is None and result["page_end"] is None

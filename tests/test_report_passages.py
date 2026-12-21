@@ -292,3 +292,40 @@ def test_sanitize_passage_removes_html_data_urls_and_handles_none():
 
 def test_chunk_overlap_constant_matches_ingest_pipeline():
     assert CHUNK_OVERLAP_CHARS == CHUNK_OVERLAP
+
+
+# ── Page ranges (chunks.page_start / page_end) ─────────────────────────────
+
+
+def test_passages_carry_null_pages_on_legacy_schema(corpus_db):
+    """The legacy fixture has no page columns: the keys are still present, with null values."""
+    result = report_passages(7)
+    assert result is not None
+    for item in result["items"]:
+        assert "page_start" in item and "page_end" in item
+        assert item["page_start"] is None and item["page_end"] is None
+
+
+@pytest.fixture()
+def paged_corpus_db(corpus_db):
+    conn = sqlite3.connect(corpus_db)
+    conn.execute("ALTER TABLE chunks ADD COLUMN page_start INTEGER")
+    conn.execute("ALTER TABLE chunks ADD COLUMN page_end INTEGER")
+    conn.execute("UPDATE chunks SET page_start = 3, page_end = 4 WHERE report_id = 7 AND chunk_index = 6")
+    conn.commit()
+    conn.close()
+    return corpus_db
+
+
+def test_sequential_passages_carry_the_page_range_of_pdf_chunks(paged_corpus_db):
+    result = report_passages(7)
+    by_index = {item["chunk_index"]: item for item in result["items"]}
+    assert (by_index[6]["page_start"], by_index[6]["page_end"]) == (3, 4)
+    assert by_index[0]["page_start"] is None and by_index[0]["page_end"] is None
+
+
+def test_query_hit_carries_its_page_range(paged_corpus_db):
+    result = report_passages(7, query="famine")
+    hit = next(item for item in result["items"] if item["matched"])
+    assert hit["chunk_index"] == 6
+    assert (hit["page_start"], hit["page_end"]) == (3, 4)

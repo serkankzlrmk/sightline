@@ -23,8 +23,10 @@ from .db_manager import (
     DEFAULT_DB_PATH,
     DatabaseManager,
     build_chunk_with_header,
+    chunk_pdf_pages,
     chunk_text,
-    extract_pdf_text,
+    extract_pdf_pages,
+    read_pdf_pages,
 )
 from .reliefweb_config import (
     API_TIMEOUT_LONG,
@@ -162,12 +164,19 @@ def auto_ingest(
     # PDF chunks
     if pdf_files:
         try:
-            pdf_text, pdf_pages = extract_pdf_text(str(pdf_files[0]))
-            if pdf_text.strip():
+            pdf_page_texts, pdf_pages = extract_pdf_pages(str(pdf_files[0]))
+            if any(text for _, text in pdf_page_texts):
                 has_pdf = True
-                for raw in chunk_text(pdf_text, CHUNK_SIZE, CHUNK_OVERLAP):
-                    enriched = build_chunk_with_header(raw, metadata, "pdf")
-                    chunks.append({"source_type": "pdf", "content": enriched})
+                for piece in chunk_pdf_pages(pdf_page_texts, CHUNK_SIZE, CHUNK_OVERLAP):
+                    enriched = build_chunk_with_header(piece["text"], metadata, "pdf")
+                    chunks.append(
+                        {
+                            "source_type": "pdf",
+                            "content": enriched,
+                            "page_start": piece["page_start"],
+                            "page_end": piece["page_end"],
+                        }
+                    )
         except Exception as e:
             logger.warning(f"PDF processing failed for report {metadata.get('id', '?')}: {e}")
 
@@ -307,13 +316,7 @@ def ingest_from_api(
             logger.warning(f"HTML content processing failed for {report_id}: {e}")
 
     # ── 4. Process PDF in memory (download to RAM, not disk) ──────
-    files = fields.get("file", [])
-    pdf_file = None
-    for file_item in files:
-        mt = file_item.get("mimetype") or file_item.get("mime_type", "")
-        if mt.lower() == "application/pdf":
-            pdf_file = file_item
-            break
+    pdf_file = select_pdf_file(fields.get("file", []))
 
     if pdf_file:
         try:
@@ -333,13 +336,20 @@ def ingest_from_api(
                 # Extract text from in-memory PDF bytes
                 pdf_bytes = pdf_resp.content
                 source_object_key = _archive_pdf_to_r2(report_id, pdf_bytes)
-                pdf_text, pdf_pages = _extract_pdf_from_bytes(pdf_bytes)
+                pdf_page_texts, pdf_pages = _extract_pdf_pages_from_bytes(pdf_bytes)
 
-                if pdf_text.strip():
+                if any(text for _, text in pdf_page_texts):
                     has_pdf = True
-                    for raw in chunk_text(pdf_text, CHUNK_SIZE, CHUNK_OVERLAP):
-                        enriched = build_chunk_with_header(raw, metadata, "pdf")
-                        chunks.append({"source_type": "pdf", "content": enriched})
+                    for piece in chunk_pdf_pages(pdf_page_texts, CHUNK_SIZE, CHUNK_OVERLAP):
+                        enriched = build_chunk_with_header(piece["text"], metadata, "pdf")
+                        chunks.append(
+                            {
+                                "source_type": "pdf",
+                                "content": enriched,
+                                "page_start": piece["page_start"],
+                                "page_end": piece["page_end"],
+                            }
+                        )
                 else:
                     logger.info(f"PDF for report {report_id} had no extractable text")
         except Exception as e:
@@ -406,45 +416,56 @@ def ingest_from_api(
     }
 
 
-def _extract_pdf_from_bytes(pdf_bytes: bytes) -> tuple:
+def select_pdf_file(files: list[dict]) -> dict | None:
+    """Return the first ReliefWeb file entry whose mimetype is application/pdf."""
+    for file_item in files:
+        mt = file_item.get("mimetype") or file_item.get("mime_type", "")
+        if mt.lower() == "application/pdf":
+            return file_item
+    return None
+
+
+def _extract_pdf_pages_from_bytes(pdf_bytes: bytes) -> tuple[list[tuple[int, str]], int]:
     """
-    Extract text from PDF bytes in memory (no disk I/O).
+    Extract per-page text from PDF bytes in memory (no disk I/O).
 
     Falls back to writing to a temporary file only if pypdf
     cannot read from BytesIO (rare edge case with some PDFs).
 
     Returns:
-        (text: str, page_count: int)
+        ([(page_number, text), ...], page_count)
     """
     try:
-        from pypdf import PdfReader
-
-        # Try BytesIO first (no disk write)
-        reader = PdfReader(io.BytesIO(pdf_bytes))
-        pages = []
-        for page in reader.pages:
-            t = page.extract_text()
-            if t:
-                pages.append(t.strip())
-        return "\n\n".join(pages), len(reader.pages)
+        return read_pdf_pages(io.BytesIO(pdf_bytes))
     except Exception as e:
         logger.warning(f"BytesIO PDF extraction failed, trying temp file: {e}")
-        # Fallback: write to temp file, extract, delete
-        import tempfile
 
-        try:
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-                tmp.write(pdf_bytes)
-                tmp_path = tmp.name
-            result_text, result_pages = extract_pdf_text(tmp_path)
-            return result_text, result_pages
-        except Exception as e2:
-            logger.error(f"Temp file PDF extraction also failed: {e2}")
-            return "", 0
-        finally:
+    # Fallback: write to temp file, extract, delete
+    import tempfile
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(pdf_bytes)
+            tmp_path = tmp.name
+        return extract_pdf_pages(tmp_path)
+    except Exception as e2:
+        logger.error(f"Temp file PDF extraction also failed: {e2}")
+        return [], 0
+    finally:
+        if tmp_path:
             try:
-                import os
-
                 os.unlink(tmp_path)
             except Exception as e:
                 logger.debug(f"Could not delete temp file {tmp_path}: {e}")
+
+
+def _extract_pdf_from_bytes(pdf_bytes: bytes) -> tuple:
+    """
+    Extract text from PDF bytes in memory (no disk I/O).
+
+    Returns:
+        (text: str, page_count: int)
+    """
+    pages, page_count = _extract_pdf_pages_from_bytes(pdf_bytes)
+    return "\n\n".join(text for _, text in pages), page_count

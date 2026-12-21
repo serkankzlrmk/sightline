@@ -717,3 +717,46 @@ def test_series_falls_back_for_legacy_rows(indicator_store):
     assert pt["source_url"] == "https://fts.unocha.org/"
     assert pt["reference_period"] == {"start": "2026-12-31", "end": "2026-12-31"}
     assert pt["fetched_at"]  # falls back to ingested_at
+
+
+# ── Page ranges (chunks.page_start / page_end) ─────────────────────────────
+
+
+def test_search_items_have_null_pages_on_legacy_schema(corpus_db):
+    items = corpus.search("cholera")["items"]
+    assert items
+    assert all("page_start" in item and item["page_start"] is None for item in items)
+    assert all("page_end" in item and item["page_end"] is None for item in items)
+
+
+@pytest.mark.parametrize("with_fts", [True, False])
+def test_search_items_carry_page_range_when_columns_exist(tmp_path, monkeypatch, with_fts):
+    path = tmp_path / "reliefweb.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    conn.execute(
+        "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,language,"
+        "has_pdf,has_content,pdf_pages,total_chunks,ingested_at) VALUES "
+        "(1,'Sudan annex','2026-11-20','OCHA','https://rw.test/1','[\"Sudan\"]','[]','PDF','English',1,1,0,1,"
+        "'2026-11-21T06:10:00')"
+    )
+    conn.execute("ALTER TABLE chunks ADD COLUMN page_start INTEGER")
+    conn.execute("ALTER TABLE chunks ADD COLUMN page_end INTEGER")
+    conn.execute(
+        "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count, page_start, page_end) "
+        "VALUES (1, 0, 'pdf', '[REPORT: Sudan annex | SOURCE: OCHA | DATE: 2026-11-20 | TYPE: PDF]\n"
+        "Cholera deaths rose sharply in July.', 60, 5, 6)"
+    )
+    conn.commit()
+    if with_fts:
+        corpus.rebuild(conn)
+    conn.close()
+    monkeypatch.setenv("MCP_CORPUS_DB_PATH", str(path))
+    corpus.configure(str(path))
+    try:
+        result = corpus.search("cholera")
+    finally:
+        corpus.configure("")
+    assert result["mode"] == ("fts" if with_fts else "like")
+    item = result["items"][0]
+    assert (item["page_start"], item["page_end"]) == (5, 6)

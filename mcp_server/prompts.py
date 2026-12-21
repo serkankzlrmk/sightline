@@ -37,7 +37,7 @@ Then write the report using the Sightline SITREP format:
 - Sections: situation overview, key figures, needs by sector, response and access, operational signals, sources.
 - Cite every factual claim inline as [[n]](url) using the URLs returned by the tools.
   `check_sitrep_citations` must pass (>=80) — uncited numbers are a defect, not a preference.
-- Cite by the chunk_id or url returned by the tools so `verify_claims` can check each figure.
+- Cite by the chunk_id or url returned by the tools so `verify_claims` can check each figure. When a passage carries page_start, add the page (p. N, or pp. N-M when page_end differs).
 - Numbers must come from tier_1_core indicator rows; include the as_of date.
 - Put tier_3_telemetry (early-warning/news) ONLY in "Operational signals", labelled
   "awaiting field verification", never in the key figures.
