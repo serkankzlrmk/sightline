@@ -1,27 +1,50 @@
 # Tool Inventory
 
-Sightline defines 46 native tools and 28 MCP tools. The default deployment activates
-**60 tools** (40 native + 20 MCP); availability depends on environment keys and feature
-flags. Admin check: `GET /api/agent/capabilities` with a Bearer token, or Admin >
-Observability > Tool Usage.
+The chat agent binds **31 native tools by default** for free and premium users (30 for free,
+which have no `sql_query`), and 36 for admins, who also get the five ingest/convert tools.
+Optional keyed sources (ACLED, UNHCR API, FIRMS, GIEWS) and MCP servers add more when they
+are configured. The public MCP server has its own 20 read-only tools, all answered from
+Sightline's stores (see `docs/MCP_ONBOARDING.md`). Admin check: `GET /api/agent/capabilities`
+with a Bearer token, or Admin > Observability > Tool Usage.
+
+Several chat tools are composites (`reliefweb_api/composite_tools.py`): they call the
+per-source tools internally, so each source keeps its local-first path, live fallback and
+provenance. The per-source tools stay importable and keep their names in `LOCAL_FIRST_TOOLS`.
 
 ## Native tools
 
-| Group | Count | Requirement | Purpose |
+| Group | Tool | Source | Notes |
 |---|---|---|---|
-| ReliefWeb | 11 | `RELIEFWEB_APPNAME` | `search_sitreps`, `search_knowledge_base`, `get_report` (summary, full text or PDF, by id or URL), `search_disasters` (by status or date range), `get_recent_updates` (headlines, analysis, summary), `search_sources`; plus 5 admin-only ingest/convert tools |
-| HDX | 5 | `HDX_APP_IDENTIFIER` | Country overview, data availability, IPC phases, conflict events, WFP food prices |
-| Displacement and funding | 2 | any of HDX, UNHCR, IDMC, FTS | `get_displacement` (HDX/IOM DTM, IDMC, UNHCR) and `get_funding` (HDX appeals, OCHA FTS plans), each source returned separately |
-| NewsAPI | 2 | `NEWS_API_KEY` | News search, headlines |
-| GDACS | 2 | none | Rapid-onset disaster alerts and event details |
-| Weather | 3 | none | Forecast, geocoding, air quality |
-| World Bank | 2 | none | Development indicators and country profiles |
-| ACLED | 2 | `ACLED_EMAIL`+`ACLED_PASSWORD` or `ACLED_API_KEY` | Conflict event counts and searches |
-| OSM/Overpass | 1 | none | Nearby infrastructure (hospitals, shelters, water points) |
-| GIEWS | 2 | `GIEWS_ENABLED=true` | Food prices and crop forecasts (disabled until schema is verified) |
-| UNHCR | 3 | `UNHCR_API_KEY` | Refugee population, demographics, nowcast |
-| FIRMS | 1 | `FIRMS_MAP_KEY` | Active fire detections |
-| SQL | 1 | local DB | Read-only database analytics (premium/admin) |
+| ReliefWeb | `search_sitreps` | live | Report search with country, theme, source, date filters |
+| ReliefWeb | `search_knowledge_base` | local (FTS5) | Full-text search over the ingested corpus; `CHAT_KB_BACKEND=chroma` reverts |
+| ReliefWeb | `get_report` | local corpus / live | One report by id or URL; `detail` = summary, full, pdf |
+| ReliefWeb | `search_disasters` | live | By status, or by `start_date` / `end_date` |
+| ReliefWeb | `get_recent_updates` | live | `kind` = headlines, analysis, summary |
+| ReliefWeb | `search_sources` | live | Organisation lookup |
+| ReliefWeb | `ingest_report_from_api`, `ingest_reports_batch`, `convert_report_to_markdown`, `convert_report_to_json`, `convert_reports_batch` | live, writes | Admin only |
+| Displacement and funding | `get_displacement` | local first | HDX/IOM DTM and IDMC IDPs; HDX and UNHCR refugees; `kind`, `detail`, `year` |
+| Displacement and funding | `get_funding` | local first | HDX appeal funding and OCHA FTS plans for a year |
+| HDX | `hdx_get_country_overview`, `hdx_get_data_availability` | live | Needs `HDX_APP_IDENTIFIER` |
+| HDX | `hdx_get_ipc_phases` | local first | IPC phase 3+ population |
+| HDX | `hdx_get_conflict_events` | live | ACLED data via HDX |
+| HDX | `hdx_get_wfp_food_prices` | local first | WFP market prices (`WFP_LOCAL_MAX_AGE_DAYS`) |
+| Indicators | `query_indicators`, `indicator_availability` | local | Tiered indicator store |
+| GDACS | `gdacs_get_alerts` | local first | Hourly hazard store; `event_id` returns one alert's detail (live) |
+| Natural events | `eonet_events` | local first | NASA EONET via the hazard store |
+| IFRC | `ifrc_appeals` | live | Emergency appeals |
+| News | `news_search`, `news_headlines` | live | Needs `NEWS_API_KEY` |
+| Weather | `weather_get_forecast`, `weather_get_air_quality` | live | Place names are geocoded automatically |
+| World Bank | `worldbank_country_profile` | live | `indicator_code` returns one indicator |
+| IMF | `imf_indicator` | live | Macro series |
+| WHO | `who_health_indicator` | live | Health indicators |
+| FX | `fx_convert` | live | ECB rates via Frankfurter; amount 1 = the rate |
+| OSM | `osm_query_nearby` | live | Nearby infrastructure |
+| Skills | `list_humanitarian_skills`, `load_humanitarian_skill`, `check_humanitarian_ethics` | local | Methodology and Do No Harm check |
+| SQL | `sql_query` | local | Premium and admin only |
+
+Optional, when configured: ACLED (2 tools, `ACLED_EMAIL`+`ACLED_PASSWORD` or `ACLED_API_KEY`),
+UNHCR API (3 tools, `UNHCR_API_KEY`), FIRMS (1 tool, `FIRMS_MAP_KEY`), GIEWS (2 tools,
+`GIEWS_ENABLED=true`).
 
 ## MCP tools
 
@@ -56,7 +79,7 @@ the per-source names.
 - `gdacs_get_alerts` and `eonet_events` read active events from the hourly hazard store
   (`live_hazards`) and serve them while the feed's last successful check is within its hard
   max age (24 h); an empty result from a fresh store is a valid "no active events" answer.
-  `gdacs_get_event_detail` stays live.
+  An alert's detail (`gdacs_get_alerts` with `event_id`) stays live.
 
 - The three HDX tools accept `detail=true` to force the live path when you need the
   per-location breakdown. Local answers carry country totals only.

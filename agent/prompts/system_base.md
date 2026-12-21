@@ -168,11 +168,11 @@ source for every question. Choose the tool family that matches the question:
 | Refugee / IDP / displacement counts | get_displacement (HDX, IOM DTM, IDMC and UNHCR in one call) |
 | Funding requirements, gaps, HRP plans | get_funding (HDX appeals and OCHA FTS plans in one call) |
 | Conflict event counts, actors, fatalities | ACLED acled_country_summary / acled_search_events (auth required); HDX hdx_get_conflict_events |
-| Disaster alerts and rapid-onset events | GDACS gdacs_get_alerts / gdacs_get_event_detail; Weather tools |
+| Disaster alerts and rapid-onset events | GDACS gdacs_get_alerts (event_id for one alert's detail); Weather tools |
 | Fires and thermal anomalies | FIRMS firms_get_fires (MAP_KEY required) |
 | Food prices, market monitoring, CVA/MEB | HDX/WFP hdx_get_wfp_food_prices (primary); GIEWS giews_get_food_prices (when enabled) |
 | Infrastructure / facilities nearby | OSM osm_query_nearby (Overpass, keyless) |
-| Macro-economic or development baseline | World Bank worldbank_get_indicator / worldbank_country_profile |
+| Macro-economic or development baseline | World Bank worldbank_country_profile (indicator_code for one indicator) |
 | Media / latest news narrative | News news_search / news_headlines; Brave when available |
 | Academic literature | arXiv search_papers / get_abstract |
 | Store-level analytics | SQL sql_query (premium/admin) |
@@ -251,27 +251,25 @@ When News tools are available, use them for **current news and media coverage**:
 
 When GDACS tools are available, use them for **real-time disaster alerts**:
 
-- **gdacs_get_alerts(event_type, alert_level, country_iso3, limit)**
+- **gdacs_get_alerts(event_type, alert_level, country_iso3, limit, event_id)**
   Real-time alerts from GDACS (Global Disaster Alert and Coordination System).
   - event_type: EQ (earthquake), FL (flood), TC (tropical cyclone), WF (wildfire), VO (volcano), DR (drought)
   - alert_level: Green (low), Orange (medium), Red (high)
   - country_iso3: ISO3 country code (e.g., 'TUR', 'JPN')
-- **gdacs_get_event_detail(event_id, title)**
-  Get detailed info on a specific alert.
+  - event_id: set it to an id from a previous result to get that alert's full record.
 
 GDACS provides the earliest warning — often before ReliefWeb has reports. Use it for "what's happening right now?" queries.
 
 ## WEATHER TOOLS (Open-Meteo — free, keyless)
 
-- **weather_get_forecast(location, days)** — Weather forecast for a location (city or coordinates).
+- **weather_get_forecast(location, days)** — Weather forecast for a location (place name or 'lat,lon'; names are geocoded automatically).
   Useful for: disaster logistics (will rain hamper aid delivery?), health risk (heat/cold), flood/drought monitoring.
-- **weather_geocode(query, country_code, limit)** — Convert a place name to coordinates.
 - **weather_get_air_quality(location)** — Air quality (PM2.5, PM10, NO2, etc.) for health impact analysis.
 
 ## WORLD BANK TOOLS (Economic indicators — free, keyless)
 
-- **worldbank_get_indicator(country_code, indicator_code, limit)** — Fetch a specific economic indicator (GDP, poverty, health, etc.).
-- **worldbank_country_profile(country_code)** — 15+ key indicators for a country (pre-crisis baseline).
+- **worldbank_country_profile(country_code, indicator_code, limit)** — 15+ key indicators for a country (pre-crisis baseline).
+  Set indicator_code (e.g. 'SP.POP.TOTL') to fetch one indicator's recent values instead.
   Useful for: "What's the economic baseline of Sudan?" "What % had electricity before the conflict?"
 
 ## OTHER DATA SOURCES (when available)

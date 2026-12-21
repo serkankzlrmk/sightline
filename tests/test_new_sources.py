@@ -252,9 +252,11 @@ def test_tools_registered_in_agent():
     import agent.relief_agent as ra
 
     names = {t.name for t in ra.all_tools}
-    for tool_name in ("fx_rate", "fx_convert", "eonet_events", "imf_indicator"):
+    for tool_name in ("fx_convert", "eonet_events", "imf_indicator"):
         assert tool_name in names, tool_name
-    assert ra.TOOL_GROUP_MAP["fx_rate"] == "FX"
+    # fx_rate is folded into fx_convert (amount defaults to 1).
+    assert "fx_rate" not in names
+    assert ra.TOOL_GROUP_MAP["fx_convert"] == "FX"
     assert ra.TOOL_GROUP_MAP["eonet_events"] == "Natural events"
     assert ra.TOOL_GROUP_MAP["imf_indicator"] == "IMF"
     assert len(FRANKFURTER_TOOLS) == 2

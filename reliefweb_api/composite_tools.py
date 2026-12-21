@@ -65,8 +65,18 @@ REPLACED_TOOLS = frozenset(
         "parse_reliefweb_url",
         *_UPDATE_KINDS.values(),
         *_DISASTER_TOOLS,
+        "gdacs_get_alerts",
+        "gdacs_get_event_detail",
+        "worldbank_country_profile",
+        "worldbank_get_indicator",
+        "fx_rate",
+        "fx_convert",
     }
 )
+
+#: Tools removed from the agent's tool set without a replacement:
+#: weather_get_forecast and weather_get_air_quality already geocode place names.
+DROPPED_TOOLS = frozenset({"weather_geocode"})
 
 _KINDS = ("all", "idps", "refugees")
 
@@ -176,6 +186,80 @@ def build_composite_tools(available: dict[str, BaseTool]) -> list[BaseTool]:
             )
         )
     tools.extend(_reliefweb_composites(available))
+    tools.extend(_fold_composites(available))
+    return tools
+
+
+def _fold_composites(available: dict[str, BaseTool]) -> list[BaseTool]:
+    """Small folds: a tool takes one more optional input instead of a sibling tool."""
+    tools: list[BaseTool] = []
+
+    alerts, detail = available.get("gdacs_get_alerts"), available.get("gdacs_get_event_detail")
+    if alerts is not None:
+
+        def gdacs_get_alerts(
+            event_type: str = "", alert_level: str = "", country_iso3: str = "", limit: int = 20, event_id: str = ""
+        ) -> str:
+            if event_id and detail is not None:
+                return _invoke(detail, {"event_id": str(event_id)})
+            return _invoke(
+                alerts,
+                {"event_type": event_type, "alert_level": alert_level, "country_iso3": country_iso3, "limit": limit},
+            )
+
+        tools.append(
+            StructuredTool.from_function(
+                func=gdacs_get_alerts,
+                name="gdacs_get_alerts",
+                description=(alerts.description or "").rstrip()
+                + "\n    event_id: GDACS event id from a previous result; when set, returns that alert's full "
+                "record (description, coordinates, population affected, severity) instead of a list.",
+            )
+        )
+
+    profile, indicator = available.get("worldbank_country_profile"), available.get("worldbank_get_indicator")
+    if profile is not None:
+
+        def worldbank_country_profile(country_code: str, indicator_code: str = "", limit: int = 5) -> str:
+            if indicator_code and indicator is not None:
+                return _invoke(
+                    indicator, {"country_code": country_code, "indicator_code": indicator_code, "limit": limit}
+                )
+            return _invoke(profile, {"country_code": country_code})
+
+        tools.append(
+            StructuredTool.from_function(
+                func=worldbank_country_profile,
+                name="worldbank_country_profile",
+                description=(profile.description or "").rstrip()
+                + "\n\n    indicator_code: optional World Bank indicator code (e.g. 'SP.POP.TOTL', "
+                "'NY.GDP.PCAP.CD'); when set, returns that indicator's recent values instead of the profile.\n"
+                "    limit: number of years for indicator_code (default 5).",
+            )
+        )
+
+    convert = available.get("fx_convert")
+    if convert is not None:
+
+        def fx_convert(base: str, quote: str, amount: float = 1.0) -> str:
+            return _invoke(convert, {"amount": amount, "base": base, "quote": quote})
+
+        tools.append(
+            StructuredTool.from_function(
+                func=fx_convert,
+                name="fx_convert",
+                description=(
+                    "Convert an amount between currencies using the current ECB reference rate (Frankfurter). "
+                    "With amount 1 (default) the result is the exchange rate itself. Use for cash-transfer, "
+                    "budget and procurement figures quoted in another currency; report the rate date and flag "
+                    "the value as an estimate that treasury rates may differ from.\n\n"
+                    "Args:\n"
+                    "    base: source currency, ISO-4217 code, e.g. 'USD'.\n"
+                    "    quote: target currency, ISO-4217 code, e.g. 'SDG'.\n"
+                    "    amount: amount in the base currency (default 1)."
+                ),
+            )
+        )
     return tools
 
 
@@ -312,38 +396,43 @@ def _reliefweb_composites(available: dict[str, BaseTool]) -> list[BaseTool]:
     return tools
 
 
+#: Group label each composite joins (labels are "<count> <name>").
+_COMPOSITE_GROUP = {
+    "get_displacement": "Displacement and funding",
+    "get_funding": "Displacement and funding",
+    "get_report": "ReliefWeb",
+    "get_recent_updates": "ReliefWeb",
+    "search_disasters": "ReliefWeb",
+    "gdacs_get_alerts": "GDACS",
+    "worldbank_country_profile": "WorldBank",
+    "fx_convert": "FX",
+}
+
+
 def consolidate(groups: list[list], labels: list[str]) -> tuple[list[list], list[str]]:
     """Swap the replaced tools in ``groups`` for the composites built from them.
 
-    Returns new (groups, labels); empty groups are dropped and labels keep the
-    "<count> <name>" form the agent uses for logging and tool group mapping.
+    Each composite joins the group named in ``_COMPOSITE_GROUP`` (created when
+    missing). Returns new (groups, labels); empty groups are dropped and labels
+    keep the "<count> <name>" form the agent uses for logging and tool mapping.
     """
     available = {t.name: t for group in groups for t in group if getattr(t, "name", "") in REPLACED_TOOLS}
     composites = build_composite_tools(available)
-    if not composites:
-        return groups, labels
-    new_groups: list[list] = []
-    new_labels: list[str] = []
+    names: list[str] = []
+    members: dict[str, list] = {}
     for group, label in zip(groups, labels, strict=False):
-        kept = [t for t in group if getattr(t, "name", "") not in REPLACED_TOOLS]
-        if not kept:
-            continue
         name = label.split(" ", 1)[1] if " " in label else label
-        new_groups.append(kept)
-        new_labels.append(f"{len(kept)} {name}")
-    data = [t for t in composites if t.name in ("get_displacement", "get_funding")]
-    reports = [t for t in composites if t.name not in ("get_displacement", "get_funding")]
-    if reports:
-        # The ReliefWeb composites stay in the ReliefWeb group for tool labels.
-        for i, label in enumerate(new_labels):
-            if label.split(" ", 1)[-1] == "ReliefWeb":
-                new_groups[i] = new_groups[i] + reports
-                new_labels[i] = f"{len(new_groups[i])} ReliefWeb"
-                break
-        else:
-            new_groups.append(reports)
-            new_labels.append(f"{len(reports)} ReliefWeb")
-    if data:
-        new_groups.append(data)
-        new_labels.append(f"{len(data)} Displacement and funding")
+        kept = [t for t in group if getattr(t, "name", "") not in REPLACED_TOOLS | DROPPED_TOOLS]
+        if name not in members:
+            names.append(name)
+            members[name] = []
+        members[name].extend(kept)
+    for tool in composites:
+        name = _COMPOSITE_GROUP.get(tool.name, "Composite")
+        if name not in members:
+            names.append(name)
+            members[name] = []
+        members[name].append(tool)
+    new_groups = [members[n] for n in names if members[n]]
+    new_labels = [f"{len(members[n])} {n}" for n in names if members[n]]
     return new_groups, new_labels
