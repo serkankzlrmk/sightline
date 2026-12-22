@@ -752,18 +752,18 @@ def read_points(
         if indicator:
             where += " AND indicator = ?"
             params.append(indicator)
+        offset = max(0, int(offset or 0))
         total = conn.execute(f"SELECT COUNT(*) FROM indicator_points{where}", params).fetchone()[0]
         rows = conn.execute(
             f"SELECT source, indicator, country_iso3, admin_pcode, measure_type, value, unit, "
             f"source_tier, as_of_date, round, meta, source_url, reference_period_start, "
             f"reference_period_end, fetched_at, ingested_at FROM indicator_points{where} "
-            "ORDER BY as_of_date DESC, country_iso3 LIMIT ? OFFSET ?",
-            [*params, limit, max(0, int(offset or 0))],
+            "ORDER BY as_of_date DESC, country_iso3, id LIMIT ? OFFSET ?",
+            [*params, limit, offset],
         ).fetchall()
         return {
             "items": [_with_provenance(dict(r)) for r in rows],
             "total": int(total),
-            "next_offset": offset + limit if offset + limit < total else None,
         }
     finally:
         conn.close()

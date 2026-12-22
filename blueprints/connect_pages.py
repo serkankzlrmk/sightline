@@ -254,7 +254,7 @@ _LLMS_TOOLS = (
                 "OCHA FTS funding, IOM DTM / IDMC displacement and UNHCR refugee figures for a country",
             ),
             ("get_country_brief", "a cited country overview combining recent reports and indicators"),
-            ("list_reports", "newest reports, filterable by country, publisher, theme and date"),
+            ("list_reports", "newest reports, filterable by country, publisher and date"),
             ("get_report", "metadata, URL and chunk count of one report by ID"),
             (
                 "get_report_passages",

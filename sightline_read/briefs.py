@@ -42,9 +42,6 @@ def _cache_set(key: str, value: dict) -> None:
         _CACHE[key] = (time.time(), value)
 
 
-# Common abbreviations that are neither ISO3 codes nor names in sitrep.countries.
-_COUNTRY_ABBREVIATIONS = {"drc": "COD", "car": "CAF", "uae": "ARE"}
-
 # Brief sections that can be empty, with the reason a reader should be given.
 # An empty section means "no data in Sightline's stores", never "zero".
 _SECTION_REASONS = {
@@ -82,13 +79,13 @@ def resolve_country(country: str) -> tuple[str, str]:
     raw = " ".join((country or "").split())
     if not raw:
         return "", "country is required: an ISO3 code (e.g. SDN) or an English country name (e.g. Sudan)"
-    from sitrep.countries import _COUNTRY_TO_ISO3, COUNTRY_ALIASES
+    from sitrep.countries import _COUNTRY_TO_ISO3, COUNTRY_ABBREVIATIONS, COUNTRY_ALIASES
 
     if len(raw) == 3 and raw.upper() in set(_COUNTRY_TO_ISO3.values()):
         return raw.upper(), ""
     by_name = {name.lower(): code for name, code in _COUNTRY_TO_ISO3.items()}
     key = raw.lower()
-    iso = by_name.get(key, "") or _COUNTRY_ABBREVIATIONS.get(key, "")
+    iso = by_name.get(key, "") or COUNTRY_ABBREVIATIONS.get(key, "")
     if not iso:
         alias = next((canonical for a, canonical in COUNTRY_ALIASES.items() if a.lower() == key), "")
         iso = by_name.get(alias.lower(), "") if alias else ""

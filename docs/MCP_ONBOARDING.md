@@ -32,7 +32,7 @@ Public page: **https://sightlinehumanitarian.com/connect**
 | `search_evidence` | Cited passages from the ReliefWeb report corpus |
 | `get_funding_and_displacement` | Tiered numbers: DTM IDP caseload, OCHA FTS requirements, and more |
 | `get_country_brief` | Country card (key figures, funding gap, displacement) |
-| `list_reports` / `get_report` | Report metadata and citations |
+| `list_reports` / `get_report` | Report metadata and citations; `list_reports` is paged with `next_cursor` |
 | `get_report_passages` | Stored text of one report, in order or matching a query, with chunk ids for citation |
 | `list_sitreps` / `get_sitrep` | Existing structured situation reports |
 | `get_quota_status` | Remaining daily quota for the connection |

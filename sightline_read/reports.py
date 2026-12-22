@@ -14,9 +14,8 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sightline_read.corpus import CHUNK_HEADER_RE, _fts_stages, _json_list, connect, page_columns_sql
-from sightline_read.corpus import country_variants as _country_variants
-from sightline_read.response import citation, sanitize_passage
+from sightline_read.corpus import CHUNK_HEADER_RE, _country_clause, _fts_stages, _json_list, connect, page_columns_sql
+from sightline_read.response import citation, sanitize_passage, snippet
 
 logger = logging.getLogger(__name__)
 
@@ -61,17 +60,18 @@ def list_reports(
 ) -> dict:
     """Newest-first report metadata, optionally filtered."""
     limit = max(1, min(int(limit or 10), 25))
+    offset = max(0, int(offset or 0))
     try:
         conn = connect(readonly=True)
     except sqlite3.OperationalError:
         return {"items": [], "total": 0}
 
-    sql = "SELECT * FROM reports WHERE 1=1"
+    sql = "SELECT * FROM reports r WHERE 1=1"
     params: list = []
-    if country:
-        variants = _country_variants(country)
-        sql += " AND (" + " OR ".join("countries LIKE ?" for _ in variants) + ")"
-        params.extend(f"%{v}%" for v in variants)
+    if (country or "").strip():
+        clause, clause_params = _country_clause([country])
+        sql += clause
+        params.extend(clause_params)
     if publisher:
         sql += " AND source LIKE ?"
         params.append(f"%{publisher}%")
@@ -111,18 +111,18 @@ def browse_corpus(
     deliberately before it writes.
     """
     limit = max(1, min(int(limit or 50), 100))
+    offset = max(0, int(offset or 0))
     try:
         conn = connect(readonly=True)
     except sqlite3.OperationalError:
-        return {"items": [], "total": 0, "stats": {}, "next_offset": None}
+        return {"items": [], "total": 0, "stats": {}}
     try:
         where = " WHERE 1=1"
         params: list = []
-        if country:
-            variants = _country_variants(country)
-            where += " AND (" + " OR ".join("countries LIKE ? OR countries LIKE ?" for _ in variants) + ")"
-            for v in variants:
-                params.extend([f"%{v}%", f"%{v.upper()}%"])
+        if (country or "").strip():
+            clause, clause_params = _country_clause([country])
+            where += clause
+            params.extend(clause_params)
         if publisher:
             where += " AND source = ?"
             params.append(publisher)
@@ -137,12 +137,12 @@ def browse_corpus(
             params.append(date_to)
 
         try:
-            total = conn.execute(f"SELECT COUNT(*) FROM reports{where}", params).fetchone()[0]
+            total = conn.execute(f"SELECT COUNT(*) FROM reports r{where}", params).fetchone()[0]
         except sqlite3.Error:
-            return {"items": [], "total": 0, "stats": {}, "next_offset": None}
+            return {"items": [], "total": 0, "stats": {}}
         rows = conn.execute(
-            f"SELECT * FROM reports{where} ORDER BY date DESC, report_id DESC LIMIT ? OFFSET ?",
-            [*params, limit, max(0, int(offset or 0))],
+            f"SELECT * FROM reports r{where} ORDER BY date DESC, report_id DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
         ).fetchall()
         items = [
             {
@@ -164,22 +164,71 @@ def browse_corpus(
             "publishers": [
                 {"publisher": r[0], "reports": r[1]}
                 for r in conn.execute(
-                    f"SELECT source, COUNT(*) FROM reports{where} GROUP BY source ORDER BY 2 DESC LIMIT 15",
+                    f"SELECT source, COUNT(*) FROM reports r{where} GROUP BY source ORDER BY 2 DESC LIMIT 15",
                     params,
                 ).fetchall()
             ],
             "date_range": dict(
                 zip(
                     ("min", "max"),
-                    conn.execute(f"SELECT MIN(date), MAX(date) FROM reports{where}", params).fetchone(),
+                    conn.execute(f"SELECT MIN(date), MAX(date) FROM reports r{where}", params).fetchone(),
                     strict=False,
                 )
             ),
         }
-        next_offset = offset + limit if offset + limit < total else None
-        return {"items": items, "total": total, "stats": stats, "next_offset": next_offset}
+        return {"items": items, "total": total, "stats": stats}
     finally:
         conn.close()
+
+
+def _similar_country_names(name: str, limit: int = 5) -> list[str]:
+    """Country names stored in the corpus that contain `name`, alphabetically."""
+    if len(name) < 3:
+        return []
+    try:
+        conn = connect(readonly=True)
+    except sqlite3.OperationalError:
+        return []
+    try:
+        rows = conn.execute("SELECT DISTINCT countries FROM reports").fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    needle = name.casefold()
+    stored = {country for row in rows for country in _json_list(row["countries"]) if isinstance(country, str)}
+    matches = sorted(country for country in stored if needle in country.casefold())[:limit]
+    # Stored names come from the upstream feed: neutralise and cap them before they enter a server note.
+    return [snippet(country, 80) for country in matches]
+
+
+def country_note(country: str) -> str:
+    """Explain an unmatched country filter, or return "" when the filter is fine.
+
+    Empty when the country is blank, resolves to an ISO3 code, or matches at
+    least one report. Otherwise names the country that was not recognised and
+    lists the corpus names that contain it ("Mayotte" -> "Mayotte (France)").
+    """
+    name = " ".join((country or "").split())
+    if not name:
+        return ""
+    from sightline_read.briefs import resolve_country
+
+    _, error = resolve_country(name)
+    if not error:
+        return ""
+    if list_reports(country=name, limit=1)["total"] > 0:
+        return ""
+    similar = _similar_country_names(name)
+    if similar:
+        return (
+            f"No report carries the exact country name '{name[:80]}'. "
+            f"Similar names in the corpus: {'; '.join(similar)}. Pass one of them as the country."
+        )
+    return (
+        f"Country '{name[:80]}' was not recognised, so no report matched. "
+        "Pass an ISO3 code (e.g. SDN) or a full English country name (e.g. Sudan)."
+    )
 
 
 def get_report(report_id: int) -> dict | None:

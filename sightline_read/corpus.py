@@ -290,28 +290,43 @@ def country_variants(country: str) -> list[str]:
 
     ReliefWeb stores official names ("Türkiye", "Syrian Arab Republic") while
     users and models often pass common names ("Turkey", "Syria") or an ISO3
-    code ("TUR"). Expands through ``sitrep.countries`` aliases in both
-    directions and ISO3 -> names, so a filter on any of them finds the same
-    reports. Unknown names come back unchanged.
+    code ("TUR") or an abbreviation ("DRC"). The name resolves to one ISO3 code
+    (code, then name in any case, then ``sitrep.countries`` abbreviations), and
+    every name carrying that code is added, then the aliases expand in both
+    directions, so a filter on any of them finds the same reports. The given
+    name always comes first. Unknown names come back unchanged.
     """
     name = " ".join((country or "").split())
     if not name:
         return []
     try:
-        from sitrep.countries import _COUNTRY_TO_ISO3, COUNTRY_ALIASES
+        from sitrep.countries import _COUNTRY_TO_ISO3, COUNTRY_ABBREVIATIONS, COUNTRY_ALIASES
     except Exception:  # noqa: BLE001 — never block a search on the alias table
         return [name]
 
     found: list[str] = [name]
-    seen = {name.lower()}
+
+    def _key(value: str) -> str:
+        # SQLite LIKE ignores case for ASCII letters only: "CÔTE D'IVOIRE" must also add "Côte d'Ivoire".
+        return value.lower() if value.isascii() else value
+
+    seen = {_key(name)}
 
     def _add(value: str) -> None:
-        if value and value.lower() not in seen:
-            seen.add(value.lower())
+        if value and _key(value) not in seen:
+            seen.add(_key(value))
             found.append(value)
 
-    if len(name) == 3 and name.isalpha():
+    # Resolve the name to one ISO3 code: a code, then a name (any case), then an abbreviation.
+    code = ""
+    if len(name) == 3 and name.isalpha() and name.upper() in set(_COUNTRY_TO_ISO3.values()):
         code = name.upper()
+    if not code:
+        key = name.lower()
+        code = next((iso for country_name, iso in _COUNTRY_TO_ISO3.items() if country_name.lower() == key), "")
+    if not code:
+        code = COUNTRY_ABBREVIATIONS.get(name.lower(), "")
+    if code:
         for country_name, iso in _COUNTRY_TO_ISO3.items():
             if iso == code:
                 _add(country_name)

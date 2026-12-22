@@ -268,3 +268,13 @@ def test_variants_of_one_country_never_reach_another():
         for given in (code, name):
             for variant in corpus.country_variants(given):
                 assert owner.setdefault(variant.lower(), code) == code, (given, variant)
+
+
+@pytest.mark.parametrize(
+    ("given", "expected_iso"),
+    [("UK", "GBR"), ("US", "USA"), ("DRC", "COD"), ("CAR", "CAF"), ("UAE", "ARE")],
+)
+def test_resolve_country_accepts_common_abbreviations(given, expected_iso):
+    from sightline_read.briefs import resolve_country
+
+    assert resolve_country(given) == (expected_iso, "")

@@ -75,7 +75,18 @@ def register(app, settings: Settings) -> None:
     max_snippet = settings.max_snippet_chars
 
     def _envelope(items: list[dict], **kw) -> str:
-        return response.as_text(response.envelope(items, max_chars=max_chars, extra=kw.pop("extra", None), **kw))
+        payload = response.envelope(items, max_chars=max_chars, extra=kw.pop("extra", None), **kw)
+        # Tools built on this helper take no cursor; the paged tools set their own next position.
+        payload.pop("next_cursor", None)
+        return response.as_text(payload)
+
+    def _page(items: list[dict], *, offset: int, total: int, extra: dict | None = None) -> tuple[dict, int | None]:
+        """Envelope one page of offset-paged rows; return (payload, next offset or None on the last page)."""
+        payload = response.envelope(items, total=total, max_chars=max_chars, extra=extra)
+        payload.pop("next_cursor", None)
+        end = offset + payload["returned"]
+        more = payload["returned"] > 0 and (bool(payload.get("truncated")) or end < total)
+        return payload, end if more else None
 
     def _guarded(tool: str, group: str, ctx: Context | None, args: dict, fn, count=None) -> str:
         """Quota gate + audit around a tool body."""
@@ -210,7 +221,8 @@ def register(app, settings: Settings) -> None:
         annotations=READ_ONLY,
         description=(
             "List individual reports in the Sightline corpus (newest first) with publisher, "
-            "date, countries and URLs, 25 per page. Use it when the user asks 'what has been "
+            "date, countries and URLs. Up to 25 per page; pass next_cursor back as cursor; it is "
+            "absent on the last page. Use it when the user asks 'what has been "
             "published about X' or to pick a report to cite. For aggregate coverage (counts by "
             "publisher, date range, theme filter) use browse_corpus; for the content of reports "
             "use search_evidence or get_report_passages. Returns metadata only, not full text."
@@ -227,7 +239,7 @@ def register(app, settings: Settings) -> None:
         cursor: str = "",
     ) -> str:
         """Args:
-        country: optional country name or ISO3 filter.
+        country: optional ISO3 code or full English country name (exact match).
         publisher: optional publisher/organization filter (e.g. "ACAPS").
         date_from / date_to: optional YYYY-MM-DD bounds.
         limit: 1-25 (default 10).
@@ -252,12 +264,20 @@ def register(app, settings: Settings) -> None:
                 limit=limit,
                 offset=offset,
             )
-            return _envelope(
+            note = reports.country_note(country) if result["total"] == 0 else ""
+            payload, nxt = _page(
                 result["items"],
-                total=result.get("total"),
-                cursor_offset=offset,
-                extra={"next_offset": offset + len(result["items"])},
+                offset=offset,
+                total=result["total"],
+                extra={"country_note": note} if note else None,
             )
+            if nxt is not None:
+                payload["next_cursor"] = response.encode_cursor(nxt)
+            if cursor and offset == 0 and cursor != response.encode_cursor(0):
+                payload["cursor_note"] = (
+                    "The cursor was not recognised, so this is the first page. Pass next_cursor exactly as returned."
+                )
+            return response.as_text(payload)
 
         return _guarded("list_reports", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
@@ -733,8 +753,9 @@ def register(app, settings: Settings) -> None:
             "Survey corpus coverage: aggregate stats (total, top publishers, date range) plus "
             "up to 100 reports per page, filterable by country, publisher, theme and date. Use "
             "it to judge how much evidence exists for a country/theme before researching, or to "
-            "page through everything in bulk. To pick a few reports to cite, list_reports is "
-            "lighter; for content use search_evidence or get_report_passages. Read-only."
+            "page through everything in bulk: pass next_offset back as offset; it is null on the "
+            "last page; a page can hold fewer rows than limit. To pick a few reports to cite, "
+            "list_reports is lighter; for content use search_evidence or get_report_passages. Read-only."
         ),
     )
     @describe_params
@@ -749,7 +770,7 @@ def register(app, settings: Settings) -> None:
         offset: int = 0,
     ) -> str:
         """Args:
-        country: optional country name or ISO3.
+        country: optional ISO3 code or full English country name (exact match).
         publisher: optional publisher, e.g. "ACAPS".
         theme: optional theme substring, e.g. "Health".
         date_from / date_to: optional YYYY-MM-DD bounds.
@@ -759,6 +780,7 @@ def register(app, settings: Settings) -> None:
         args = {"country": country, "publisher": publisher, "theme": theme, "limit": limit, "offset": offset}
 
         def run() -> str:
+            start = max(0, int(offset or 0))
             data = reports.browse_corpus(
                 country=country,
                 publisher=publisher,
@@ -766,18 +788,19 @@ def register(app, settings: Settings) -> None:
                 date_from=date_from,
                 date_to=date_to,
                 limit=limit,
-                offset=offset,
+                offset=start,
             )
-            return _envelope(
-                data["items"],
-                total=data["total"],
-                extra={
-                    "stats": data.get("stats", {}),
-                    "next_offset": data.get("next_offset"),
-                    "read_only": True,
-                    "citation_required": True,
-                },
-            )
+            note = reports.country_note(country) if data["total"] == 0 else ""
+            extra = {
+                "stats": data.get("stats", {}),
+                "read_only": True,
+                "citation_required": True,
+            }
+            if note:
+                extra["country_note"] = note
+            payload, nxt = _page(data["items"], offset=start, total=data["total"], extra=extra)
+            payload["next_offset"] = nxt
+            return response.as_text(payload)
 
         return _guarded("browse_corpus", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
@@ -785,7 +808,8 @@ def register(app, settings: Settings) -> None:
         annotations=READ_ONLY,
         description=(
             "List every tiered indicator row (funding, IDPs, refugees hosted/origin, returnees), "
-            "filtered by country/source/indicator and paginated. Read-only. Each row carries "
+            "filtered by country/source/indicator and paginated: pass next_offset back as offset; "
+            "it is null on the last page; a page can hold fewer rows than limit. Read-only. Each row carries "
             "source_tier and as_of_date — quote tier_1_core as fact, tier_2_context as context, "
             "tier_3_telemetry only as an unverified signal."
         ),
@@ -811,25 +835,23 @@ def register(app, settings: Settings) -> None:
         def run() -> str:
             from datasources import indicators as _store
 
+            start = max(0, int(offset or 0))
             data = _store.read_points(
                 country_iso3=country_iso3,
                 source=source,
                 indicator=indicator,
                 limit=limit,
-                offset=offset,
+                offset=start,
             )
             extra: dict = {
-                "next_offset": data.get("next_offset"),
                 "read_only": True,
                 "citation_required": True,
             }
             if (country_iso3 or "").strip():
                 extra.update(_tier1_coverage(data["items"]))
-            return _envelope(
-                data["items"],
-                total=data["total"],
-                extra=extra,
-            )
+            payload, nxt = _page(data["items"], offset=start, total=data["total"], extra=extra)
+            payload["next_offset"] = nxt
+            return response.as_text(payload)
 
         return _guarded("list_indicators", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
