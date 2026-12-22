@@ -7,6 +7,7 @@ and the run ledger live in tmp_path.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 
 import pytest
@@ -423,3 +424,72 @@ def test_since_must_be_an_iso_date(corpus_db, network):
     with pytest.raises(ValueError):
         _run(corpus_db, since="last week")
     assert network["metadata"] == []
+
+
+# ── Extraction that differs in whitespace only ─────────────────────────────
+
+
+def _store_as_older_extraction(db_path: str, report_id: int, pages: list[tuple[int, str]]) -> None:
+    metadata = _meta(report_id)
+    chunks = [
+        {"source_type": "pdf", "content": build_chunk_with_header(piece["text"], metadata, "pdf")}
+        for piece in chunk_pdf_pages(pages, CHUNK_SIZE, CHUNK_OVERLAP)
+    ]
+    DatabaseManager(db_path).insert_report(metadata, chunks, has_pdf=True, pdf_pages=len(pages))
+
+
+def _numbered_page(page: int, words: int) -> str:
+    return " ".join(f"p{page}w{i}." for i in range(words))
+
+
+NEW_PAGES = [(1, _numbered_page(1, 300)), (2, ""), (3, _numbered_page(3, 40)), (4, _numbered_page(4, 500))]
+
+
+def _respace(text: str) -> str:
+    """The same characters with other spacing, as another pypdf release would return them."""
+    return text.replace("7. ", "7.\n").replace("w1", "w 1").replace("3. ", "3.")
+
+
+def _use_pages(monkeypatch, report_id: int, pages) -> None:
+    monkeypatch.setitem(PAGES_BY_URL, PDF_URL.format(report_id), pages)
+
+
+def test_whitespace_only_differences_still_get_the_right_pages(corpus_db, network, monkeypatch):
+    _use_pages(monkeypatch, 204, NEW_PAGES)
+    _store_as_older_extraction(corpus_db, 204, [(n, _respace(text)) for n, text in NEW_PAGES])
+    before = _chunk_rows(corpus_db, 204)
+    result = _run(corpus_db, max_reports=1)
+    assert (result["updated_reports"], result["mismatch"]) == (1, 0)
+    after = _chunk_rows(corpus_db, 204)
+    assert [row[:4] for row in after] == [row[:4] for row in before]
+    for row in after:
+        mentioned = [int(n) for n in re.findall(r"p(\d)w", row[3])]
+        assert row[4] <= min(mentioned) and row[5] >= max(mentioned)
+        assert (row[4], row[5]) in {(1, 1), (1, 3), (1, 4), (3, 4), (4, 4)}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda text: text.replace("p4w250.", "p4w999."),
+        lambda text: text.replace("p4w250.", ""),
+        lambda text: text + " extra",
+        lambda text: text[: len(text) // 2],
+    ],
+)
+def test_changed_text_is_still_a_mismatch(corpus_db, network, monkeypatch, change):
+    _use_pages(monkeypatch, 204, NEW_PAGES)
+    older = [(n, _respace(text)) for n, text in NEW_PAGES[:-1]] + [(4, change(_respace(NEW_PAGES[-1][1])))]
+    _store_as_older_extraction(corpus_db, 204, older)
+    result = _run(corpus_db, max_reports=1)
+    assert (result["updated_reports"], result["mismatch"]) == (0, 1)
+    assert all(row[4] is None and row[5] is None for row in _chunk_rows(corpus_db, 204))
+
+
+def test_repeated_dot_leaders_do_not_break_the_match(corpus_db, network, monkeypatch):
+    contents = "\n".join(f"Section {i} {'.' * 60} {i}" for i in range(40))
+    pages = [(1, "." * 1200), (2, contents), (3, "Body text. " * 100)]
+    _use_pages(monkeypatch, 204, pages)
+    _store_as_older_extraction(corpus_db, 204, [(n, t.replace("." * 30, "." * 30 + " ")) for n, t in pages])
+    result = _run(corpus_db, max_reports=1)
+    assert (result["updated_reports"], result["mismatch"]) == (1, 0)
