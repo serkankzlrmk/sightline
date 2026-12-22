@@ -910,9 +910,12 @@ def wfp_food_price_points(
 def _wfp_period_points(code: str, rows: list[dict], max_commodities: int) -> list[IndicatorPoint]:
     from statistics import median
 
+    from reliefweb_api import wfp_prices
+
     if not rows:
         return []
     points = []
+    priced: list[dict] = []
     ends_by_group: dict[tuple[str, str, str], str] = {}
     grouped: dict[tuple[str, str, str], list[float]] = {}
     markets_by_group: dict[tuple[str, str, str], set[str]] = {}
@@ -923,11 +926,10 @@ def _wfp_period_points(code: str, rows: list[dict], max_commodities: int) -> lis
     for r in rows:
         price = _as_float(r.get("price"))
         commodity = str(r.get("commodity_name") or "").strip()
-        currency = str(r.get("currency_code") or "LOCAL").strip().upper()
-        unit = str(r.get("unit") or "unit").strip()
         if price is None or price <= 0 or not commodity:
             continue
-        key = (commodity, currency, unit)
+        key = wfp_prices.series_key(r)
+        priced.append(r)
         grouped.setdefault(key, []).append(price)
         p_end = str(r.get("reference_period_end") or "")[:10]
         if p_end > ends_by_group.get(key, ""):
@@ -945,9 +947,8 @@ def _wfp_period_points(code: str, rows: list[dict], max_commodities: int) -> lis
         if res_id:
             resources_by_group.setdefault(key, set()).add(res_id)
 
-    # Deterministic ranking: observation count desc, then (commodity, currency, unit) asc.
-    ranked = sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0][0], kv[0][1], kv[0][2]))[:max_commodities]
-    for key, values in ranked:
+    for key in wfp_prices.select_series(priced, max_commodities):
+        values = grouped[key]
         commodity, currency, unit = key
         markets = sorted(markets_by_group.get(key, ()))
         starts = sorted(starts_by_group.get(key, ()))

@@ -16,10 +16,31 @@ INGEST_WINDOW_DAYS = 365
 LIVE_WINDOW_DAYS = 180
 MAX_PAGES = 20
 LIVE_MAX_PAGES = 3
-# Commodities report on different schedules (fuel and exchange rates often weekly,
-# food monthly), so each series keeps its own newest period. A series whose newest
-# period is this far behind the country's newest is treated as discontinued.
+# Commodities are published with different delays (in Syria, food prices have trailed
+# fuel by two months), so each series keeps its own newest period. A series whose
+# newest period is this far behind the country's newest is treated as discontinued.
 SERIES_MAX_LAG_DAYS = 92
+
+# Order in which WFP commodity categories fill a country's limited number of indicator
+# series, so the selection resembles a food basket plus fuel instead of whatever sorts
+# first alphabetically. Repeated entries give a category more places per round.
+_BASKET_ORDER = (
+    "cereals and tubers",
+    "oil and fats",
+    "pulses and nuts",
+    "non-food",
+    "cereals and tubers",
+    "miscellaneous food",
+    "cereals and tubers",
+    "meat, fish and eggs",
+    "milk and dairy",
+    "vegetables and fruits",
+)
+_STAPLE = re.compile(
+    r"^(?!milling cost).*\b(rice|flour|bread|wheat|sorghum|maize|millet|cassava|teff|oil|lentils|beans|sugar"
+    r"|eggs|milk|tomatoes|onions|potatoes|diesel|petrol|gasoline)\b",
+    re.IGNORECASE,
+)
 
 _HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
 
@@ -99,6 +120,45 @@ def latest_rows(rows: list, commodity: str = "", max_lag_days: int = SERIES_MAX_
     except ValueError:
         cutoff = ""
     return [r for r in matching if _end(r) == newest[series_key(r)] and newest[series_key(r)] >= cutoff]
+
+
+def select_series(rows: list[dict], limit: int) -> list[tuple[str, str, str]]:
+    """At most ``limit`` series keys that together cover a basic basket, in a fixed order.
+
+    Categories take turns in ``_BASKET_ORDER``; unknown categories come last. Within a
+    category, commodities not yet represented come first ("Bread (shop)" and
+    "Bread (bakery)" are one commodity), then staples, then the most observed series.
+    """
+    counts: dict[tuple[str, str, str], int] = {}
+    categories: dict[tuple[str, str, str], str] = {}
+    for row in rows:
+        key = series_key(row)
+        counts[key] = counts.get(key, 0) + 1
+        category = str(row.get("commodity_category") or "").strip().lower()
+        if category in _BASKET_ORDER:
+            categories.setdefault(key, category)
+
+    ranked = sorted(counts, key=lambda k: (not _STAPLE.search(k[0]), -counts[k], k))
+    queues: dict[str, list[tuple[str, str, str]]] = {}
+    repeats: dict[str, list[tuple[str, str, str]]] = {}
+    seen: set[str] = set()
+    for key in ranked:
+        name = key[0].split("(")[0].strip().lower()
+        # Fuels share a name ("Fuel (diesel)", "Fuel (gas)") but are different goods.
+        base = key[0].lower() if name == "fuel" else name
+        target = repeats if base in seen else queues
+        seen.add(base)
+        target.setdefault(categories.get(key, ""), []).append(key)
+    for category, keys in repeats.items():
+        queues.setdefault(category, []).extend(keys)
+
+    chosen: list[tuple[str, str, str]] = []
+    while len(chosen) < limit and any(queues.get(c) for c in _BASKET_ORDER):
+        for category in _BASKET_ORDER:
+            if queues.get(category):
+                chosen.append(queues[category].pop(0))
+    chosen.extend(queues.get("", []))
+    return chosen[: max(0, limit)]
 
 
 def all_rows(read_page: Callable[[int], dict], max_pages: int = MAX_PAGES) -> dict:
