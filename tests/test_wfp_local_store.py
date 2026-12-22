@@ -222,3 +222,66 @@ def test_chat_tool_raw_rows_cover_every_series(store, monkeypatch):
     monkeypatch.setattr(hdx_tools, "get_hdx_client", lambda: None)
     out = json.loads(hdx_tools.hdx_get_wfp_food_prices.invoke({"country_code": "SYR", "limit": 2}))
     assert {r["commodity_name"] for r in out["data"]} == {"Wheat flour", "Fuel (diesel)"}
+
+
+# ── Which series become indicators ──────────────────────────────────────────
+
+
+def _priced(name, category, currency="SYP", unit="KG"):
+    return {
+        **_row("Aleppo", 10, "2026-10-14", name),
+        "commodity_category": category,
+        "currency_code": currency,
+        "unit": unit,
+    }
+
+
+SYRIA_LIKE = [
+    _priced("Apples", "vegetables and fruits"),
+    _priced("Bananas", "vegetables and fruits"),
+    _priced("Tomatoes", "vegetables and fruits"),
+    _priced("Beans (white)", "pulses and nuts"),
+    _priced("Lentils", "pulses and nuts"),
+    _priced("Bleach (chlorine)", "non-food", unit="L"),
+    _priced("Fuel (diesel)", "non-food", unit="L"),
+    _priced("Fuel (gas)", "non-food", unit="25 KG"),
+    _priced("Bread (bakery)", "cereals and tubers", unit="1.1 KG"),
+    _priced("Bread (shop)", "cereals and tubers", unit="1.1 KG"),
+    _priced("Bulgur", "cereals and tubers"),
+    _priced("Rice", "cereals and tubers"),
+    _priced("Wheat flour", "cereals and tubers"),
+    _priced("Oil (vegetable)", "oil and fats", unit="L"),
+    _priced("Sugar", "miscellaneous food"),
+    _priced("Eggs", "meat, fish and eggs", unit="30 pcs"),
+    _priced("Milk", "milk and dairy", unit="L"),
+]
+
+
+def test_select_series_covers_a_basket_instead_of_the_alphabet():
+    chosen = {key[0] for key in wfp_prices.select_series(SYRIA_LIKE, 10)}
+    assert {"Rice", "Wheat flour", "Oil (vegetable)", "Sugar", "Fuel (diesel)", "Eggs", "Milk", "Tomatoes"} <= chosen
+    assert len(chosen & {"Bread (bakery)", "Bread (shop)"}) == 1
+    assert len(chosen) == 10 and not chosen & {"Apples", "Bleach (chlorine)"}
+
+
+def test_select_series_does_not_depend_on_row_order():
+    assert wfp_prices.select_series(SYRIA_LIKE, 10) == wfp_prices.select_series(SYRIA_LIKE[::-1], 10)
+
+
+def test_select_series_returns_everything_within_the_limit():
+    rows = [
+        _priced("Sorghum", "cereals and tubers", "SDG"),
+        _priced("Sorghum", "cereals and tubers", "USD"),
+        _priced("Gum arabic", "something new"),
+        _priced("Charcoal", ""),
+    ]
+    chosen = wfp_prices.select_series(rows, 10)
+    assert sorted(chosen) == sorted({wfp_prices.series_key(r) for r in rows})
+    assert wfp_prices.select_series(rows, 2) == chosen[:2]
+    assert wfp_prices.select_series([], 10) == []
+
+
+def test_select_series_prefers_fuel_over_milling_costs():
+    rows = [_priced("Milling cost (sorghum)", "non-food")] * 3 + [_priced("Fuel (diesel)", "non-food", unit="L")]
+    assert [key[0] for key in wfp_prices.select_series(rows, 1)] == ["Fuel (diesel)"]
+    assert wfp_prices.select_series(rows, 0) == []
