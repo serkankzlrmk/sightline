@@ -6,7 +6,10 @@ Chunks ingested before the page columns existed have page_start / page_end NULL.
 This script re-downloads the PDF of each such report from ReliefWeb, extracts the
 text per page, and checks that the stored PDF chunks are exactly what the ingest
 would have produced (same chunk count, same body text after the "[REPORT: ...]"
-header). Only then are page_start / page_end written. Chunk content, ids and the
+header). A newer pypdf can place spaces and line breaks differently, which also
+shifts the chunk borders; such a report is accepted when the stored chunks cover
+the whole extracted text in order once whitespace is ignored. Only then are
+page_start / page_end written. Chunk content, ids and the
 FTS index are never changed: the chunks_au trigger is column-scoped, so a
 page-only UPDATE does not touch the index.
 
@@ -31,6 +34,7 @@ import logging
 import re
 import sqlite3
 import time
+from bisect import bisect_right
 from datetime import UTC, date, datetime
 
 import config
@@ -155,6 +159,72 @@ def _plan_updates(conn: sqlite3.Connection, report_id: int, pieces: list[dict]) 
     return "", updates
 
 
+def _compact(text: str) -> str:
+    return "".join(text.split())
+
+
+def _plan_updates_ignoring_whitespace(
+    conn: sqlite3.Connection, report_id: int, pages: list[tuple[int, str]]
+) -> tuple[str, list[tuple]]:
+    """Locate the stored PDF chunks in the extracted text with all whitespace removed.
+
+    The chunks must cover the text from its first to its last character: each one starts
+    inside (or right after) the previous one and extends past or up to its end. Anything
+    else, such as a changed, missing or reordered word, is a mismatch. Same return value
+    as _plan_updates().
+    """
+    numbers: list[int] = []
+    starts: list[int] = []
+    parts: list[str] = []
+    length = 0
+    for number, page_text in pages:
+        compact = _compact(page_text)
+        if compact:
+            numbers.append(number)
+            starts.append(length)
+            parts.append(compact)
+            length += len(compact)
+    text = "".join(parts)
+
+    rows = conn.execute(
+        "SELECT id, content FROM chunks WHERE report_id = ? AND source_type = 'pdf' ORDER BY chunk_index",
+        (report_id,),
+    ).fetchall()
+    updates = []
+    prev_start, prev_end, expected = 0, 0, 0
+    for index, row in enumerate(rows):
+        stored = row["content"] or ""
+        header = HEADER_RE.match(stored)
+        if header is None:
+            return "header", []
+        body = stored[header.end() :]
+        compact = _compact(body)
+        if not compact:
+            return f"empty chunk {index + 1}/{len(rows)}", []
+        # Repetitive text (dot leaders, table rules) can fit at several places in the
+        # overlap: take the one nearest to where the chunker starts the next chunk.
+        candidates = []
+        at = text.find(compact, prev_start, prev_end + len(compact))
+        while at != -1:
+            candidates.append(at)
+            at = text.find(compact, at + 1, prev_end + len(compact))
+        candidates = [c for c in candidates if c + len(compact) >= prev_end]
+        if not candidates:
+            return f"content at chunk {index + 1}/{len(rows)}", []
+        start = min(candidates, key=lambda c: (abs(c - expected), c))
+        end = start + len(compact)
+        page_start = numbers[bisect_right(starts, start) - 1]
+        page_end = numbers[bisect_right(starts, end - 1) - 1]
+        updates.append((row["id"], page_start, page_end, stored))
+        prev_start, prev_end = start, end
+        expected = end - len(_compact(body[-CHUNK_OVERLAP:]))
+    if not updates:
+        return "no_pdf_chunks", []
+    if prev_end != length:
+        return "stored text ends before the PDF text", []
+    return "", updates
+
+
 def _process_report(
     conn: sqlite3.Connection,
     report_id: int,
@@ -181,6 +251,8 @@ def _process_report(
     if not pieces:
         return "extract_empty", 0, True
     reason, updates = _plan_updates(conn, report_id, pieces)
+    if reason in ("chunk_count", "content", "header"):
+        reason, updates = _plan_updates_ignoring_whitespace(conn, report_id, pages)
     if reason:
         log.warning("report %s: page backfill skipped (%s)", report_id, reason)
         return "mismatch", 0, True

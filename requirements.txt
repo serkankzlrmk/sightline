@@ -16,7 +16,9 @@ httpx>=0.24.0
 boto3>=1.34.0
 
 # PDF processing
-pypdf>=4.0.0
+# Exact pin: text extraction changes between releases, and stored chunks and their page
+# numbers are compared with a fresh extraction (scripts/backfill_chunk_pages.py).
+pypdf==7.4.2
 PyMuPDF>=1.24.0
 
 # DOCX processing (for reference document uploads)
