@@ -253,6 +253,16 @@ class SearchFilters:
     sources: list[str] | None = None
     date_from: str = ""
     date_to: str = ""
+    # Keep only reports whose FIRST listed country is one of `countries` (needs countries).
+    primary_only: bool = False
+    # At most this many best-ranked chunks per report, applied before LIMIT/OFFSET (0 = no cap).
+    per_report: int = 0
+
+
+def _json_token_sql(country: str) -> str:
+    """The country as its quoted JSON token, with LIKE wildcards and the escape character escaped."""
+    token = json.dumps(country, ensure_ascii=False)
+    return token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _country_like_pattern(country: str) -> str:
@@ -263,9 +273,16 @@ def _country_like_pattern(country: str) -> str:
     the filter to a real country record. LIKE wildcard characters in the country
     name are escaped (the caller passes ESCAPE '\').
     """
-    token = json.dumps(country, ensure_ascii=False)
-    escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
+    return f"%{_json_token_sql(country)}%"
+
+
+def _country_primary_pattern(country: str) -> str:
+    """LIKE pattern matching the FIRST element of the JSON array only.
+
+    ``json.dumps`` of a list starts with ``["``, so anchoring on ``[`` plus the
+    quoted token keeps reports where the country is listed first.
+    """
+    return f"[{_json_token_sql(country)}%"
 
 
 def country_variants(country: str) -> list[str]:
@@ -310,15 +327,16 @@ def country_variants(country: str) -> list[str]:
     return found
 
 
-def _country_clause(countries: list[str]) -> tuple[str, list]:
+def _country_clause(countries: list[str], *, primary_only: bool = False) -> tuple[str, list]:
     """Exact country record match on the JSON array (OR across requested countries and their aliases)."""
     if not countries:
         return "", []
+    pattern = _country_primary_pattern if primary_only else _country_like_pattern
     clauses, params = [], []
     for requested in countries:
         for country in country_variants(requested) or [requested]:
             clauses.append("r.countries LIKE ? ESCAPE '\\'")
-            params.append(_country_like_pattern(country))
+            params.append(pattern(country))
     return " AND (" + " OR ".join(clauses) + ")", params
 
 
@@ -412,7 +430,8 @@ def search(
         if not status.get("available") and not status.get("chunks"):
             # No chunks table (or an empty one): nothing to search.
             return {"items": [], "total_estimate": 0, "mode": "unavailable", "index": status}
-        filters_sql, filter_params = _country_clause(filters.countries or [])
+        filters_sql, filter_params = _country_clause(filters.countries or [], primary_only=filters.primary_only)
+        per_report = max(0, int(filters.per_report or 0))
         if filters.date_from:
             filters_sql += " AND r.date >= ?"
             filter_params.append(filters.date_from[:10])
@@ -439,6 +458,32 @@ def search(
                 ORDER BY rank
                 LIMIT ? OFFSET ?
                 """
+        if per_report:
+            # Rank every match first, number the chunks per report, then read only the selected rows.
+            select_fts = f"""
+                WITH hits AS MATERIALIZED (
+                    SELECT chunks_fts.rowid AS chunk_id, c.report_id AS report_id, bm25(chunks_fts) AS rank
+                    FROM chunks_fts
+                    JOIN chunks c ON c.id = chunks_fts.rowid
+                    JOIN reports r ON r.report_id = c.report_id
+                    WHERE chunks_fts MATCH ? {filters_sql}
+                ),
+                ranked AS (
+                    SELECT chunk_id, report_id, rank,
+                           ROW_NUMBER() OVER (PARTITION BY report_id ORDER BY rank, chunk_id) AS report_rank
+                    FROM hits
+                )
+                SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content, {pages},
+                       r.title, r.date, r.source, r.url, r.countries, r.themes, r.ingested_at,
+                       ranked.rank AS rank
+                FROM ranked
+                JOIN chunks c ON c.id = ranked.chunk_id
+                JOIN reports r ON r.report_id = c.report_id
+                WHERE ranked.report_rank <= ?
+                ORDER BY ranked.rank, c.id
+                LIMIT ? OFFSET ?
+                """
+        page_args = [per_report, limit, offset] if per_report else [limit, offset]
         rows: list = []
         matched: list[str] = []
         seen: set[int] = set()
@@ -446,7 +491,7 @@ def search(
             for stage, stage_query in stages:
                 if len(rows) >= limit:
                     break
-                for row in conn.execute(select_fts, [stage_query, *filter_params, limit, offset]).fetchall():
+                for row in conn.execute(select_fts, [stage_query, *filter_params, *page_args]).fetchall():
                     if row["chunk_id"] in seen or len(rows) >= limit:
                         continue
                     seen.add(row["chunk_id"])
