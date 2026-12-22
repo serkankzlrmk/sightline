@@ -274,6 +274,40 @@ def reliefweb_node_id(url: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _is_reliefweb(url: str) -> bool:
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("reliefweb.int", "www.reliefweb.int")
+
+
+def url_in_corpus(url: str) -> bool | None:
+    """True when a report in the corpus has this URL, False when none does, None when that is unknown.
+
+    None when the corpus is unavailable, and for a reliefweb.int URL that matches no
+    report: reports age out of the corpus and /report/... spellings are not resolved.
+    """
+    node_id = reliefweb_node_id(url)
+    try:
+        conn = corpus.connect(readonly=True)
+    except sqlite3.OperationalError:
+        return None
+    try:
+        if node_id is not None:
+            report = _report_by_id(conn, node_id, {})
+        else:
+            variants = normalise_url(url)
+            report = _report_by_urls(conn, variants, {}) if variants else None
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if report is not None:
+        return True
+    return None if _is_reliefweb(url) else False
+
+
 # ── Citation resolution ─────────────────────────────────────────────────────
 
 
@@ -942,7 +976,8 @@ def verify_claims(claims: list) -> dict:
         f"{summary['no_numbers']} without figures; "
         f"{page_note}"
         f"{summary['invalid']} invalid. "
-        "Fix or remove every figure that is not supported before finalising."
+        "Fix or remove every figure cited to Sightline that is not supported before finalising; "
+        "citation_not_found is expected for URLs outside Sightline (items in the outside-context section)."
     )
     return {
         "items": items,

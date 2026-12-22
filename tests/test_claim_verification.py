@@ -1241,3 +1241,26 @@ def test_figure_missing_from_the_best_passage_comes_from_the_lowest_chunk_index(
     item = _check("8%, 15%, 20% and 25% were reported", report_id=151)
     by_text = {number["text"]: number for number in item["numbers"]}
     assert by_text["8%"]["chunk_id"] == lowest
+
+
+# ── URL lookup for the SITREP gate ─────────────────────────────────────────
+
+
+def test_url_in_corpus_matches_reliefweb_node_and_normalised_urls(corpus_db):
+    assert verify.url_in_corpus("https://reliefweb.int/node/7") is True
+    assert verify.url_in_corpus("https://rw.test/8") is True
+    assert verify.url_in_corpus("https://example.org/not-stored") is False
+
+
+def test_url_in_corpus_reliefweb_misses_are_unknown(corpus_db):
+    assert verify.url_in_corpus("https://reliefweb.int/node/999") is None
+    assert verify.url_in_corpus("https://reliefweb.int/report/7-sudan") is None
+
+
+def test_url_in_corpus_without_corpus_is_unknown(tmp_path):
+    corpus.configure(str(tmp_path / "absent.db"))
+    try:
+        assert verify.url_in_corpus("https://rw.test/8") is None
+        assert verify.url_in_corpus("https://example.org/x") is None
+    finally:
+        corpus.configure("")

@@ -20,6 +20,8 @@ from sightline_read import corpus
 SECTION_TITLE = "Context from outside Sightline"
 SECTION_NOTICE = "Sightline has not verified the information in this section."
 STATUSES = ("searched", "searched_no_results", "not_searched")
+STATUS_LINE = "Search status: not_searched"
+ITEM_FORMAT = "- Claim [n]. | Publisher: NAME | Published: YYYY-MM-DD | URL: https://..."
 
 STALE_DAYS = 30
 THIN_REPORTS = 5
@@ -248,6 +250,8 @@ def build_slot(gaps: list[dict[str, Any]]) -> dict[str, Any]:
         "notice": SECTION_NOTICE,
         "status": "not_searched",
         "allowed_statuses": list(STATUSES),
+        "status_line": STATUS_LINE,
+        "item_format": ITEM_FORMAT,
         "topics": list(dict.fromkeys(gap["topic"] for gap in gaps)),
         "items": [],
     }

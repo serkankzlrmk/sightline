@@ -20,7 +20,7 @@ _SITREP_PROMPT = """You are drafting a humanitarian situation report (SITREP) fo
 
 Follow this workflow with the Sightline tools (read-only; Sightline never writes):
 1. `build_sitrep_bundle` for {country_iso3} — one call returns the pipeline steps, cited
-   section evidence (URLs), tiered indicator rows, the SITREP format guide and the
+   section evidence (URLs), tiered indicator rows, coverage_gaps, the SITREP format guide and the
    citation contract. The bundle is capped at one per day on the free tier.
 2. Read the bundle and tell the user what each pipeline step produced (evidence counts,
    indicator rows) — the steps are visible by design.
@@ -28,21 +28,38 @@ Follow this workflow with the Sightline tools (read-only; Sightline never writes
    cite what you find. You may also call `list_reports`, `get_report`, `get_report_passages`, `browse_corpus`,
    `list_indicators` and `get_country_brief` as much as needed — reading is generous.
 4. Only if indexed evidence is genuinely missing: say so explicitly; do not invent data.
-5. Draft the report, then run `check_sitrep_citations` on your draft and fix every uncited
+5. Outside context: the section is always required, even when nothing was searched. If the user has
+   not restricted sources and web search is available, search only for the topics in coverage_gaps.
+   Open each page before you cite it, and prefer primary sources over news reports. Put web findings
+   only in the section "Context from outside Sightline", never in Key Figures. Never overwrite a
+   Sightline figure with a web figure: if they differ, show both with their dates. Attribute claims
+   made by conflict parties. If you did not search, keep the status line "Search status: not_searched".
+6. Draft the report, then run `check_sitrep_citations` on your draft and fix every uncited
    numeric sentence (score >= 80 required). Then run `verify_claims` with every key figure, its
    sentence, the chunk_id (or url) you cite and the page (or pages) when you cite one, and fix or
-   remove any figure that is not `supported` before delivering it. A `context_conflict` figure is
-   not supported: check its row.
+   remove any figure cited to Sightline that is not `supported`. A `context_conflict` figure is
+   not supported: check its row. `verify_claims` returns `citation_not_found` for URLs outside
+   Sightline; that is expected for items in the outside-context section, so keep those items.
 
 Then write the report using the Sightline SITREP format:
-- Sections: situation overview, key figures, needs by sector, response and access, operational signals, sources.
+- Sections: situation overview, key figures, needs by sector, response and access, operational signals,
+  context from outside Sightline, sources.
 - Cite every factual claim inline as [[n]](url) using the URLs returned by the tools.
   `check_sitrep_citations` must pass (>=80) — uncited numbers are a defect, not a preference.
 - Cite by the chunk_id or url returned by the tools so `verify_claims` can check each figure. When a passage carries page_start, add the page (p. N, or pp. N-M when page_end differs) and pass it to `verify_claims` as page or pages.
 - Numbers must come from tier_1_core indicator rows; include the as_of date.
 - Put tier_3_telemetry (early-warning/news) ONLY in "Operational signals", labelled
   "awaiting field verification", never in the key figures.
+- The outside-context section keeps the heading "Context from outside Sightline" and the notice
+  "Sightline has not verified the information in this section.", then a line "Search status:" with
+  searched, searched_no_results or not_searched, then one line per item:
+  "- Claim [n]. | Publisher: NAME | Published: YYYY-MM-DD | URL: https://...". Keep these English texts
+  verbatim in any language and add a translation beside them.
 - If a figure is missing, state "no verified data available" instead of estimating.
+7. Last, run `score_sitrep_draft` on the final draft with sources_json holding the URLs you used
+   (item n of the list is [n]),
+   and fix every problem it reports (uncited sentences, Key Figures citing sources outside Sightline,
+   and any outside-context item it flags) before you deliver the report.
 
 Use the resource `sightline://guides/sitrep-format` for the exact format and the
 SMART rubric only if you also propose indicators.
