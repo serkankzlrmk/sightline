@@ -270,6 +270,8 @@ def test_build_slot_shape_with_gaps(use_corpus):
         "title": SECTION_TITLE,
         "notice": SECTION_NOTICE,
         "status": "not_searched",
+        "status_line": "Search status: not_searched",
+        "item_format": "- Claim [n]. | Publisher: NAME | Published: YYYY-MM-DD | URL: https://...",
         "allowed_statuses": ["searched", "searched_no_results", "not_searched"],
         "topics": [
             "political_developments",

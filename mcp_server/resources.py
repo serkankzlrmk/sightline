@@ -29,7 +29,31 @@ short declarative sentences, no marketing tone, no speculation presented as fact
 4. **Response and access** — who is doing what, where access is constrained.
 5. **Operational signals** — early-warning or unverified reports. Always label the
    block "awaiting field verification" and never mix these numbers into section 2.
-6. **Sources** — full URLs with publication dates.
+6. **Context from outside Sightline** — always required, even when nothing was searched.
+   Use this heading and notice exactly as written. The first sample is for a section where
+   no search was made; the second is for a search that listed one item:
+
+   ```
+   ## Context from outside Sightline
+   Sightline has not verified the information in this section.
+   Search status: not_searched
+   ```
+
+   ```
+   ## Context from outside Sightline
+   Sightline has not verified the information in this section.
+   Search status: searched
+   - Claim [n]. | Publisher: NAME | Published: YYYY-MM-DD | URL: https://...
+   ```
+
+   The status line has three values: `searched` (you searched and the items below
+   are listed), `searched_no_results` (you searched and found nothing usable; no items)
+   or `not_searched` (no search was made; no items). Each item is one line in the
+   format shown, with a publication date and a URL. Web material goes only in this
+   section, never in Key Figures.
+   The English heading, notice, status line and item labels stay verbatim in every
+   language; add any translation beside them, not in place of them.
+7. **Sources** — full URLs with publication dates.
 
 ## Citation rules
 

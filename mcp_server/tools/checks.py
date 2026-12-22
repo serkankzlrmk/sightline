@@ -14,7 +14,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import Context
 from mcp.types import ToolAnnotations
@@ -23,6 +28,8 @@ from mcp_server import audit, quota
 from mcp_server.identity import context_identity
 from mcp_server.settings import Settings
 from mcp_server.tools._params import describe_params
+from sightline_read import verify
+from sightline_read.external_draft import check_draft, strip_external
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +42,8 @@ Donor = Literal["ECHO", "USAID", "OCHA", "Generic", "USAID_BHA", "OCHA_CBPF"]
 _DONOR_TEMPLATE_KEYS = {"USAID_BHA": "USAID", "OCHA_CBPF": "OCHA"}
 
 # Deterministic SMART heuristics — presence/shape checks, not prose judgement.
+# A longer draft is refused before any scoring or storing.
+MAX_DRAFT_CHARS = 200_000
 _NUMBER_RE = re.compile(r"\d[\d,\.]*")
 _PERCENT_RE = re.compile(r"\d[\d,\.]*\s*%")
 _TIMEFRAME_WORDS = (
@@ -278,6 +287,80 @@ def citation_audit(text: str) -> dict:
     }
 
 
+# ── Outside-context gate (deterministic, no LLM) ───────────────────────────
+
+
+def _indicator_source_urls() -> list[str] | None:
+    """Distinct source_url values of the indicator store, read-only.
+
+    A missing store holds no rows, so it yields none. The store is not created here.
+    None when the store cannot be read (unreadable file, or an old store without the
+    table): the caller then cannot tell indicator sources apart from other URLs.
+    """
+    from datasources import indicators as indicator_store
+
+    path = Path(indicator_store.db_path())
+    if not path.exists():
+        return []
+    conn = None
+    try:
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+        rows = conn.execute("SELECT DISTINCT source_url FROM indicator_points WHERE source_url != ''").fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+    return [str(row[0]) for row in rows]
+
+
+def _registry_urls() -> list[str]:
+    from datasources import registry
+
+    return [url for spec in registry.all_sources() for url in (spec.citation_url, spec.docs_url) if url]
+
+
+def _url_key(url: str) -> tuple[str, str, str] | None:
+    """(host without www., path without trailing slash, query) of a URL; None when it has no host."""
+    try:
+        parts = urlsplit(url.strip())
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return None
+    if not host:
+        return None
+    if host.startswith("www."):
+        host = host[4:]
+    return host, parts.path.rstrip("/"), parts.query
+
+
+def _same_source(draft: tuple[str, str, str], stored: tuple[str, str, str]) -> bool:
+    # A stored query string is significant; a stored URL without one matches any query.
+    return draft[0] == stored[0] and draft[1] == stored[1] and (not stored[2] or stored[2] == draft[2])
+
+
+def make_outside_checker(known_urls: list[str], *, complete: bool = True) -> Callable[[str], bool | None]:
+    """is_outside for check_draft: True for a source outside Sightline, False inside, None when unknown.
+
+    Inside means a report in the corpus has the URL, or the URL equals one of
+    `known_urls` (indicator source_url, registry citation_url or docs_url). When
+    `complete` is False, `known_urls` may be missing some indicator sources, so a URL
+    that is in neither place is unknown rather than outside.
+    """
+    known = [key for key in map(_url_key, known_urls) if key is not None]
+
+    def is_outside(url: str) -> bool | None:
+        in_corpus = verify.url_in_corpus(url)
+        if in_corpus is True:
+            return False
+        key = _url_key(url)
+        if key is not None and any(_same_source(key, stored) for stored in known):
+            return False
+        return None if in_corpus is None or not complete else True
+
+    return is_outside
+
+
 def register(app, settings: Settings) -> None:
     @app.tool(
         annotations=READ_ONLY,
@@ -342,8 +425,8 @@ def register(app, settings: Settings) -> None:
             "Score a draft SITREP end-to-end: structural coverage via Sightline's SITREP eval "
             "harness plus citation discipline (every number needs a source). Returns the combined "
             "score (0-100), both components, the uncited sentences to fix and a pass flag "
-            "(>=70 and citations >=80). Pass sources_json with the URLs you used so the citation "
-            "checks can verify them. Use this for the final quality gate on a finished draft; "
+            "(>=70, citations >=80 and a valid 'Context from outside Sightline' section). Pass sources_json with the URLs you used so the citation "
+            "checks can verify them; item n of the list is [n]. Use this for the final quality gate on a finished draft; "
             "for a quick citations-only pass while drafting, use check_sitrep_citations. "
             "The tool returns advice only; it does not change any data. It does not check that a cited "
             "source contains the figure; use verify_claims for that."
@@ -353,9 +436,13 @@ def register(app, settings: Settings) -> None:
     def score_sitrep_draft(ctx: Context, text: str, sources_json: str = "") -> str:
         """Args:
         text: the drafted SITREP (markdown or plain text).
-        sources_json: optional JSON array of source URLs used, e.g. ["https://reliefweb.int/node/1"].
+        sources_json: optional JSON array of source URLs used, e.g. ["https://reliefweb.int/node/1"]; item n of the list is [n] (1-based).
         """
         uid, client, tier, _byok = context_identity(ctx, settings)
+        if len(text) > MAX_DRAFT_CHARS:
+            return json.dumps(
+                {"ok": False, "error": f"draft is longer than {MAX_DRAFT_CHARS} characters; split it into sections"}
+            )
         decision = quota.check_and_consume(uid, quota.GROUP_INDEX, tier=tier)
         if not decision.allowed:
             return json.dumps({"ok": False, "error": decision.message})
@@ -365,24 +452,36 @@ def register(app, settings: Settings) -> None:
             from mcp_server import quality_log
             from sitrep_eval.harness import evaluate
 
-            urls: list[str] = []
+            # Item n of the list is [n]; an entry that is not a string is skipped but keeps its number.
+            numbered: dict[str, str] = {}
             if sources_json.strip():
                 parsed = _json.loads(sources_json)
                 if isinstance(parsed, list):
-                    urls = [str(u) for u in parsed if isinstance(u, str)]
+                    numbered = {str(i): u for i, u in enumerate(parsed, 1) if isinstance(u, str)}
+            # The outside-context section is not scored; its form is checked by the gate below.
+            body = strip_external(text)
             artifact = {
-                "summary": text,
+                "summary": body,
                 # Key sources 1-based: the harness resolves numeric [n]
                 # markers against these keys, and drafts cite [1], [2], ...
                 # (0-based keys left [1] against a single URL unresolved).
-                "narrative_sources": {str(i + 1): {"url": url} for i, url in enumerate(urls)},
+                "narrative_sources": {number: {"url": url} for number, url in numbered.items()},
             }
             report = evaluate(artifact)
-            audit = citation_audit(text)
+            audit = citation_audit(body)
+            indicator_urls = _indicator_source_urls()
+            external = check_draft(
+                text,
+                sources=numbered,
+                is_outside=make_outside_checker(
+                    (indicator_urls or []) + _registry_urls(), complete=indicator_urls is not None
+                ),
+                today=datetime.now(UTC).date(),
+            )
             harness_score = round(float(report.score), 1)
             citation_score = float(audit["score"])
             final = round(0.5 * harness_score + 0.5 * citation_score, 1)
-            passed = final >= 70.0 and audit["pass"]
+            passed = final >= 70.0 and audit["pass"] and external["passed"]
             try:
                 quality_log.record(
                     uid=uid,
@@ -408,6 +507,7 @@ def register(app, settings: Settings) -> None:
                     "uncited_sentences": audit["uncited"],
                     "numeric_sentences": audit["numeric_sentences"],
                     "structure": report.as_dict(),
+                    "external_context": external,
                     "note": "Deterministic scoring of the submitted text; advice only.",
                 },
                 ensure_ascii=False,

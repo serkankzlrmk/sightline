@@ -18,6 +18,7 @@ required_tools:
   - check_sitrep_citations
   - verify_claims
   - check_ethics_guardrail
+  - score_sitrep_draft
 ---
 
 # SITREP Evidence Synthesis (JIAF 2.0 + ACAPS SDR)
@@ -29,7 +30,7 @@ Use this workflow whenever drafting a humanitarian Situation Report, flash updat
 1. **Check corpus freshness first:** Call `get_index_status` (or inspect `as_of` dates in `build_sitrep_bundle`) to verify how recent the indexed reports and indicators are.
 2. **Pull baseline & quantitative indicators:** Call `get_country_brief` and `get_funding_and_displacement` (or `build_sitrep_bundle` for a full SITREP draft).
 3. **Fill sector & sub-national gaps:** Call `search_evidence` and `get_report_passages` for each sector (WASH, Health, Food Security, Shelter, Protection, Access) that lacks recent evidence.
-4. **Audit citations & ethics before delivering:** Run `check_sitrep_citations` (must score >= 80), then `verify_claims` on every Key Figure (each must be `supported`; a `context_conflict` figure is not supported, so check its row; read the excerpt to confirm it is the right row and population), and `check_ethics_guardrail` (must return `risk_level: "clear"`).
+4. **Audit citations & ethics before delivering:** Run `check_sitrep_citations` (must score >= 80), then `verify_claims` on every Key Figure (each figure cited to Sightline must be `supported`; a `context_conflict` figure is not supported, so check its row; `citation_not_found` is expected for URLs outside Sightline; read the excerpt to confirm it is the right row and population), and `check_ethics_guardrail` (must return `risk_level: "clear"`), then `score_sitrep_draft` on the final draft (structure, citations and the outside-context section; it must pass).
 
 ## 2. Non-Negotiable JIAF 2.0 & ACAPS Rules
 
@@ -57,4 +58,15 @@ Use this workflow whenever drafting a humanitarian Situation Report, flash updat
 4. **Needs by Sector** (evidence-backed; no summed sectoral PiN)
 5. **Response & Humanitarian Access** (operational presence, access constraints, funding gap)
 6. **Operational Signals** (`tier_3_telemetry` only — explicitly labelled *"awaiting field verification"*)
-7. **Sources** (numbered list with full URLs and publication dates; when a cited passage carries `page_start`, add its page as `p. N`, or `pp. N-M` when `page_end` differs)
+7. **Context from outside Sightline** (always required, even when nothing was searched; heading `## Context from outside Sightline`, the notice "Sightline has not verified the information in this section.", a line `Search status: searched`, `searched_no_results` or `not_searched`, then one line per item: `- Claim [n]. | Publisher: NAME | Published: YYYY-MM-DD | URL: https://...`; keep these English texts verbatim, with any translation beside them)
+8. **Sources** (numbered list with full URLs and publication dates; when a cited passage carries `page_start`, add its page as `p. N`, or `pp. N-M` when `page_end` differs)
+
+## 4. Outside Context
+
+1. Use Sightline first for humanitarian figures and reports. Then check `coverage_gaps` in the bundle. If the user has not restricted sources and web search is available, search only for those gaps.
+2. Open the page before you cite it. Do not cite search extracts as pages you have read. Prefer primary sources over news reports: the publishing agency, the government or the data owner.
+3. Put web findings only in "Context from outside Sightline", never in Key Figures.
+4. Never overwrite a Sightline figure with a web figure. If they differ, show both, each with its date.
+5. Attribute claims made by conflict parties to the party that made them.
+6. If no search was done, say so with the status line `Search status: not_searched`. An honest `not_searched` section passes the gate; the section itself is always required, even when nothing was searched.
+7. When you call `score_sitrep_draft`, pass `sources_json` with the URLs in the order of your Sources list: item n of the list is [n].

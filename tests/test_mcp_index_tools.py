@@ -15,6 +15,7 @@ import pytest
 from mcp_server.app import create_app
 from mcp_server.settings import Settings
 from sightline_read import corpus
+from sightline_read.external_context import SECTION_NOTICE, SECTION_TITLE
 from sightline_read.response import encode_cursor
 
 CORPUS_SCHEMA = """
@@ -1369,3 +1370,308 @@ def test_build_sitrep_bundle_full_response_stays_within_the_limit_with_long_sect
     payload = json.loads(text)
     assert len(payload["sections"]) == 12
     assert payload["data"][0]["omitted"]["evidence_passages"] > 0
+
+
+# ── SITREP gate: "Context from outside Sightline" (score_sitrep_draft) ─────
+
+EXTERNAL_OK = f"## {SECTION_TITLE}\n\n{SECTION_NOTICE}\n\nSearch status: not_searched\n"
+GATE_BODY = "## Situation\n\nDisplacement reached 8.9 million people [1]. Funding covers 42% of requirements [1].\n"
+REL_SOURCES = '["https://reliefweb.int/node/1"]'
+
+
+@pytest.fixture()
+def quality_tmp(tmp_path):
+    from mcp_server import quality_log
+
+    quality_log.configure(str(tmp_path / "mcp_quality_gate.db"))
+    quality_log.reset_schema_cache()
+    yield
+    quality_log.configure("")
+
+
+@pytest.fixture()
+def indicator_tmp(app_with_corpus, tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_gate.db"))
+    yield
+    ind_store.configure("")
+
+
+def _score(app, text, sources=None):
+    args = {"text": text}
+    if sources is not None:
+        args["sources_json"] = sources
+    return _call(app, "score_sitrep_draft", args)
+
+
+def _external_rules(payload):
+    return [f["rule"] for f in payload["external_context"]["failures"]]
+
+
+def test_gate_missing_section_fails_and_names_the_title(app_with_corpus, quality_tmp):
+    payload = _score(app_with_corpus, GATE_BODY, REL_SOURCES)
+    assert payload["ok"] is True
+    assert payload["passed"] is False
+    assert _external_rules(payload) == ["section_missing"]
+    assert SECTION_TITLE in payload["external_context"]["failures"][0]["message"]
+    # Existing response keys stay.
+    for key in ("score", "passed", "components", "uncited_sentences", "numeric_sentences", "structure"):
+        assert key in payload
+
+
+def test_gate_not_searched_section_passes(app_with_corpus, quality_tmp):
+    payload = _score(app_with_corpus, GATE_BODY + "\n" + EXTERNAL_OK, REL_SOURCES)
+    assert payload["external_context"]["passed"] is True, payload["external_context"]
+    assert payload["external_context"]["status"] == "not_searched"
+
+
+def test_gate_searched_no_results_passes(app_with_corpus, quality_tmp):
+    body = f"## {SECTION_TITLE}\n\n{SECTION_NOTICE}\n\nSearch status: searched_no_results\n"
+    payload = _score(app_with_corpus, GATE_BODY + "\n" + body, REL_SOURCES)
+    assert payload["external_context"]["passed"] is True
+
+
+def test_gate_searched_without_items_fails(app_with_corpus, quality_tmp):
+    body = f"## {SECTION_TITLE}\n\n{SECTION_NOTICE}\n\nSearch status: searched\n"
+    payload = _score(app_with_corpus, GATE_BODY + "\n" + body, REL_SOURCES)
+    assert _external_rules(payload) == ["status_conflict"]
+
+
+def test_gate_web_url_in_key_figures_fails(app_with_corpus, indicator_tmp, quality_tmp):
+    text = "## Key Figures\n\nFunding is 42% ([see](https://www.bbc.com/news/x)).\n\n" + EXTERNAL_OK
+    payload = _score(app_with_corpus, text, REL_SOURCES)
+    assert payload["passed"] is False
+    assert "external_in_key_figures" in _external_rules(payload)
+
+
+def test_gate_web_url_via_sources_json_marker_fails(app_with_corpus, indicator_tmp, quality_tmp):
+    text = "## Key Figures\n\nFunding is 42% [2].\n\n" + EXTERNAL_OK
+    payload = _score(app_with_corpus, text, '["https://reliefweb.int/node/1","https://www.bbc.com/news/x"]')
+    assert "external_in_key_figures" in _external_rules(payload)
+
+
+def test_gate_web_url_via_draft_sources_list_fails(app_with_corpus, indicator_tmp, quality_tmp):
+    text = (
+        "## Key Figures\n\nFunding is 42% [3].\n\n"
+        + EXTERNAL_OK
+        + "\n## Sources\n\n3. BBC News, https://www.bbc.com/news/x\n"
+    )
+    payload = _score(app_with_corpus, text, REL_SOURCES)
+    assert "external_in_key_figures" in _external_rules(payload)
+
+
+def test_gate_corpus_url_in_key_figures_passes(app_with_corpus, indicator_tmp, quality_tmp):
+    text = "## Key Figures\n\nCases rose at https://rw.test/1.\n\n" + EXTERNAL_OK
+    payload = _score(app_with_corpus, text, REL_SOURCES)
+    assert payload["external_context"]["passed"] is True, payload["external_context"]
+
+
+def test_gate_indicator_source_url_in_key_figures_passes(app_with_corpus, indicator_tmp, tmp_path, quality_tmp):
+    from datasources import indicators as ind_store
+
+    ind_store.store_points(
+        [
+            ind_store.IndicatorPoint(
+                source="fts",
+                indicator="fts_requirements_revised",
+                country_iso3="SDN",
+                value=2_700_000_000,
+                unit="USD",
+                measure_type="flow",
+                source_tier="tier_1_core",
+                as_of_date="2026-11-01",
+                source_url="https://fts.unocha.org/plans/1/summary",
+            )
+        ]
+    )
+    text = "## Key Figures\n\nRequirements 2.7 billion USD (https://fts.unocha.org/plans/1/summary).\n\n" + EXTERNAL_OK
+    payload = _score(app_with_corpus, text, REL_SOURCES)
+    assert payload["external_context"]["passed"] is True, payload["external_context"]
+
+
+def test_gate_unknown_reliefweb_url_only_warns(app_with_corpus, indicator_tmp, quality_tmp):
+    text = "## Key Figures\n\nSee https://reliefweb.int/report/123 for cases.\n\n" + EXTERNAL_OK
+    payload = _score(app_with_corpus, text, REL_SOURCES)
+    assert payload["external_context"]["passed"] is True
+    assert [w["rule"] for w in payload["external_context"]["warnings"]] == ["source_unknown"]
+
+
+def test_gate_missing_corpus_does_not_fail_key_figures(app_with_corpus, indicator_tmp, tmp_path, quality_tmp):
+    corpus.configure(str(tmp_path / "absent.db"))
+    text = "## Key Figures\n\nSee https://www.bbc.com/news/x for context.\n\n" + EXTERNAL_OK
+    payload = _score(app_with_corpus, text, REL_SOURCES)
+    assert payload["external_context"]["passed"] is True
+    assert payload["external_context"]["key_figures_checked"] is True
+
+
+def test_gate_item_without_date_fails(app_with_corpus, indicator_tmp, quality_tmp):
+    body = (
+        f"## {SECTION_TITLE}\n\n{SECTION_NOTICE}\n\nSearch status: searched\n\n"
+        "- Cholera cases rose 40% [1]. | Publisher: OCHA | URL: https://www.unocha.org/x\n"
+    )
+    payload = _score(app_with_corpus, GATE_BODY + "\n" + body, REL_SOURCES)
+    assert "item_missing_date" in _external_rules(payload)
+
+
+def test_gate_does_not_change_numeric_score(app_with_corpus, indicator_tmp, quality_tmp):
+    without = _score(app_with_corpus, GATE_BODY, REL_SOURCES)
+    with_section = _score(app_with_corpus, GATE_BODY + "\n" + EXTERNAL_OK, REL_SOURCES)
+    assert with_section["score"] == without["score"]
+    assert with_section["components"] == without["components"]
+    assert with_section["numeric_sentences"] == without["numeric_sentences"]
+    assert with_section["uncited_sentences"] == without["uncited_sentences"]
+
+
+def test_gate_quality_log_stores_final_passed(app_with_corpus, indicator_tmp, quality_tmp):
+    from mcp_server import quality_log
+
+    payload = _score(app_with_corpus, GATE_BODY, REL_SOURCES)
+    assert payload["passed"] is False
+    assert quality_log.summary(days=1)["pass_rate"] == 0.0
+
+    payload = _score(app_with_corpus, GATE_BODY + "\n" + EXTERNAL_OK, REL_SOURCES)
+    expected = 1.0 if payload["passed"] else 0.0
+    # Two submissions: the first failed, so the rate is (0 + expected) / 2.
+    assert quality_log.summary(days=1)["pass_rate"] == pytest.approx(expected / 2)
+
+
+def test_gate_internal_error_returns_not_ok(app_with_corpus, indicator_tmp, quality_tmp, monkeypatch):
+    from mcp_server.tools import checks
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("gate broke")
+
+    monkeypatch.setattr(checks, "check_draft", boom)
+    payload = _score(app_with_corpus, GATE_BODY + "\n" + EXTERNAL_OK, REL_SOURCES)
+    assert payload["ok"] is False
+    assert "passed" not in payload
+
+
+def test_outside_checker_known_urls_and_query_rules(corpus_db, indicator_tmp):
+    from mcp_server.tools.checks import make_outside_checker
+
+    is_outside = make_outside_checker(
+        ["https://fts.unocha.org/plans/1/summary", "https://data.humdata.org/organization/wfp?x=1"]
+    )
+    assert is_outside("https://fts.unocha.org/plans/1/summary") is False
+    assert is_outside("https://fts.unocha.org/plans/1/summary?extra=1") is False
+    assert is_outside("https://data.humdata.org/organization/wfp") is True
+    assert is_outside("https://data.humdata.org/organization/wfp?x=1") is False
+    assert is_outside("https://rw.test/1") is False
+    assert is_outside("https://www.bbc.com/news/x") is True
+    assert is_outside("https://reliefweb.int/node/99") is None
+
+
+def test_indicator_source_urls_tolerate_missing_store(tmp_path):
+    from datasources import indicators as ind_store
+    from mcp_server.tools.checks import _indicator_source_urls
+
+    ind_store.configure(str(tmp_path / "never_created.db"))
+    try:
+        assert _indicator_source_urls() == []
+        assert not (tmp_path / "never_created.db").exists()
+    finally:
+        ind_store.configure("")
+
+
+def test_indicator_source_urls_unreadable_store_is_unknown(tmp_path):
+    from datasources import indicators as ind_store
+    from mcp_server.tools.checks import _indicator_source_urls
+
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"this is not a sqlite database" * 64)
+    ind_store.configure(str(broken))
+    try:
+        assert _indicator_source_urls() is None
+    finally:
+        ind_store.configure("")
+
+
+def test_indicator_source_urls_store_without_table_is_unknown(tmp_path):
+    import sqlite3
+
+    from datasources import indicators as ind_store
+    from mcp_server.tools.checks import _indicator_source_urls
+
+    old = tmp_path / "old.db"
+    sqlite3.connect(old).close()
+    ind_store.configure(str(old))
+    try:
+        assert _indicator_source_urls() is None
+    finally:
+        ind_store.configure("")
+
+
+def test_outside_checker_unknown_store_leaves_non_corpus_urls_unknown(corpus_db):
+    from mcp_server.tools.checks import make_outside_checker
+
+    is_outside = make_outside_checker(["https://fts.unocha.org/plans/1/summary"], complete=False)
+    assert is_outside("https://fts.unocha.org/plans/1/summary") is False
+    assert is_outside("https://www.bbc.com/news/x") is None
+    assert is_outside("https://rw.test/1") is False
+
+
+def test_gate_unreadable_indicator_store_warns_instead_of_failing(app_with_corpus, tmp_path, quality_tmp):
+    from datasources import indicators as ind_store
+
+    broken = tmp_path / "broken_gate.db"
+    broken.write_bytes(b"this is not a sqlite database" * 64)
+    ind_store.configure(str(broken))
+    try:
+        text = "## Key Figures\n\nFunding is 42% ([see](https://www.bbc.com/news/x)).\n\n" + EXTERNAL_OK
+        payload = _score(app_with_corpus, text, REL_SOURCES)
+    finally:
+        ind_store.configure("")
+    assert payload["ok"] is True
+    assert "external_in_key_figures" not in _external_rules(payload)
+    assert payload["external_context"]["passed"] is True
+    assert [w["rule"] for w in payload["external_context"]["warnings"]] == ["source_unknown"]
+
+
+def test_gate_draft_over_the_size_limit_is_rejected_before_scoring(app_with_corpus, quality_tmp, monkeypatch):
+    from mcp_server import quality_log
+    from mcp_server.tools import checks
+    from sitrep_eval import harness
+
+    calls = []
+    monkeypatch.setattr(quality_log, "record", lambda **kwargs: calls.append("record"))
+    monkeypatch.setattr(harness, "evaluate", lambda artifact: calls.append("evaluate"))
+    payload = _score(app_with_corpus, "a" * (checks.MAX_DRAFT_CHARS + 1), REL_SOURCES)
+    assert payload["ok"] is False
+    assert "error" in payload
+    assert "passed" not in payload
+    assert calls == []
+
+
+def test_score_tool_describes_sources_json_numbering():
+    from mcp_server.app import create_app
+
+    tools = {t.name: t for t in asyncio.run(create_app().list_tools())}
+    schema = tools["score_sitrep_draft"].inputSchema
+    assert "item n of the list is [n]" in schema["properties"]["sources_json"]["description"]
+
+
+def test_build_sitrep_bundle_instructions_say_the_section_is_always_required(app_with_sudan_corpus):
+    bundle = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})["data"][0]
+    assert "always required, even when nothing was searched" in bundle["instructions"]
+    assert "item n of the list is [n]" in bundle["instructions"]
+    assert "only for information" not in bundle["instructions"]
+
+
+def test_score_sitrep_draft_keeps_numbering_when_a_source_is_not_a_string(app_with_corpus, tmp_path):
+    from mcp_server import quality_log
+
+    quality_log.configure(str(tmp_path / "mcp_events_numbering.db"))
+    quality_log.reset_schema_cache()
+    draft = (
+        "## Key Figures\n\nFunding covers 42% [2].\n\n## Context from outside Sightline\n\n"
+        "Sightline has not verified the information in this section.\n\nSearch status: not_searched\n"
+    )
+    payload = _call(
+        app_with_corpus,
+        "score_sitrep_draft",
+        {"text": draft, "sources_json": '[null, "https://news.example/x"]'},
+    )
+    assert "external_in_key_figures" in [f["rule"] for f in payload["external_context"]["failures"]]
+    quality_log.configure("")

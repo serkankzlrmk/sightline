@@ -123,7 +123,15 @@ search, every indicator row — through curated read-only tools:
 `get_country_brief`, `get_funding_and_displacement`, `list_sitreps`, `get_sitrep` | country cards, indicator summaries, existing analyses |
 `build_sitrep_bundle` | the evidence bundle for a report, with visible pipeline steps |
 `check_sitrep_citations` | deterministic citation audit of a draft |
+`score_sitrep_draft` | the final gate on a finished draft: structure, citations and the outside-context section |
 `verify_claims` | checks that the cited passage or report contains each figure in a claim (textual presence, deterministic), and that the words next to each found figure agree with the claim (context) |
+
+A finished SITREP ends with `score_sitrep_draft`. The section "Context from outside Sightline" is
+always required, even when nothing was searched. The gate needs
+its heading and notice verbatim, one `Search status:` line (`searched`, `searched_no_results` or
+`not_searched`) and items as `- Claim [n]. | Publisher: NAME | Published: YYYY-MM-DD | URL: https://...`.
+Web material never goes in Key Figures, and `Search status: not_searched` passes.
+In `sources_json`, item n of the list is [n].
 
 Passages and figure checks carry `page_start` and `page_end`: the 1-based PDF page
 numbers from text extraction (the page a PDF viewer shows, which can differ from the

@@ -25,7 +25,10 @@ work through the returned `pipeline` array:
 8. **verify_claims(claims)** — each figure with the chunk_id or url it cites (and the
    page, when it cites one); the source must contain it (textual presence, rounding
    tolerated) and the words next to it must agree with the claim. A `context_conflict`
-   figure is not supported: check its row
+   figure is not supported: check its row. Only figures cited to Sightline are checked
+   here: `citation_not_found` is expected for URLs outside Sightline
+9. **score_sitrep_draft(text, sources_json?)** — the final gate: structure, citations and
+   the outside-context section (see below)
 
 The bundle carries `citation_required: true`, `server_llm_used: false` and
 `bundle_version: 2`, so the client cannot mistake it for a finished report.
@@ -108,7 +111,21 @@ records only the numbers (never the draft text):
 - **citations** — every sentence containing a number must carry `[n]` or a URL
 
 Combined score = 50/50, passes at ≥70 with citations ≥80. Uncited sentences are
-returned so the model fixes them. Scores land in `sitrep_quality_scores` and are
+returned so the model fixes them.
+
+The gate also checks the section "Context from outside Sightline", which the numeric score
+ignores but the pass flag does not. The section is
+always required, even when nothing was searched. Its heading and notice must appear verbatim
+(the bundle's `external_context` carries both, with `status_line` and `item_format`). It needs
+one line `Search status:` with the value `searched`, `searched_no_results` or `not_searched`;
+`Search status: not_searched` passes. With `searched` the section lists items, each with a URL,
+a Publisher and a real Published date (YYYY-MM-DD) not in the future.
+In `sources_json`, item n of the list is [n]. Key Figures may not cite a source outside
+Sightline; a URL the gate cannot check only produces a warning.
+
+The pass rate recorded from this version on may fall because of this new rule,
+not because of draft quality, so compare it with earlier periods with care. Scores land in
+`sitrep_quality_scores` and are
 summarised for admins at `/api/admin/mcp/sitrep-quality` (average, median, pass
 rate, uncited count) so quality drift is visible over time.
 
