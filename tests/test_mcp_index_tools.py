@@ -1209,13 +1209,48 @@ def test_build_sitrep_bundle_never_uses_another_country(app_with_sudan_corpus):
 
 
 def test_build_sitrep_bundle_unknown_country_gets_gaps_not_evidence(app_with_corpus):
-    bundle = _call(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "FJI"})["data"][0]
-    assert bundle["country"] == "FJI"
+    bundle = _call(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "QQQ"})["data"][0]
+    assert bundle["country"] == "QQQ"
     assert all(rows == [] for rows in bundle["evidence"].values())
     reasons = {g["reason"] for g in bundle["coverage_gaps"]}
     assert {"country_name_unresolved", "no_matching_passages"} <= reasons
     empty = {g["topic"] for g in bundle["coverage_gaps"] if g["reason"] == "no_matching_passages"}
     assert empty == set(bundle["evidence"])
+
+
+@pytest.fixture()
+def app_with_fiji_corpus(app_with_corpus, corpus_db):
+    """One Fiji report with a body that matches the default sitrep topics."""
+    now = datetime.now(UTC)
+    conn = sqlite3.connect(corpus_db)
+    columns = (
+        "report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at"
+    )
+    conn.execute(
+        f"INSERT INTO reports ({columns}) VALUES (950,'Fiji flood response update',?,'OCHA',"
+        "'https://reliefweb.int/node/950','[\"Fiji\"]','[\"Health\"]','HTML','English',0,1,0,1,?)",
+        ((now - timedelta(days=4)).date().isoformat(), now.isoformat(timespec="seconds")),
+    )
+    content = "Fiji flood response update. " + SUDAN_BODY * 6
+    conn.execute(
+        "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) VALUES (950,0,'html',?,?)",
+        (content, len(content)),
+    )
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    corpus.reset_index_status_cache()
+    return app_with_corpus
+
+
+def test_build_sitrep_bundle_resolves_fiji_by_iso3(app_with_fiji_corpus):
+    bundle = _call(app_with_fiji_corpus, "build_sitrep_bundle", {"country_iso3": "FJI"})["data"][0]
+    assert bundle["country"] == "Fiji"
+    urls = {p["url"] for rows in bundle["evidence"].values() for p in rows}
+    assert "https://reliefweb.int/node/950" in urls
+    reasons = {g["reason"] for g in bundle["coverage_gaps"]}
+    assert "country_name_unresolved" not in reasons
 
 
 @pytest.mark.parametrize("bad_iso", ["Sudan", "SD", "S1N", "ÉTH"])

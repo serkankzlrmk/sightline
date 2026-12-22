@@ -20,6 +20,7 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 import math
 import os
@@ -122,22 +123,80 @@ def _match_country_by_coords(lat: float | None, lng: float | None, max_km: float
     return best_name, _COUNTRY_TO_ISO3.get(best_name, "")
 
 
+# Place names that contain a country's name but lie elsewhere: mapped to the right
+# country, or to None when they belong to no single country.
+_PLACE_OVERRIDES: tuple[tuple[re.Pattern[str], str | None], ...] = tuple(
+    (re.compile(rf"(?<![^\W\d_])(?:{pattern})(?![^\W\d_])", re.IGNORECASE), name)
+    for pattern, name in (
+        (r"P\.\s?N\.\s?G\.?|New Ireland|New Guinea(?!.*Indonesia)", "Papua New Guinea"),
+        (r"D\.?\s?R\.? Congo", "Democratic Republic of the Congo"),
+        (r"Northern Ireland", "United Kingdom"),
+        (r"South Georgia|(?:South|East) China Sea|Chile Rise|Gulf of Mexico|Sea of Japan", None),
+    )
+)
+_US_STATES = (
+    "Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Hawaii|Idaho|Illinois|"
+    "Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|"
+    "Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|"
+    "Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|"
+    "Washington|West Virginia|Wisconsin|Wyoming"
+)
+_US_STATE_SUFFIX = re.compile(rf"(?:^|,\s*)(?:{_US_STATES})$", re.IGNORECASE)
+_GEORGIA_SUFFIX = re.compile(r",\s*Georgia$", re.IGNORECASE)
+
+
+def _country_in_text(text: str, lng: float | None) -> tuple[str, str]:
+    """`(country_name, iso3)` for a country named in free text such as "10 km S of Suva, Fiji"."""
+    from sitrep.countries import country_to_iso3
+
+    # ", Georgia" is the US state only when the event lies in the Americas.
+    if _US_STATE_SUFFIX.search(text) or (lng is not None and lng < -30 and _GEORGIA_SUFFIX.search(text)):
+        return "United States", "USA"
+    for pattern, name in _PLACE_OVERRIDES:
+        if not pattern.search(text):
+            continue
+        if name:
+            return name, country_to_iso3(name)
+        text = pattern.sub(" ", text)
+    for pattern, name, code in _country_name_patterns():
+        if pattern.search(text):
+            return name, code
+    return "", ""
+
+
+@functools.cache
+def _country_name_patterns() -> tuple[tuple[re.Pattern[str], str, str], ...]:
+    """`(pattern, name, iso3)` for every mapped country, longest name first.
+
+    A match needs a non-letter on both sides, so "Oman" does not match inside
+    "Romania", "Niger" not inside "Nigeria", and "Samoa" not inside "American Samoa".
+    """
+    from sitrep.countries import _COUNTRY_TO_ISO3
+
+    ordered = sorted(_COUNTRY_TO_ISO3.items(), key=lambda item: len(item[0]), reverse=True)
+    return tuple(
+        (
+            # An abbreviation ("CAR") matches in capitals only, so the word "car" does not.
+            re.compile(rf"(?<![^\W\d_]){re.escape(cname)}(?![^\W\d_])", 0 if cname.isupper() else re.IGNORECASE),
+            cname,
+            code,
+        )
+        for cname, code in ordered
+    )
+
+
 def _resolve_country(name: str, iso3: str, lat: float | None, lng: float | None) -> tuple[str, str]:
     """Resolve `(country_name, iso3)` using explicit name/iso3 first, then coordinate fallback."""
     clean_iso = (iso3 or "").strip().upper()
     clean_name = (name or "").strip()
     try:
-        from sitrep.countries import _COUNTRY_TO_ISO3
+        from sitrep.countries import _COUNTRY_TO_ISO3, country_to_iso3
 
         if clean_name and len(clean_iso) != 3:
-            clean_iso = _COUNTRY_TO_ISO3.get(clean_name, "")
+            clean_iso = country_to_iso3(clean_name)
             if not clean_iso:
-                low = clean_name.lower()
-                for cname, code in _COUNTRY_TO_ISO3.items():
-                    if cname.lower() == low or cname.lower() in low:
-                        clean_name = cname
-                        clean_iso = code
-                        break
+                found_name, clean_iso = _country_in_text(clean_name, lng)
+                clean_name = found_name or clean_name
         elif len(clean_iso) == 3 and not clean_name:
             clean_name = next((n for n, code in _COUNTRY_TO_ISO3.items() if code == clean_iso), "")
     except Exception:  # noqa: BLE001

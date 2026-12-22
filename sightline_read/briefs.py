@@ -93,6 +93,14 @@ def resolve_country(country: str) -> tuple[str, str]:
         alias = next((canonical for a, canonical in COUNTRY_ALIASES.items() if a.lower() == key), "")
         iso = by_name.get(alias.lower(), "") if alias else ""
     if not iso:
+        # Both directions: "Swaziland" -> "Eswatini", "Macedonia" -> "North Macedonia", ...
+        from sightline_read import corpus
+
+        for variant in corpus.country_variants(raw):
+            iso = by_name.get(variant.lower(), "")
+            if iso:
+                break
+    if not iso:
         kind = "unknown ISO3 code or country name" if len(raw) == 3 else "unknown country"
         return "", f"{kind} {raw!r}: pass an ISO3 code (e.g. SDN) or an English country name (e.g. Sudan)"
     return iso, ""

@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from datasources import hazards as _hazards
+
 
 @pytest.fixture()
 def isolated_hazards_db(tmp_path):
@@ -498,3 +500,130 @@ def test_cems_errors_and_bad_shapes_raise(monkeypatch):
     monkeypatch.setattr(hazards.httpx, "get", lambda *a, **k: _JsonResponse({"detail": "maintenance"}))
     with pytest.raises(hazards.HazardFetchError):
         hazards.fetch_cems_activations()
+
+
+@pytest.mark.parametrize(
+    ("name", "iso3"),
+    [
+        # Official and common spellings resolve through the alias table.
+        ("United Republic of Tanzania", "TZA"),
+        ("Lao People's Democratic Republic (the)", "LAO"),
+        ("Democratic People's Republic of Korea", "PRK"),
+        ("Republic of Korea", "KOR"),
+        ("Micronesia (Federated States of)", "FSM"),
+        ("Republic of Naoero", "NRU"),
+        ("the Republic of North Macedonia", "MKD"),
+        ("Niue (New Zealand)", "NIU"),
+        ("New Caledonia (France)", "NCL"),
+        ("French Polynesia (France)", "PYF"),
+        ("Wallis and Futuna (France)", "WLF"),
+        ("Puerto Rico (The United States of America)", "PRI"),
+        ("Cape Verde", "CPV"),
+        ("East Timor", "TLS"),
+        ("Czech Republic", "CZE"),
+        ("Brunei", "BRN"),
+        ("The Gambia", "GMB"),
+    ],
+)
+def test_resolve_country_name_uses_aliases(name, iso3):
+    from datasources.hazards import _resolve_country
+
+    assert _resolve_country(name, "", None, None)[1] == iso3
+
+
+@pytest.mark.parametrize(
+    ("text", "iso3"),
+    [
+        # Substrings that used to match a longer or different country.
+        ("Romania", "ROU"),
+        ("Flood warning in Romania", "ROU"),
+        ("Oman", "OMN"),
+        ("Dominica", "DMA"),
+        ("Dominican Republic", "DOM"),
+        ("Guinea", "GIN"),
+        ("Papua New Guinea", "PNG"),
+        ("Niger", "NER"),
+        ("Nigeria", "NGA"),
+        ("CAR", "CAF"),
+        ("Nicaragua", "NIC"),
+        ("American Samoa", "ASM"),
+        ("Samoa", "WSM"),
+        ("Democratic Republic of the Congo flood", "COD"),
+        ("Congo", "COG"),
+        # Free-text locations: the country word must stand alone.
+        ("10 km S of Suva, Fiji", "FJI"),
+        ("Near East Coast Of Honshu, Japan", "JPN"),
+        ("Papua New Guinea", "PNG"),
+    ],
+)
+def test_resolve_country_text_matches_whole_words_only(text, iso3):
+    assert _hazards._resolve_country(text, "", None, None)[1] == iso3
+
+
+def test_resolve_country_text_prefers_longest_name():
+    from datasources.hazards import _resolve_country
+
+    assert _resolve_country("Papua New Guinea", "", None, None) == ("Papua New Guinea", "PNG")
+    assert _resolve_country("American Samoa", "", None, None) == ("American Samoa", "ASM")
+    assert _resolve_country("Democratic Republic of the Congo flood", "", None, None)[1] == "COD"
+    assert _resolve_country("10 km S of Suva, Fiji", "", None, None) == ("Fiji", "FJI")
+
+
+def test_resolve_country_keeps_explicit_iso3_and_coordinate_fallback():
+    from datasources.hazards import _resolve_country
+
+    assert _resolve_country("Fiji", "FJI", None, None) == ("Fiji", "FJI")
+    assert _resolve_country("", "", 15.5, 32.5)[1] == "SDN"
+
+
+@pytest.mark.parametrize(
+    ("text", "iso3"),
+    [
+        ("New Ireland Region, P.N.G.", "PNG"),
+        ("New Guinea, P.N.G.", "PNG"),
+        ("Western New Guinea, Indonesia", "IDN"),
+        ("Northern Ireland", "GBR"),
+        ("D.R. Congo", "COD"),
+        ("DR Congo flood", "COD"),
+        ("South China Sea", ""),
+        ("West Chile Rise", ""),
+        ("South Georgia Island Region", ""),
+        ("Gulf Of Mexico", ""),
+        ("China Lake Wildfire, Kern, California", "USA"),
+        ("Panama City Wildfire, Bay, Florida", "USA"),
+        ("Lebanon, Oklahoma", "USA"),
+        ("12 km W of Jal, New Mexico", "USA"),
+        ("California", "USA"),
+        ("Car Wildfire", ""),
+        ("Flood in CAR", "CAF"),
+        ("Dublin, Ireland", "IRL"),
+        ("Tbilisi, Georgia", "GEO"),
+        ("Hainan, China", "CHN"),
+        ("Offshore Valparaiso, Chile", "CHL"),
+    ],
+)
+def test_place_names_that_contain_a_country_name(text, iso3):
+    assert _hazards._resolve_country(text, "", None, None)[1] == iso3
+
+
+def test_georgia_is_the_us_state_only_in_the_americas():
+    assert _hazards._resolve_country("Pine Wildfire, Ware, Georgia", "", 31.2, -82.4)[1] == "USA"
+    assert _hazards._resolve_country("Pine Wildfire, Ware, Georgia", "", 42.0, 43.5)[1] == "GEO"
+
+
+def test_emsc_new_ireland_quake_is_stored_for_papua_new_guinea(monkeypatch):
+    feature = {
+        "id": "20261222_0000001",
+        "geometry": {"type": "Point", "coordinates": [152.6, -4.2, -10]},
+        "properties": {
+            "unid": "20261222_0000001",
+            "time": "2026-12-22T05:00:00Z",
+            "flynn_region": "NEW IRELAND REGION, P.N.G.",
+            "mag": 5.6,
+            "lat": -4.2,
+            "lon": 152.6,
+        },
+    }
+    monkeypatch.setattr(_hazards.httpx, "get", lambda *a, **k: _JsonResponse({"features": [feature]}))
+    rows = _hazards.fetch_emsc_earthquakes(now=datetime(2026, 12, 22, 6, 0, tzinfo=UTC))
+    assert [r["country_iso3"] for r in rows] == ["PNG"]

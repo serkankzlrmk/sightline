@@ -235,22 +235,6 @@ def country_layer_summary(
     meta = MAP_PILOT_LAYERS[layer]
     bounded_limit = max(1, min(int(limit or 100), 100))
 
-    if countries is None:
-        from sitrep.countries import _COUNTRY_TO_ISO3
-
-        # Deduplicate by ISO3 keeping canonical display name, bounded to `bounded_limit`.
-        seen_iso: set[str] = set()
-        countries = []
-        for name, iso in _COUNTRY_TO_ISO3.items():
-            iso_u = (iso or "").strip().upper()
-            if len(iso_u) == 3 and iso_u not in seen_iso:
-                seen_iso.add(iso_u)
-                countries.append((name, iso_u))
-                if len(countries) >= bounded_limit:
-                    break
-    else:
-        countries = [(n, (c or "").strip().upper()) for n, c in countries[:bounded_limit] if c]
-
     # Direct read from the authoritative indicator store (same source as MCP/agent).
     raw_rows = latest_indicators(indicator=layer, limit=500)
     by_iso: dict[str, dict] = {}
@@ -264,6 +248,25 @@ def country_layer_summary(
         prev = by_iso.get(iso)
         if prev is None or (row.get("as_of_date") or "") > (prev.get("as_of_date") or ""):
             by_iso[iso] = row
+
+    if countries is None:
+        from sitrep.countries import _COUNTRY_TO_ISO3
+
+        # Deduplicate by ISO3 keeping canonical display name, in map order.
+        seen_iso: set[str] = set()
+        all_countries: list[tuple[str, str]] = []
+        for name, iso in _COUNTRY_TO_ISO3.items():
+            iso_u = (iso or "").strip().upper()
+            if len(iso_u) == 3 and iso_u not in seen_iso:
+                seen_iso.add(iso_u)
+                all_countries.append((name, iso_u))
+        # Countries with a stored national reading come first, so the cut to
+        # `bounded_limit` keeps them ahead of countries without data.
+        with_reading = [c for c in all_countries if (by_iso.get(c[1]) or {}).get("value") is not None]
+        without = [c for c in all_countries if c not in with_reading]
+        countries = (with_reading + without)[:bounded_limit]
+    else:
+        countries = [(n, (c or "").strip().upper()) for n, c in countries[:bounded_limit] if c]
 
     entries: list[dict] = []
     observed_values: list[float] = []

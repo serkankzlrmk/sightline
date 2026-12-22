@@ -160,3 +160,35 @@ def test_proposal_context_endpoint_auth_parity_and_fail_soft(seeded_indicators_d
     assert degraded["ok"] is True
     assert degraded["degraded"] is True
     assert any("indicators_unavailable:RuntimeError" in w for w in degraded["warnings"])
+
+
+def test_country_layer_default_list_keeps_observed_countries_past_the_limit(seeded_indicators_db):
+    import datasources.indicators as ind
+    from sightline_read.indicators import country_layer_summary
+
+    # Fiji sits after the first 100 map entries, so a plain map-order cut would drop it.
+    ind.store_points(
+        [
+            ind.IndicatorPoint(
+                source="iom_dtm",
+                source_tier="tier_1_core",
+                indicator="dtm_idp_caseload",
+                country_iso3="FJI",
+                admin_pcode="",
+                value=4_200.0,
+                unit="people",
+                measure_type="stock",
+                as_of_date="2026-11-15",
+                round="R01",
+            )
+        ]
+    )
+    res = country_layer_summary(layer="dtm_idp_caseload")
+    entries = res["countries"]
+    assert len(entries) <= 100
+    observed = [c["iso3"] for c in entries if c["status"] == "observed"]
+    assert set(observed) == {"SDN", "TCD", "FJI"}
+    # Observed countries come first, so they are never cut from the default list.
+    assert [c["status"] for c in entries[: len(observed)]] == ["observed"] * len(observed)
+    fiji = next(c for c in entries if c["iso3"] == "FJI")
+    assert fiji["value"] == 4_200.0
