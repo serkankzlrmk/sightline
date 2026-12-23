@@ -244,6 +244,51 @@ def test_a_label_with_brackets_is_recognised_in_the_text(db):
     assert _check("In Homs (city) 7,400 people were reached")["status"] == "context_conflict"
 
 
+def test_the_unit_can_be_in_the_row_label(db):
+    rows = [["CPI inflation (percent)", "27.0"], ["Fuel price (US$)", "27.0"]]
+    table_id = _store(db, ["Indicator", "2027"], rows)
+    assert _check("CPI inflation is 27%", table_id=table_id, row=rows[0][0])["status"] == "supported"
+    assert _check("Fuel price is 27%", table_id=table_id, row=rows[1][0])["status"] != "supported"
+
+
+@pytest.mark.parametrize(
+    ("label", "claim"),
+    [
+        ("Districts with >20% GAM", "27% of districts"),
+        ("Million-plus cities", "27 million people"),
+        ("Kits per thousand people", "27 thousand kits"),
+        ("Kits (per thousand people)", "27 thousand kits"),
+    ],
+)
+def test_a_unit_word_elsewhere_in_the_row_label_is_not_the_unit(db, label, claim):
+    table_id = _store(db, ["Indicator", "Value"], [[label, "27"]])
+    assert _check(claim, table_id=table_id, row=label)["status"] == "not_found_in_source"
+
+
+@pytest.mark.parametrize(
+    ("cell", "claim"),
+    [
+        ("5.000%", "5%"),
+        ("12,345%", "12.345%"),
+        ("1.000 million", "1 million"),
+        ("3,250 million", "3.25 million"),
+        ("0,500", "0.5"),
+        ("1.000", "1.000 kits"),
+    ],
+)
+def test_likely_decimals_and_quoted_cells_are_kept(db, cell, claim):
+    table_id = _store(db, ["Indicator", "Value"], [["Rate", cell]])
+    assert _check(claim, table_id=table_id, row="Rate")["status"] == "supported"
+
+
+def test_a_grouped_number_is_not_read_as_a_decimal(db):
+    table_id = _store(db, ["Place", "Kits"], [["Homs", "1,000"], ["Hama", "1.000"], ["Lara", "625.748"]])
+    for row in ("Homs", "Hama"):
+        assert _check("1 kit", table_id=table_id, row=row)["status"] == "not_found_in_source"
+        assert _check("1,000 kits", table_id=table_id, row=row)["status"] == "supported"
+    assert _check("625,748 kits", table_id=table_id, row="Lara")["status"] == "supported"
+
+
 def test_a_number_of_a_label_alone_does_not_support_a_claim(db):
     assert _check("3 people arrived", table_id=2)["status"] == "not_found_in_source"
     both = _check("In Phase 3 areas 510 women arrived in June", table_id=2)

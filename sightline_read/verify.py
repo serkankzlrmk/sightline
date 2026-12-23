@@ -875,6 +875,11 @@ def _finish(item: dict, numbers: list[dict], cited: tuple[int, int] | None, inco
 _SPACED_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})+(?![\d])")
 
 
+_ROW_UNIT = re.compile(r"\(([^()]*)\)|,\s*([^,()]*)$")
+# "(>20% GAM)" and "(per thousand people)" do not give the unit of the row's values.
+_NOT_A_UNIT = re.compile(r"\d|\bper\b(?!\s+cent)", re.IGNORECASE)
+
+
 class _CellFigure(NamedTuple):
     row: int
     column: int
@@ -884,7 +889,27 @@ class _CellFigure(NamedTuple):
 def _cell_mentions(cell: str) -> list[NumberMention]:
     """Figures of a table cell. A bare 2014 is a value here, and "740 000" is one number."""
     joined = _SPACED_THOUSANDS.sub(lambda match: match.group(0).replace(" ", "\u202f"), cell)
-    return [_mention(match) for match in _NUMBER.finditer(joined)]
+    return [_cell_mention(match) for match in _NUMBER.finditer(joined)]
+
+
+def _row_unit(label: str) -> str:
+    """The unit a row label gives in brackets or after its last comma: "Growth (percent)", "Coverage, %"."""
+    parts = [part for found in _ROW_UNIT.findall(label) for part in found if part]
+    return " ".join(part for part in parts if not _NOT_A_UNIT.search(part))
+
+
+def _cell_mention(match: re.Match) -> NumberMention:
+    """A figure of a cell without the unlikely decimal reading: a plain "1,000" or "1.000" is never 1.
+
+    "5.000%", "3,250 million" and "0,500" keep it, because decimals are likely there.
+    """
+    mention = _mention(match)
+    if len(mention.values) < 2 or mention.percent or mention.scale != 1 or match.group("gint").startswith("0"):
+        return mention
+    whole = max(mention.values)
+    if match.group("sep") == "," or match.group("gint").endswith("000"):
+        return replace(mention, values=(whole,), mantissa=whole, decimals=0)
+    return mention
 
 
 def _cited_table(conn: sqlite3.Connection | None, claim: dict, cache: dict) -> tuple[dict | None, str]:
@@ -949,7 +974,11 @@ def _best_cell(table: dict, mention: NumberMention, side: claim_context.ClaimSid
     """
     matches: list[tuple[int, int, _CellFigure, str]] = []
     for figure in table["figures"]:
-        kind = match_kind(mention, figure.mention, f"{table['header'][figure.column]} {table['title']}")
+        # The unit can be in the column header, the row label ("Growth (percent)") or the title.
+        units = f"{table['header'][figure.column]} {_row_unit(table['rows'][figure.row][0])} {table['title']}"
+        kind = match_kind(mention, figure.mention, units)
+        if mention.raw.strip() == figure.mention.raw.strip():
+            kind = "exact"  # quoted as written, whichever way "1.000" is read
         if kind is not None:
             here = (figure.row in place.rows.cited) + (figure.column in place.columns.cited)
             matches.append((-here, -_RANK[kind], figure, kind))
