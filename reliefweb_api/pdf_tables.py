@@ -1,0 +1,974 @@
+"""Read numeric tables from report PDFs without a model.
+
+ReliefWeb reports rarely draw a full grid around their tables, so the reader looks
+for numbers that line up in columns, takes the text to their left as row labels and
+the text above them as column headers.
+
+A wrong pairing of label and number is worse than a missing table. Every check
+therefore rejects the whole table when it is in doubt, and a rejected table is only
+counted, never returned.
+
+What it cannot tell, so that a returned table may still need care:
+
+- A table can be incomplete: rows or a last column that hold text instead of numbers,
+  and rows separated by such text, may be missing. The cells returned are not affected.
+- Without lines, a section name set exactly as close to the row above as a wrapped label
+  is read as the end of that label.
+- A single word closely above one column header is read as part of that header, also
+  when it was meant for the next columns too.
+- Without lines, two counts on two lines of one cell, next to a label on two lines, are
+  read as two rows.
+- Text drawn in the invisible render mode, or covered by a shape, is read as visible.
+"""
+
+from __future__ import annotations
+
+import bisect
+import io
+import logging
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from statistics import median
+
+logger = logging.getLogger(__name__)
+
+# Dashboards and maps with very many glyphs take seconds per page and hold no table
+# this reader can accept.
+MAX_PAGE_CHARS = 25_000
+MAX_PAGE_SHAPES = 30_000
+MIN_ROWS = 3
+MAX_LABEL_CHARS = 220
+MAX_LABEL_LINES = 12  # above or below the values of one row
+MAX_HEADER_LINES = 8
+# Points: a gap this small next to the table means that a column was cut off.
+NEIGHBOUR_GAP = 60.0
+
+_UNIT = r"(?:%|[KkMB]|bn|mn|m|million|billion|YER|USD|CHF|EUR)"
+_NUMBER = re.compile(
+    rf"^[<>≤≥~≈+\-−–(▲▼]*\s*(?:US\$|[$€£]|USD|CHF|EUR|YER)?\s*[+\-−–]?\d[\d.,]*(?:\s\d{{3}})*(?:/\d+)?\s*{_UNIT}?(?:/{_UNIT})?\)?\*?"
+    r"(?:\s*\(\d[\d.,]*\s*%\)|\s*\|\s*\d[\d.,]*\s*%)?$"  # "12 (40%)", "12 | 40%"
+)
+_NO_VALUE = {"-", "–", "—", "--", "…", "...", "n/a", "N/A", "NA", "NR", "n.a."}
+_YEAR = re.compile(r"^(?:19|20)\d\d$")
+_ICON = re.compile(r"[\ue000-\uf8ff]")  # private-use glyphs: icon fonts
+_HEADER_WORD = re.compile(r"(?!(?:to|and|or|à|et|a|y)\b)[^\W\d_]+")
+_CAPTION = re.compile(r"(?:table|tableau|tabla|cuadro|figure|figura|graphique|gráfico)\s*\d", re.IGNORECASE)
+_SHARE = re.compile(r"^(?:\(.*\)|[\d.,]+\s*%)$")
+_CONTENTS = re.compile(r"\b(?:contents|sommaire|table des matières|contenido|índice)\b", re.IGNORECASE)
+_UNREADABLE = "\ufffd"
+
+
+@dataclass
+class PdfTable:
+    page: int  # 1-based
+    title: str
+    header: list[str]  # one entry per column, the label column first
+    rows: list[list[str]]
+    bbox: tuple[float, float, float, float]  # x0, top, x1, bottom in points
+
+
+@dataclass
+class TableResult:
+    tables: list[PdfTable] = field(default_factory=list)
+    rejected: Counter = field(default_factory=Counter)  # reason -> count
+    skipped_pages: list[int] = field(default_factory=list)
+
+
+@dataclass
+class _Cell:
+    text: str
+    x0: float
+    x1: float
+    size: float
+    crossed: bool = False  # a vertical line runs through the text
+    box: tuple[float, float] | None = None  # the vertical lines on both sides, if drawn
+
+    @property
+    def is_value(self) -> bool:
+        return self.text in _NO_VALUE or bool(_NUMBER.match(self.text))
+
+    @property
+    def is_number(self) -> bool:
+        return self.text not in _NO_VALUE and bool(_NUMBER.match(self.text))
+
+
+@dataclass
+class _Line:
+    y: float  # vertical centre
+    top: float
+    bottom: float
+    cells: list[_Cell]
+
+
+@dataclass
+class _Rule:
+    x0: float
+    x1: float
+    y: float
+
+
+class _Reject(Exception):
+    """The candidate cannot be read with certainty; the message is the reason."""
+
+
+class _TooSmall(_Reject):
+    """Aligned numbers on one or two lines: not a table, so not worth counting."""
+
+
+def _overlap(a0: float, a1: float, b0: float, b1: float) -> float:
+    return min(a1, b1) - max(a0, b0)
+
+
+# --- page layout -----------------------------------------------------------------
+
+
+def _footnote_marks(chars: list[dict]) -> set[int]:
+    """Ids of raised digits attached to a word or number ("194,342,769²¹")."""
+    glyphs = [c for c in chars if c["text"].strip() and c.get("upright", True)]
+    by_x1 = sorted(glyphs, key=lambda c: c["x1"])
+    ends = [c["x1"] for c in by_x1]
+    marks: dict[int, dict] = {}  # id(char) -> the full-size char it follows
+    for c in sorted(glyphs, key=lambda c: c["x0"]):
+        if not (c["text"].isdigit() or c["text"] in ",*"):
+            continue
+        near = by_x1[bisect.bisect_left(ends, c["x0"] - 3) : bisect.bisect_right(ends, c["x0"] + 3)]
+        for previous in near:
+            base = marks.get(id(previous), previous)
+            if previous is c or not base["top"] - c["size"] < c["top"] < base["bottom"]:
+                continue
+            # Some reports raise footnote digits without making them smaller.
+            smaller = c["size"] <= 0.93 * base["size"]
+            rise = (base["bottom"] - c["bottom"]) / base["size"]
+            # More than two thirds up is the line above in tightly set text.
+            if (0.12 if smaller else 0.3) < rise < 0.65:
+                marks[id(c)] = base
+                break
+    return set(marks)
+
+
+def _cells(words: list[dict]) -> list[_Cell]:
+    cells: list[_Cell] = []
+    for w in sorted(words, key=lambda w: w["x0"]):
+        size = w["bottom"] - w["top"]
+        # Between digits only a normal space may be a thousands separator.
+        digits = bool(cells) and cells[-1].text[-1].isdigit() and w["text"][0].isdigit()
+        if cells and w["x0"] - cells[-1].x1 < (0.33 if digits else 0.45) * max(size, cells[-1].size):
+            last = cells[-1]
+            last.text += " " + w["text"]
+            last.x1 = max(last.x1, w["x1"])
+            last.size = max(last.size, size)
+        else:
+            cells.append(_Cell(w["text"], w["x0"], w["x1"], size))
+    return cells
+
+
+def _lines(words: list[dict]) -> list[_Line]:
+    groups: list[tuple[float, list[dict]]] = []
+    for w in sorted(words, key=lambda w: w["top"] + w["bottom"]):
+        y = (w["top"] + w["bottom"]) / 2
+        if groups and abs(y - groups[-1][0]) < 0.35 * (w["bottom"] - w["top"]) + 0.5:
+            groups[-1][1].append(w)
+        else:
+            groups.append((y, [w]))
+    return [_Line(y, min(w["top"] for w in ws), max(w["bottom"] for w in ws), _cells(ws)) for y, ws in groups]
+
+
+def _word_text(word: dict, hidden: set[int]) -> str:
+    """The word, or a marker when it may be hidden or two texts are printed over each other."""
+    chars = [c for c in word["chars"] if c["text"].strip()]
+    if any(id(c) in hidden for c in chars):
+        return _UNREADABLE
+    stacked = sum(
+        _overlap(a["x0"], a["x1"], b["x0"], b["x1"]) > 0.75 * min(a["x1"] - a["x0"], b["x1"] - b["x0"])
+        for a, b in zip(chars, chars[1:], strict=False)
+    )
+    return _UNREADABLE if stacked >= 2 else word["text"]
+
+
+def _is_white(color, space: str = "") -> bool:
+    if space in ("Separation", "DeviceN", "Pattern", "Indexed"):
+        return False  # a full tint of an ink is written like white
+    if isinstance(color, (int, float)):
+        color = (color,)
+    if not isinstance(color, (tuple, list)) or not all(isinstance(c, (int, float)) for c in color):
+        return False
+    return all(c <= 0.02 for c in color) if len(color) == 4 else bool(color) and all(c >= 0.98 for c in color)
+
+
+def _outside_page(page) -> set[int]:
+    """Ids of characters outside the visible part of the page."""
+    x0, top, x1, bottom = page.cropbox
+    return {id(c) for c in page.chars if c["x1"] <= x0 or c["x0"] >= x1 or c["bottom"] <= top or c["top"] >= bottom}
+
+
+def _white_on_white(page) -> set[int]:
+    """Ids of white characters with no background found: hidden, or on one that was missed."""
+    white = [c for c in page.chars if _is_white(c.get("non_stroking_color"), str(c.get("ncs") or ""))]
+    if not white:
+        return set()
+    shapes = [s for s in page.rects + page.curves if s.get("fill") and not _is_white(s.get("non_stroking_color"))]
+    backgrounds = [(s["x0"], s["top"], s["x1"], s["bottom"]) for s in shapes + page.images]
+    found = set()
+    for c in white:
+        x, y = (c["x0"] + c["x1"]) / 2, (c["top"] + c["bottom"]) / 2
+        if not any(a <= x <= b and t <= y <= u for a, t, b, u in backgrounds):
+            found.add(id(c))
+    return found
+
+
+def _page_layout(page) -> tuple[list[_Line], list[_Rule]]:
+    marks = _footnote_marks(page.chars) | _outside_page(page)
+    hidden = _white_on_white(page)
+    rules = [_Rule(e["x0"], e["x1"], e["top"]) for e in page.edges if e["orientation"] == "h"]
+    clean = page.filter(lambda o: id(o) not in marks and not _ICON.match(o.get("text") or ""))
+    words = clean.extract_words(x_tolerance_ratio=0.15, y_tolerance=2, return_chars=True)
+    words = [{**w, "text": _word_text(w, hidden)} for w in words if w.get("upright", True)]
+    lines = _lines(words)
+    uprights = {(round(e["x0"], 1), e["top"], e["bottom"]) for e in page.edges if e["orientation"] == "v"}
+    for line in lines:
+        xs = sorted({x for x, top, bottom in uprights if top < line.y < bottom})
+        for cell in line.cells:
+            left, right = bisect.bisect(xs, cell.x0 + 2), bisect.bisect(xs, cell.x1 - 2)
+            cell.crossed = left < right
+            if left == right and 0 < left < len(xs):
+                cell.box = (xs[left - 1], xs[left])
+    return lines, rules
+
+
+# --- finding candidates ----------------------------------------------------------
+
+
+def _is_year_row(line: _Line, x0: float = 0.0, x1: float = float("inf")) -> bool:
+    numbers = [c.text for c in line.cells if c.is_number and _overlap(c.x0, c.x1, x0, x1) > 0]
+    return bool(numbers) and all(_YEAR.match(t) for t in numbers)
+
+
+def _aligned(a: _Cell, b: _Cell) -> bool:
+    return min(abs(a.x0 - b.x0), abs(a.x1 - b.x1), abs(a.x0 + a.x1 - b.x0 - b.x1) / 2) < 4
+
+
+def _merge_spans(spans: list[list[float]]) -> list[list[float]]:
+    merged: list[list[float]] = []
+    for span in sorted(spans):
+        if merged and _overlap(*merged[-1], *span) > 0:
+            merged[-1][1] = max(merged[-1][1], span[1])
+        else:
+            merged.append(list(span))
+    return merged
+
+
+def _candidates(lines: list[_Line]) -> list[tuple[list[int], list[list[float]]]]:
+    """(line indexes, value column spans) of number columns that share their rows."""
+    columns: list[list[tuple[int, _Cell]]] = []
+    for i, line in enumerate(lines):
+        if len(line.cells) < 2 or _is_year_row(line):
+            continue
+        for cell in (c for c in line.cells if c.is_value):
+            for column in columns:
+                j, last = column[-1]
+                if j != i and line.y - lines[j].y < 75 and _aligned(cell, last):
+                    column.append((i, cell))
+                    break
+            else:
+                columns.append([(i, cell)])
+    columns = [c for c in columns if len(c) >= MIN_ROWS]
+
+    groups: list[tuple[set[int], list[list[float]]]] = []
+    for column in sorted(columns, key=len, reverse=True):
+        rows = {i for i, _ in column}
+        span = [min(c.x0 for _, c in column), max(c.x1 for _, c in column)]
+        for group_rows, spans in groups:
+            if len(rows & group_rows) >= 0.6 * min(len(rows), len(group_rows)):
+                group_rows |= rows
+                spans.append(span)
+                break
+        else:
+            groups.append((rows, [span]))
+
+    result: list[tuple[list[int], list[list[float]]]] = []
+    for rows, spans in groups:
+        spans = _merge_spans(spans)
+        inside = [c for i in rows for c in lines[i].cells if any(_overlap(c.x0, c.x1, *s) > 0 for s in spans)]
+        if not any(c.is_number for c in inside):
+            continue
+        # Rows whose numbers sit in the same columns but are aligned differently.
+        for i in range(max(min(rows) - 3, 0), min(max(rows) + 4, len(lines))):
+            if i not in rows and not _is_year_row(lines[i]):
+                values = [c for c in lines[i].cells if c.is_value]
+                if values and any(_overlap(c.x0, c.x1, *s) > 0 for c in values for s in spans):
+                    rows.add(i)
+        result.append((sorted(rows), spans))
+    return result
+
+
+# --- reading one candidate -------------------------------------------------------
+
+
+def _split_at_headers(lines: list[_Line], rows: list[int], spans: list[list[float]]) -> list[list[int]]:
+    """Split where text appears inside a value column: a second header starts there."""
+    parts: list[list[int]] = [[rows[0]]]
+    for previous, current in zip(rows, rows[1:], strict=False):
+        between = [c for line in lines[previous + 1 : current] for c in line.cells]
+        if any(_overlap(c.x0, c.x1, *s) > 1 and not c.is_value for c in between for s in spans):
+            parts.append([])
+        parts[-1].append(current)
+    return parts
+
+
+def _text_columns(lines: list[_Line], rows: list[int], values: list[list[float]]) -> list[list[float]]:
+    """Text columns left of the last value column; the leftmost one holds the labels."""
+    found: list[list[float]] = []
+    for edge in ("x0", "x1"):
+        stacks: list[list[_Cell]] = []
+        for i in rows:
+            for cell in lines[i].cells:
+                if cell.is_value or cell.x1 > values[-1][1] or any(_overlap(cell.x0, cell.x1, *v) > 0 for v in values):
+                    continue
+                for stack in stacks:
+                    if abs(getattr(stack[0], edge) - getattr(cell, edge)) < 2.5:
+                        stack.append(cell)
+                        break
+                else:
+                    stacks.append([cell])
+        found += [
+            [min(c.x0 for c in s), max(c.x1 for c in s)] for s in stacks if len(s) >= max(MIN_ROWS, 0.5 * len(rows))
+        ]
+    return _merge_spans(found)
+
+
+def _column_of(cell: _Cell, columns: list[list[float]]) -> int | None:
+    hits = [j for j, c in enumerate(columns) if _overlap(cell.x0, cell.x1, *c) > 1]
+    if len(hits) > 1:
+        raise _Reject("cell spans columns")
+    return hits[0] if hits else None
+
+
+class _LabelFitter:
+    """Decide which text lines above and below belong to the label of each row.
+
+    ``ys`` are the row positions, ``own[r]`` says whether row r has label text on its own
+    line, and ``extra[r]`` lists the label-only lines before row r (the last entry: those
+    after the last row). Labels are either centred on their row or start on it, in the
+    same way for the whole table. A layout with no reading, or with several equally good
+    ones, is rejected.
+    """
+
+    def __init__(
+        self,
+        ys: list[float],
+        own: list[bool],
+        extra: list[list[float]],
+        cuts: list[float],
+        size: float,
+        edges: list[float],
+    ):
+        self.ys, self.own, self.extra, self.cuts, self.size = ys, own, extra, cuts, size
+        self.edges = edges  # all lines drawn there, also those too close to text to be cuts
+        self.max_gap = 1.6 * size
+
+    def _cut_between(self, a: float, b: float) -> bool:
+        return any(a < cut < b for cut in self.cuts)
+
+    def _separate(self, a: float, b: float) -> bool:
+        return b - a > self.max_gap or self._cut_between(a, b)
+
+    def _block_ok(self, r: int, above: list[float], below: list[float], centred: bool) -> bool:
+        y = self.ys[r]
+        block = above + ([y] if self.own[r] else []) + below
+        if not block or self._cut_between(min(block[0], y), max(block[-1], y)):
+            return False
+        if any(b - a > self.max_gap for a, b in zip(block, block[1:], strict=False)):
+            return False
+        if centred:
+            return abs((block[0] + block[-1]) / 2 - y) < 0.3 * self.size
+        return self.own[r] and not above
+
+    def _free_ok(self, r: int, used: int, above: int) -> bool:
+        """Lines between two labels that belong to neither must stand clearly apart."""
+        lines = self.extra[r]
+        free = lines[used : len(lines) - above]
+        if not free:
+            return True
+        if r == 0:  # header text, unless it stands as close as a wrapped label
+            return self._separate(free[-1], lines[len(lines) - above] if above else self.ys[r])
+        before = lines[used - 1] if used else self.ys[r - 1]
+        if r == len(self.ys):
+            return self._separate(before, free[0])
+        after = lines[len(lines) - above] if above else self.ys[r]
+        chain = [before, *free, after]
+        return all(self._separate(a, b) for a, b in zip(chain, chain[1:], strict=False))
+
+    def _solve(self, centred: bool) -> tuple[int, int, tuple] | None:
+        """(free lines, number of best readings, one best reading) or None."""
+        # Key: how many lines after row r-1 that row already took.
+        states: dict[int, tuple[int, int, tuple]] = {0: (0, 1, ())}
+        for r in range(len(self.ys)):
+            before, after = self.extra[r], self.extra[r + 1]
+            following: dict[int, tuple[int, int, tuple]] = {}
+            for used, (cost, ways, chosen) in states.items():
+                for a in range(min(len(before) - used, MAX_LABEL_LINES) + 1):
+                    if not self._free_ok(r, used, a):
+                        continue
+                    new_cost = cost + (len(before) - used - a if r else 0)
+                    for b in range(min(len(after), MAX_LABEL_LINES) + 1):
+                        if not self._block_ok(r, before[len(before) - a :], after[:b], centred):
+                            continue
+                        old = following.get(b)
+                        if old is None or new_cost < old[0]:
+                            following[b] = (new_cost, ways, (*chosen, (a, b)))
+                        elif new_cost == old[0]:
+                            following[b] = (new_cost, old[1] + ways, old[2])
+            states = following
+        final = [s for used, s in states.items() if self._free_ok(len(self.ys), used, 0)]
+        if not final:
+            return None
+        best = min(s[0] for s in final)
+        final = [s for s in final if s[0] == best]
+        return best, sum(s[1] for s in final), final[0][2]
+
+    def _wraps_like_rows(self, reading: tuple) -> bool:
+        """Lines of one label must be evenly set, and closer than the next row or section."""
+        blocks: list[list[float]] = []
+        used = 0
+        for r, (above, below) in enumerate(reading):
+            before, after = self.extra[r], self.extra[r + 1]
+            if r:
+                blocks += [[y] for y in before[used : len(before) - above]]
+            block = before[len(before) - above :] + ([self.ys[r]] if self.own[r] else []) + after[:below]
+            blocks.append(block)
+            used = below
+        leading = [b - a for block in blocks for a, b in zip(block, block[1:], strict=False)]
+        if not leading:
+            return False
+        apart = [
+            b[0] - a[-1]
+            for a, b in zip(blocks, blocks[1:], strict=False)
+            if not any(a[-1] < edge < b[0] for edge in self.edges)
+        ]
+        if not self.cuts and max(leading) > 1.35 * self.size:
+            return True
+        return max(leading) > 1.15 * min(leading) or (bool(apart) and max(leading) > 0.9 * min(apart))
+
+    def fit(self) -> tuple:
+        """Per row: how many label lines directly above and below it belong to it."""
+        centred, starting = self._solve(True), self._solve(False)
+        solutions = [s for s in (centred, starting) if s and not self._wraps_like_rows(s[2])]
+        if not solutions:
+            raise _Reject("labels do not fit rows")
+        best = min(s[0] for s in solutions)
+        solutions = [s for s in solutions if s[0] == best]
+        if any(s[1] > 1 for s in solutions) or len({s[2] for s in solutions}) > 1:
+            raise _Reject("labels are ambiguous")
+        return solutions[0][2]
+
+
+def _boxed_columns(cell: _Cell, line: list[_Cell], columns: list[list[float]], leaves: list[bool]) -> list[int]:
+    """Columns between the vertical lines around a header cell, if these lines tell.
+
+    ``leaves`` says which columns have a header cell of their own between lines. Without
+    these, wide boxes only mean that few lines are drawn.
+    """
+    if not cell.box:
+        return []
+    left, right = cell.box
+    inside = [j for j, (a, b) in enumerate(columns) if left - 1 < (a + b) / 2 < right + 1]
+    if len(inside) > 1:
+        alone = not any(c is not cell and _overlap(c.x0, c.x1, left, right) > 0 for c in line)
+        centred = abs(cell.x0 + cell.x1 - left - right) / 2 < 0.1 * (right - left)
+        if 0 in inside or not alone or not all(leaves[j] for j in inside):
+            return []
+        if not centred and cell.x0 - left > 1.5 * cell.size:
+            return []
+    return inside
+
+
+def _header_columns(cell: _Cell, line: list[_Cell], columns: list[list[float]], leaves: list[bool]) -> list[int]:
+    """Columns below a header cell: several for a group header, none if it is unclear."""
+    boxed = _boxed_columns(cell, line, columns, leaves)
+    if boxed:
+        return boxed
+    shares = [_overlap(cell.x0, cell.x1, a, b) / min(cell.x1 - cell.x0, b - a) for a, b in columns]
+    covered = [j for j, share in enumerate(shares) if share > 0.4]
+    if covered:
+        return covered
+    touched = [j for j, share in enumerate(shares) if share > 0]
+    return touched if len(touched) == 1 else []
+
+
+def _title(lines: list[_Line], last: int, cell: _Cell) -> str:
+    """The title that ends in this cell, with the lines it was wrapped from."""
+    parts = [cell]
+    for i in range(last - 1, max(last - 3, -1), -1):
+        above: list[_Cell] = []
+        for c in lines[i].cells:  # justified text has wide gaps
+            if c.x0 - above[-1].x1 < 1.5 * c.size if above else abs(c.x0 - cell.x0) < 3 and abs(c.size - cell.size) < 1:
+                above.append(c)
+        if not above or lines[i + 1].top - lines[i].bottom > 0.5 * cell.size:
+            break
+        parts = above + parts
+    return " ".join(c.text for c in parts)
+
+
+def _check_title(cell: _Cell, columns: list[list[float]]) -> None:
+    """A line over only some of the value columns is a group header, not a title."""
+    first, x1 = columns[1][0], columns[-1][1]
+    if cell.x0 > columns[0][1] and cell.x1 - cell.x0 < 0.5 * (x1 - first) and not _CAPTION.match(cell.text):
+        raise _Reject("unclear group header")
+
+
+def _group_columns(cell: _Cell, below: list[int], extents: list[list[float]], free: list[int]) -> list[int]:
+    """All columns under a group header, found by its being centred over them."""
+    fits: list[tuple[float, list[int]]] = []
+    for a in range(below[0], 0, -1):
+        for b in range(below[-1], len(extents)):
+            if all(j in below or j in free for j in range(a, b + 1)):
+                left, right = extents[a][0], extents[b][1]
+                error = abs(cell.x0 + cell.x1 - left - right) / 2
+                if error < 0.1 * (right - left):
+                    fits.append((error, list(range(a, b + 1))))
+    if not fits or (len(below) == 1 and (len(fits) > 1 or fits[0][1] == below)):
+        raise _Reject("unclear group header")
+    return min(fits)[1]
+
+
+def _read_header(
+    lines: list[_Line], rules: list[_Rule], rows: list[int], columns: list[list[float]], taken: set[int]
+) -> tuple[list[str], str, tuple[int, str] | None]:
+    """Read upwards from the first row.
+
+    Returns the header text per column, the title, and the line (index, text) between
+    header and first row that names the group of rows below it, if there is one.
+    """
+    x0, x1 = columns[0][0], columns[-1][1]
+    header: list[list[str]] = [[] for _ in columns]
+    title = ""
+    group: tuple[int, str] | None = None
+    group_over: list[int] = []
+    overhangs = False
+    first = rows[0]
+    pitch = sorted(lines[b].y - lines[a].y for a, b in zip(rows, rows[1:], strict=False))[(len(rows) - 1) // 2]
+    previous = lines[first].top
+    used = full_lines = 0
+    full_y, full_plain = 0.0, False
+    years_with_label = False
+    extents = [list(c) for c in columns]  # columns including their header text
+    lowest: list[_Cell | None] = [None] * len(columns)  # the header text nearest above
+    tops = [0.0] * len(columns)
+    leaves = [False] * len(columns)
+    text_size = 0.0
+    for i in range(first - 1, -1, -1):
+        if i in taken:
+            previous = lines[i].top
+            continue
+        line = lines[i]
+        cells = [c for c in line.cells if c.x1 > x0 - 2 and c.x0 < x1 + 2]
+        beyond = next((c for c in line.cells if c.x0 >= x1 + 2), None)
+        if beyond and previous - line.bottom < 2.2 * beyond.size:
+            near = beyond.x0 < x1 + (1 if header[-1] else 2) * beyond.size
+            if (near and len(cells) > 1) or (beyond.box and beyond.box[0] < sum(columns[-1]) / 2):
+                raise _Reject("neighbouring column")
+        if not cells:
+            continue
+        # The header may stand as far from the first row as the rows from each other.
+        size = max(c.size for c in cells)
+        reach = 2.2 * size
+        if not any(header) and group is None:
+            reach = max(reach, 1.2 * pitch)
+        gap = previous - line.bottom
+        spans = [_header_columns(c, cells, columns, leaves) for c in cells]
+        # Above a complete header only group headers may keep a distance.
+        if all(header) and not any(len(span) > 1 and 0 not in span for span in spans):
+            reach = min(reach, size)
+        if gap > reach:
+            # Text cells one row above a complete header: that header is itself a row.
+            over = {j for c in cells for j, col in enumerate(columns) if _overlap(c.x0, c.x1, *col) > 0}
+            if all(header) and gap < max(2.2 * size, 1.2 * pitch) and len(cells) > 1 and len(over) > 0.7 * len(columns):
+                raise _Reject("text rows above the numbers")
+            if len(cells) == 1 and all(header) and gap < 2.2 * size:
+                _check_title(cells[0], columns)
+            title = (
+                _title(lines, i, cells[0]) if len(cells) == 1 and gap < 2.2 * size and size >= 0.95 * text_size else ""
+            )
+            break
+        covered = spans[0]
+        lone = len(cells) == 1 and cells[0].x0 < columns[1][0] and 0 in covered
+        if len(cells) == 1 and not used:
+            group, group_over = (i, cells[0].text), covered
+            # A header lines up with one side of its column, a group name does not.
+            if covered:
+                sides = (columns[covered[0]][0] - cells[0].x0, cells[0].x1 - columns[covered[0]][1])
+                overhangs = min(abs(side) for side in sides) > 0.3 * size
+            previous, used = line.top, 1
+            continue
+        if group and len(group_over) == 1 and used == 1 and gap < 0.4 * size:
+            header[group_over[0]].append(group[1])  # it only continues a wrapped header
+            group = None
+        elif group and len(group_over) == 1 and (group[1][0] == "(" or (group_over != [0] and not overhangs)):
+            header[group_over[0]].append(group[1])
+            group = None
+        middle = abs(cells[0].x0 + cells[0].x1 - x0 - x1) / 2 < 0.03 * (x1 - x0) and len(covered) > 1
+        over_all = (lone or (len(cells) == 1 and middle)) and all(header[1:]) and (header[0] or len(covered) > 1)
+        wide_box = len(cells) == 1 and len(_boxed_columns(cells[0], cells, columns, leaves)) > 1
+        if not wide_box and (over_all or (len(cells) == 1 and all(header) and gap > 0.4 * size)):
+            _check_title(cells[0], columns)
+            title = _title(lines, i, cells[0])
+            break
+        if _CAPTION.match(cells[0].text):
+            title = cells[0].text
+            for a, b in zip(cells, cells[1:], strict=False):
+                if b.x0 - a.x1 > 3 * size:
+                    break
+                title += " " + b.text
+            break
+        if any(c.is_number and not _YEAR.match(c.text) for c in cells):
+            break
+        if any(c.x1 - c.x0 > 0.7 * (x1 - x0) for c in cells):
+            title = _title(lines, i, cells[0]) if lone else ""
+            break
+        text_size = max(text_size, size)
+        used += 1
+        if used > MAX_HEADER_LINES:
+            raise _Reject("header too long")
+        full_lines += 0 in spans[0] and len(spans) > 1
+        full = len({j for span in spans for j in span}) == len(columns)
+        # Two such lines as far apart as the rows: the lower one may be a row of text.
+        plain = full and all(len(span) == 1 for span in spans)
+        if full_lines > 3 or (
+            full and full_y and full_y - line.y > (1.35 * size if plain and full_plain else 0.9 * pitch)
+        ):
+            raise _Reject("text rows above the numbers")
+        if years_with_label and 0 in spans[0] and len(spans) > 1:
+            raise _Reject("row of years")
+        full_y, full_plain = (line.y, plain) if full else (full_y, full_plain)
+        years_with_label = years_with_label or (0 in spans[0] and _is_year_row(line, columns[1][0], x1))
+        free = [j for j in range(1, len(columns)) if header[j] and not any(j in span for span in spans)]
+        pieces: list[list[_Cell]] = [[] for _ in columns]
+        shared = [False] * len(columns)
+        for cell, below in zip(cells, spans, strict=True):
+            if not below:
+                raise _Reject("header cell between columns")
+            if len(below) > 1 and cell.crossed:
+                raise _Reject("header cells run together")
+            lower = lowest[below[0]]
+            if (
+                lower
+                and len(_boxed_columns(cell, cells, columns, leaves)) < 2
+                and 0 not in below
+                and (below[0] - 1 in free or below[-1] + 1 in free)
+            ):
+                space = min(tops[j] for j in below) - line.bottom
+                ruled = any(
+                    line.y < rule.y < line.bottom + space + 0.3 * size
+                    and _overlap(rule.x0, rule.x1, cell.x0, cell.x1) > 0
+                    for rule in rules
+                )
+                # Between lines, wrapped text may be set loosely; the cells beside it are
+                # then centred on it, while leaf headers below a group share one line.
+                beside = [j for j in (below[0] - 1, below[-1] + 1) if j in free]
+                boxed = _boxed_columns(cell, cells, columns, leaves) and all(
+                    abs(tops[j] - tops[below[0]]) > 0.2 * size for j in beside
+                )
+                wrapped = not ruled and space < (0.9 if boxed else 0.4) * size and _aligned(cell, lower)
+                if not wrapped and len(_boxed_columns(cell, cells, columns, leaves)) == 1:
+                    raise _Reject("unclear group header")  # its box says one column, its place a group
+                if len(below) > 1 or not wrapped:
+                    below = _group_columns(cell, below, extents, free)
+            for j in below:
+                pieces[j].append(cell)
+                shared[j] = shared[j] or len(below) > 1
+                leaves[j] = leaves[j] or _boxed_columns(cell, cells, columns, leaves) == [j]
+        for j, parts in enumerate(pieces):
+            if len(parts) > 1 and shared[j]:
+                raise _Reject("unclear group header")
+            if parts:
+                header[j].insert(0, " ".join(c.text for c in parts))
+                lowest[j], tops[j] = _Cell("", parts[0].x0, parts[-1].x1, size), line.top
+                if not shared[j]:
+                    extents[j] = [min(extents[j][0], parts[0].x0), max(extents[j][1], parts[-1].x1)]
+        previous = line.top
+    # One line of text between number rows, all equally far apart, is a row and no header.
+    if used == 1 and i and not title:
+        above = lines[i]
+        numbers = [c for c in above.cells if c.is_number and any(_overlap(c.x0, c.x1, *col) > 0 for col in columns[1:])]
+        if numbers and not _is_year_row(above) and previous - above.bottom < 1.2 * pitch:
+            raise _Reject("text rows above the numbers")
+    # What was taken as the title may be the name of a group of rows below the real header.
+    if title and i and lines[i].top - lines[i - 1].bottom < 1.2 * pitch:
+        over = {j for c in lines[i - 1].cells for j, col in enumerate(columns) if _overlap(c.x0, c.x1, *col) > 0}
+        if len(lines[i - 1].cells) > 2 and 0 in over and len(over) > 0.7 * len(columns):
+            raise _Reject("text rows above the numbers")
+    if group and len(group_over) == 1 and group_over != [0] and not header[group_over[0]]:
+        header[group_over[0]].append(group[1])
+        group = None
+    # "Share" next to "2026 Share" lacks the group header that tells the two apart.
+    last = [h[-1] if h else "" for h in header]
+    if any(len(h) == 1 and last.count(h[0]) > 1 for h in header[1:]) or len({*map(tuple, header)}) < len(header):
+        raise _Reject("repeated column headers")
+    if title[:1].islower() or title[:1] in ")-–,;":  # only the end of a sentence was found
+        title = ""
+    return [" ".join(h) for h in header], title, group
+
+
+def _only_shares(values: list[str]) -> bool:
+    return all(_SHARE.match(v) for v in values if v and v not in _NO_VALUE)
+
+
+def _in_pairs(joined: list[bool]) -> bool:
+    """Whether rows come two by two; ``joined[r]`` ties row r to the next one."""
+    twice = any(a and b for a, b in zip(joined, joined[1:], strict=False))
+    return not twice and sum(joined) >= max(2, 0.4 * len(joined))
+
+
+def _read_rows(
+    lines: list[_Line], rules: list[_Rule], rows: list[int], values: list[list[float]], page: int
+) -> PdfTable:
+    while rows and _is_year_row(lines[rows[0]], values[0][0], values[-1][1]):
+        rows = rows[1:]  # years above the first row are column headers
+    if len(rows) < MIN_ROWS:
+        raise _TooSmall("too few rows")
+    text_columns = _text_columns(lines, rows, values)
+    if not text_columns or text_columns[0][0] > values[0][0]:
+        raise _Reject("no row labels")
+    if any(t[0] > values[0][1] for t in text_columns):
+        raise _Reject("text column between values")
+    columns = _merge_spans([list(c) for c in text_columns + values])
+    if len(columns) != len(text_columns) + len(values):
+        raise _Reject("columns overlap")
+    x0, x1 = columns[0][0], columns[-1][1]
+    label_limit = columns[1][0]
+
+    row_set = set(rows)
+    grid: list[list[str]] = []
+    own: list[bool] = []
+    extra: list[list[int]] = [[]]
+    size = sorted(c.size for i in rows for c in lines[i].cells)[sum(len(lines[i].cells) for i in rows) // 2]
+
+    def label_cells(line: _Line) -> list[_Cell]:
+        return [c for c in line.cells if c.x1 > x0 - 1 and c.x0 < label_limit - 1]
+
+    outside = 0
+    for i in range(max(rows[0] - 6, 0), min(rows[-1] + 7, len(lines))):
+        line = lines[i]
+        inside = rows[0] < i < rows[-1]
+        near = [c for c in line.cells if x0 - NEIGHBOUR_GAP < c.x1 <= x0 - 1 or x1 + 1 <= c.x0 < x1 + NEIGHBOUR_GAP]
+        # A number further right on the same line continues the row, however far away.
+        right = next((c for c in line.cells if c.x0 >= x1 + 1), None)
+        if (inside or i in row_set) and any(len(c.text) <= 25 for c in near):
+            outside += 1
+        elif i in row_set and right and (right.is_number or (right.text[0].isdigit() and len(right.text) <= 25)):
+            outside += 1
+        if i in row_set:
+            grid.append([""] * len(columns))
+            for cell in line.cells:
+                if cell.x1 <= x0 - 1 or cell.x0 >= x1 + 1:
+                    continue
+                if cell.crossed and cell.is_value and " " in cell.text:
+                    raise _Reject("values run together")
+                j = _column_of(cell, columns)
+                if j is None or grid[-1][j]:
+                    raise _Reject("cell outside columns" if j is None else "two cells in one place")
+                if j and list(columns[j]) in values and not cell.is_value:
+                    raise _Reject("text in value column")
+                grid[-1][j] = cell.text
+            own.append(bool(grid[-1][0]))
+            extra.append([])
+            continue
+        years = i > rows[-1] and _is_year_row(line, values[0][0], values[-1][1])
+        if (
+            years
+            and label_cells(line)
+            and line.y - lines[rows[-1]].y < 1.5 * (lines[rows[-1]].y - lines[rows[0]].y) / (len(rows) - 1)
+        ):
+            raise _Reject("row of years")
+        labels = label_cells(line)
+        others = [c for c in line.cells if c.x0 >= label_limit - 1 and c.x0 < x1 + 1]
+        if inside and (others or len(labels) > 1):
+            raise _Reject("unplaced text")
+        if len(labels) == 1 and not others:
+            extra[-1].append(i)
+    if outside >= max(2, 0.15 * len(rows)):
+        raise _Reject("neighbouring column")
+
+    first_y, last_y = lines[rows[0]].y, lines[rows[-1]].y
+    width = min(label_limit, x1) - x0
+    cuts = sorted(
+        {
+            round(r.y, 1)
+            for r in rules
+            if first_y - 6 * size < r.y < last_y + 6 * size and _overlap(r.x0, r.x1, x0, label_limit) > 0.6 * width
+        }
+    )
+    # An edge that runs through text is cell shading, not a line between rows.
+    text_ys = [line.y for line in lines if label_cells(line)]
+    cuts = [y for y in cuts if all(abs(y - t) > 0.4 * size for t in text_ys)]
+    # Between lines set as close as wrapped text it is the shading of a single line.
+    close = [(a, b) for a, b in zip(text_ys, text_ys[1:], strict=False) if a >= first_y and b - a < 1.35 * size]
+    ruled = [y for y in cuts if not any(a < y < b for a, b in close)]
+    ys = [lines[i].y for i in rows]
+    gaps = [b - a for a, b in zip(ys, ys[1:], strict=False)]
+    joined = [not any(a < y < b for y in cuts) for a, b in zip(ys, ys[1:], strict=False)]
+    ruled_rows = sum(joined) < 0.5 * len(joined)
+    for upper, lower, gap, open_ in zip(grid, grid[1:], gaps, joined, strict=False):
+        # Two lines closer than the rows are one row when only they lack a line between
+        # them, or when the lower one holds nothing but the shares of the upper one.
+        below_count = _only_shares(lower[1:]) and not _only_shares(upper[1:])
+        if (open_ and ruled_rows and gap < 1.6 * size) or (below_count and gap < 0.85 * median(gaps)):
+            raise _Reject("values on two lines")
+    if _in_pairs(joined):
+        raise _Reject("values on two lines")
+    reading = _LabelFitter(ys, own, [[lines[i].y for i in part] for part in extra], ruled, size, cuts).fit()
+
+    taken: set[int] = set()
+    body: list[list[str]] = []
+    for r, (above, below) in enumerate(reading):
+        before = extra[r][len(extra[r]) - above :]
+        after = extra[r + 1][:below]
+        free = [i for i in extra[r] if i not in taken and i not in before] if r else []
+        sections = [label_cells(lines[i])[0].text for i in free]
+        body += [[text] + [""] * (len(columns) - 1) for text in sections]
+        taken.update(before, after)
+        block = [*before, rows[r], *after] if grid[r][0] else before + after
+        for a, b in zip(block, block[1:], strict=False):
+            # Either shading inside one label, or a line between two rows set very close.
+            drawn = any(lines[a].y < y < lines[b].y for y in cuts)
+            if drawn and not label_cells(lines[b])[0].text[:1].islower():
+                raise _Reject("labels are ambiguous")
+        parts = [label_cells(lines[i])[0].text for i in before] + [grid[r][0]]
+        parts += [label_cells(lines[i])[0].text for i in after]
+        body.append([" ".join(p for p in parts if p), *grid[r][1:]])
+
+    header, title, group = _read_header(lines, rules, rows, columns, taken)
+    if group:
+        taken.add(group[0])
+        body.insert(0, [group[1]] + [""] * (len(columns) - 1))
+    _check(header, title, body, len(text_columns))
+    top = min(lines[i].top for i in {rows[0], *taken})
+    bottom = max(lines[i].bottom for i in {rows[-1], *taken})
+    if any(
+        _UNREADABLE in cell.text and _overlap(cell.x0, cell.x1, x0, x1) > 0
+        for line in lines
+        if top - 8 * size < line.y < bottom + 3 * size
+        for cell in line.cells
+    ):
+        raise _Reject("unreadable text")
+    return PdfTable(page, title, header, body, (round(x0, 1), round(top, 1), round(x1, 1), round(bottom, 1)))
+
+
+def _check(header: list[str], title: str, body: list[list[str]], text_columns: int) -> None:
+    if not all(re.search(r"[^\W\d_]|\d{4}|%", h) for h in header[1:]):
+        raise _Reject("missing column header")
+    if any(re.search(r"\d", h) and not _YEAR.match(h) and not _HEADER_WORD.search(h) for h in header[1:]):
+        raise _Reject("numbers in the header")  # a row above was not recognised as one
+    if any(h.count("(") != h.count(")") for h in header):
+        raise _Reject("incomplete column header")
+    if any(len(h) > MAX_LABEL_CHARS for h in header) or any(len(row[0]) > MAX_LABEL_CHARS for row in body):
+        raise _Reject("running text")
+    cells = [cell for row in body for cell in row]
+    if any(_UNREADABLE in cell for cell in [*header, *cells]):
+        raise _Reject("overprinted text")
+    if any(re.search(r"(\S)\1{4}", cell.replace(".", "")) for cell in [*header, *cells]):
+        raise _Reject("overprinted text")
+    if _CONTENTS.search(title) or any(re.fullmatch(r"[IVXLCivxlc]+", h) for h in header[1:]):
+        raise _Reject("table of contents")
+    if len(body) > 1 and body[0][0][:1].islower() and body[1][0][:1].islower():
+        raise _Reject("running text")
+    if header[0][:1].islower() or any(h in _NO_VALUE for h in header[1:]):
+        raise _Reject("text rows above the numbers")  # the end of a wrapped row label
+    if any(row[0][:1].islower() and (len(row[0]) > 60 or not any(row[1:])) for row in body):
+        raise _Reject("running text")
+    if any(not re.search(r"[^\W\d_]", row[0]) for row in body):
+        raise _Reject("label without letters")
+    # The same label twice means that the group it belongs to was not read.
+    seen: set[tuple[str, ...]] = set()
+    for row in body:
+        key = tuple(row[:text_columns])
+        if not any(row[1:]):
+            seen.clear()
+        elif key in seen:
+            raise _Reject("repeated row labels")
+        else:
+            seen.add(key)
+    filled = [row for row in body if any(row[1:])]
+    # A share below its count, in the same cell: two lines of one row, not two rows.
+    shares = [_only_shares(row[text_columns:]) for row in filled]
+    if _in_pairs([not a and b for a, b in zip(shares, shares[1:], strict=False)]):
+        raise _Reject("values on two lines")
+    if sum(bool(c) for row in filled for c in row) < 0.7 * len(filled) * len(header):
+        raise _Reject("too many empty cells")
+
+
+# --- public interface ------------------------------------------------------------
+
+
+def read_page(page, number: int) -> tuple[list[PdfTable], Counter]:
+    """Tables of one pdfplumber page, and the reasons for rejected candidates."""
+    lines, rules = _page_layout(page)
+    tables: list[PdfTable] = []
+    rejected: Counter = Counter()
+    refused: list[tuple[float, float, float, float]] = []
+    for rows, values in _candidates(lines):
+        for part in _split_at_headers(lines, rows, values):
+            box = (values[0][0], lines[part[0]].top, values[-1][1], lines[part[-1]].bottom)
+            try:
+                tables.append(_read_rows(lines, rules, part, values, number))
+            except _TooSmall:
+                continue
+            except _Reject as reason:
+                rejected[str(reason)] += 1
+                refused.append(box)
+
+    def touches(a, b) -> bool:
+        return _overlap(a[0], a[2], b[0], b[2]) > 0 and _overlap(a[1], a[3], b[1], b[3]) > 0
+
+    # Two readings of the same area cannot both be trusted.
+    kept = []
+    for table in tables:
+        if any(touches(table.bbox, box) for box in refused) or any(
+            touches(table.bbox, other.bbox) for other in tables if other is not table
+        ):
+            rejected["overlapping candidates"] += 1
+        else:
+            kept.append(table)
+    kept.sort(key=lambda t: (t.bbox[1], t.bbox[0]))
+    return kept, rejected
+
+
+def _is_scan(page) -> bool:
+    """A page image with a text layer from character recognition, which misreads digits."""
+    area = page.width * page.height
+    return not page.rects and any(i["width"] * i["height"] > 0.8 * area for i in page.images)
+
+
+def extract_tables(data: bytes) -> TableResult:
+    """Read all tables of a PDF. A page that fails is skipped, not fatal.
+
+    Raises ValueError when the file cannot be opened (damaged, empty or encrypted).
+
+    The limits below apply after a page has been parsed, so a hostile file can still cost
+    much time and memory: call this in a separate process with a time and memory limit.
+    """
+    import pdfplumber
+    from pdfplumber.utils.exceptions import PdfminerException
+
+    result = TableResult()
+    try:
+        document = pdfplumber.open(io.BytesIO(data))
+    except PdfminerException as exc:
+        raise ValueError("unreadable PDF") from exc
+    with document as pdf:
+        for number, page in enumerate(pdf.pages, start=1):
+            try:
+                shapes = len(page.rects) + len(page.lines) + len(page.curves)
+                if len(page.chars) > MAX_PAGE_CHARS or shapes > MAX_PAGE_SHAPES or _is_scan(page):
+                    result.skipped_pages.append(number)
+                    continue
+                tables, rejected = read_page(page, number)
+                result.tables += tables
+                result.rejected += rejected
+            except Exception as exc:  # malformed page content
+                logger.warning("Table reading failed on page %d: %s", number, type(exc).__name__)
+                result.skipped_pages.append(number)
+            finally:
+                page.close()
+    return result

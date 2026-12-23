@@ -20,6 +20,8 @@ boto3>=1.34.0
 # numbers are compared with a fresh extraction (scripts/backfill_chunk_pages.py).
 pypdf==7.4.2
 PyMuPDF>=1.24.0
+# Exact pin: table reading depends on glyph positions, which change between releases.
+pdfplumber==0.11.11
 
 # DOCX processing (for reference document uploads)
 python-docx>=1.1.0
