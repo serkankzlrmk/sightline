@@ -111,6 +111,12 @@ def tr_corpus(tmp_path, monkeypatch):
         ("Türkiye", "Turkey"),
         ("TUR", "Türkiye"),
         ("syria", "Syrian Arab Republic"),
+        ("DRC", "Democratic Republic of the Congo"),
+        ("CAR", "Central African Republic"),
+        ("UAE", "United Arab Emirates"),
+        ("UK", "United Kingdom"),
+        ("US", "United States"),
+        ("Gaza Strip", "occupied Palestinian territory"),
     ],
 )
 def test_country_variants_expand_both_directions(given, expected):

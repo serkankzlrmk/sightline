@@ -126,6 +126,8 @@ search, every indicator row — through curated read-only tools:
 `score_sitrep_draft` | the final gate on a finished draft: structure, citations and the outside-context section |
 `verify_claims` | checks that the cited passage or report contains each figure in a claim (textual presence, deterministic), and that the words next to each found figure agree with the claim (context) |
 
+Paging: `list_reports` and `get_report_passages` (without a query) continue with `next_cursor`; pass it back as `cursor`, and it is absent on the last page. `browse_corpus` and `list_indicators` continue with `next_offset`; pass it back as `offset`, and it is `null` on the last page. A page can hold fewer rows than `limit` when the response size limit is reached, so follow the position until it is absent or `null` rather than stopping at a short page. The `country` filter of `list_reports` and `browse_corpus` matches exactly: use an ISO3 code (e.g. `SDN`) or the full English country name (e.g. `Sudan`). When a country filter matches no report and the name is not a known country, the response carries a `country_note`, which lists similar names stored in the corpus (e.g. `Mayotte (France)` for `Mayotte`).
+
 A finished SITREP ends with `score_sitrep_draft`. The section "Context from outside Sightline" is
 always required, even when nothing was searched. The gate needs
 its heading and notice verbatim, one `Search status:` line (`searched`, `searched_no_results` or

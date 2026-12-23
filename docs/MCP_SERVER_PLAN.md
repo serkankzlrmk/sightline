@@ -105,7 +105,7 @@ checks and resources/prompts).
   and each call appears in `mcp_events` tied to the right uid.
 - Two users cannot see each other's data or quota; revoked token rejected immediately.
 - Injection fixture ("ignore previous instructions…") does not change tool behaviour.
-- Oversized results truncate with `truncated: true` + `next_cursor`.
+- Oversized results truncate with `truncated: true`; paged tools also return the next position.
 - No Sightline LLM inference is billed for MCP browse/search calls (verified in logs).
 
 ## 7. Status log

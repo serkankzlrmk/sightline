@@ -121,6 +121,9 @@ COUNTRY_ALIASES: dict[str, str] = {
 # ── Reverse aliases (common → ReliefWeb) ────────────────────────────────────
 REVERSE_COUNTRY_ALIASES: dict[str, str] = {v: k for k, v in COUNTRY_ALIASES.items()}
 
+# Common abbreviations that are neither ISO3 codes nor names above (lowercase key -> ISO3).
+COUNTRY_ABBREVIATIONS: dict[str, str] = {"drc": "COD", "car": "CAF", "uae": "ARE", "uk": "GBR", "us": "USA"}
+
 
 def get_country_coords(country: str) -> dict:
     """Get coordinates for a country name, trying aliases if direct lookup fails."""

@@ -193,6 +193,8 @@ def test_search_evidence_fts_query_is_phrase_quoted(app_with_corpus):
 def test_list_reports_and_get_report(app_with_corpus):
     listed = _call(app_with_corpus, "list_reports", {"limit": 5})
     assert listed["total"] == 1
+    assert "next_cursor" not in listed
+    assert "next_offset" not in listed
     item = _call(app_with_corpus, "get_report", {"report_id": 1})
     assert item["data"][0]["report_id"] == 1
     missing = _call(app_with_corpus, "get_report", {"report_id": 424242})
@@ -1710,3 +1712,301 @@ def test_score_sitrep_draft_keeps_numbering_when_a_source_is_not_a_string(app_wi
     )
     assert "external_in_key_figures" in [f["rule"] for f in payload["external_context"]["failures"]]
     quality_log.configure("")
+
+
+# ── paging: list_reports, browse_corpus, list_indicators ───────────────────
+
+# Report 1 (2026-11-20) plus reports 2..12 (2026-11-02..12): all Sudan, newest first.
+PAGING_REPORT_IDS = [1, *range(12, 1, -1)]
+PAGING_INDICATOR_NAMES = [f"fixture_indicator_{i:02d}" for i in range(12)]
+
+
+@pytest.fixture()
+def paging_corpus(corpus_db):
+    conn = sqlite3.connect(corpus_db)
+    for report_id in range(2, 13):
+        conn.execute(
+            "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+            "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                report_id,
+                f"Sudan situation report {report_id}",
+                f"2026-11-{report_id:02d}",
+                "OCHA",
+                f"https://rw.test/{report_id}",
+                '["Sudan"]',
+                '["Health"]',
+                "HTML",
+                "English",
+                0,
+                1,
+                0,
+                1,
+                "2026-11-21T06:10:00",
+            ),
+        )
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    return corpus_db
+
+
+def _paging_app(corpus_db, tmp_path, monkeypatch, max_chars):
+    from mcp_server import audit, quota
+
+    events_db = tmp_path / f"events_paging_{max_chars}.db"
+    monkeypatch.setattr(quota, "db_path", lambda: str(events_db), raising=False)
+    monkeypatch.setattr(audit, "db_path", lambda: str(events_db), raising=False)
+    quota.reset_schema_cache()
+    audit.reset_schema_cache()
+    return create_app(
+        Settings(
+            dev_mode=True,
+            dev_token="test-dev-token",
+            corpus_db_path=str(corpus_db),
+            max_response_chars=max_chars,
+        )
+    )
+
+
+def _walk_pages(app, tool, args, *, next_arg, id_key, max_calls=20):
+    """Follow next_cursor (next_arg="cursor") or next_offset (next_arg="offset") to the end.
+
+    Returns (collected ids, number of truncated pages, last payload).
+    """
+    collected: list = []
+    truncated_pages = 0
+    calls = 0
+    while True:
+        calls += 1
+        assert calls <= max_calls, f"{tool} did not finish within {max_calls} calls"
+        payload = _call(app, tool, args)
+        collected.extend(item[id_key] for item in payload["data"])
+        truncated_pages += bool(payload.get("truncated"))
+        if next_arg == "cursor":
+            nxt = payload.get("next_cursor")
+            if nxt is None:
+                return collected, truncated_pages, payload
+            args = {**args, "cursor": nxt}
+        else:
+            assert "next_cursor" not in payload, tool
+            nxt = payload["next_offset"]
+            if nxt is None:
+                return collected, truncated_pages, payload
+            args = {**args, "offset": nxt}
+
+
+def test_list_reports_walks_every_page_in_order(paging_corpus, tmp_path, monkeypatch):
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 1_000)
+    ids, truncated_pages, last = _walk_pages(app, "list_reports", {"limit": 25}, next_arg="cursor", id_key="report_id")
+    assert ids == PAGING_REPORT_IDS
+    assert len(set(ids)) == len(ids)
+    assert truncated_pages >= 1
+    assert "next_cursor" not in last
+    assert "next_offset" not in last
+
+
+def test_browse_corpus_walks_every_page_in_order(paging_corpus, tmp_path, monkeypatch):
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 1_000)
+    ids, truncated_pages, last = _walk_pages(
+        app, "browse_corpus", {"limit": 100}, next_arg="offset", id_key="report_id"
+    )
+    assert ids == PAGING_REPORT_IDS
+    assert len(set(ids)) == len(ids)
+    assert truncated_pages >= 1
+    assert last["next_offset"] is None
+
+
+def _same_day_indicator_points():
+    from datasources import indicators as ind_store
+
+    return [
+        ind_store.IndicatorPoint(
+            source="fts",
+            indicator=name,
+            country_iso3="SDN",
+            value=float(i),
+            unit="USD",
+            measure_type="flow",
+            source_tier="tier_1_core",
+            as_of_date="2026-11-01",
+        )
+        for i, name in enumerate(PAGING_INDICATOR_NAMES)
+    ]
+
+
+def test_list_indicators_walks_every_page_in_order(paging_corpus, tmp_path, monkeypatch):
+    from datasources import indicators as ind_store
+
+    # create_app() binds the indicator store itself, so the store is configured after the app exists.
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 1_000)
+    ind_store.configure(str(tmp_path / "indicators_paging.db"))
+    try:
+        ind_store.store_points(_same_day_indicator_points())
+        ids, truncated_pages, last = _walk_pages(
+            app,
+            "list_indicators",
+            {"country_iso3": "SDN", "limit": 300},
+            next_arg="offset",
+            id_key="indicator",
+        )
+        assert ids == PAGING_INDICATOR_NAMES
+        assert len(set(ids)) == len(ids)
+        assert truncated_pages >= 1
+        assert last["next_offset"] is None
+    finally:
+        ind_store.configure("")
+
+
+def test_list_indicators_negative_offset_is_clamped(paging_corpus, tmp_path, monkeypatch):
+    from datasources import indicators as ind_store
+
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 24_000)
+    ind_store.configure(str(tmp_path / "indicators_paging_clamp.db"))
+    try:
+        ind_store.store_points(_same_day_indicator_points())
+        base = {"country_iso3": "SDN", "limit": 3}
+        from_zero = _call(app, "list_indicators", {**base, "offset": 0})
+        negative = _call(app, "list_indicators", {**base, "offset": -5})
+        assert negative["data"] == from_zero["data"]
+        assert negative["next_offset"] == from_zero["next_offset"] == 3
+    finally:
+        ind_store.configure("")
+
+
+def test_list_reports_normal_size_pages_five_five_two(paging_corpus, tmp_path, monkeypatch):
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 24_000)
+    first = _call(app, "list_reports", {"limit": 5})
+    second = _call(app, "list_reports", {"limit": 5, "cursor": first["next_cursor"]})
+    last = _call(app, "list_reports", {"limit": 5, "cursor": second["next_cursor"]})
+    assert [len(p["data"]) for p in (first, second, last)] == [5, 5, 2]
+    assert "next_cursor" in first and "next_cursor" in second
+    assert "next_cursor" not in last
+    assert "truncated" not in last
+
+
+def test_list_reports_offset_past_the_end_is_empty_without_next_cursor(paging_corpus, tmp_path, monkeypatch):
+    from sightline_read.response import encode_cursor
+
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 24_000)
+    payload = _call(app, "list_reports", {"limit": 5, "cursor": encode_cursor(100)})
+    assert payload["data"] == []
+    assert "next_cursor" not in payload
+    assert "truncated" not in payload
+
+
+def test_browse_corpus_offset_past_the_end_is_empty_without_next_offset(paging_corpus, tmp_path, monkeypatch):
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 24_000)
+    payload = _call(app, "browse_corpus", {"limit": 5, "offset": 100})
+    assert payload["data"] == []
+    assert payload["total"] == 12
+    assert payload["next_offset"] is None
+    assert "next_cursor" not in payload
+    assert "country_note" not in payload
+
+
+def test_negative_offset_and_cursor_are_clamped_to_zero(paging_corpus, tmp_path, monkeypatch):
+    from sightline_read.response import encode_cursor
+
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 24_000)
+    browse_zero = _call(app, "browse_corpus", {"limit": 3, "offset": 0})
+    browse_negative = _call(app, "browse_corpus", {"limit": 3, "offset": -5})
+    assert browse_negative["data"] == browse_zero["data"]
+    assert browse_negative["next_offset"] == browse_zero["next_offset"] == 3
+
+    reports_zero = _call(app, "list_reports", {"limit": 3})
+    reports_negative = _call(app, "list_reports", {"limit": 3, "cursor": encode_cursor(-5)})
+    assert reports_negative["data"] == reports_zero["data"]
+
+
+def test_rows_larger_than_budget_advance_one_at_a_time(paging_corpus, tmp_path, monkeypatch):
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 10)
+    collected: list = []
+    calls = 0
+    cursor = ""
+    while True:
+        calls += 1
+        assert calls <= 20
+        args = {"limit": 25, "cursor": cursor} if cursor else {"limit": 25}
+        payload = _call(app, "list_reports", args)
+        assert payload["returned"] == 1
+        collected.extend(item["report_id"] for item in payload["data"])
+        if "next_cursor" not in payload:
+            break
+        cursor = payload["next_cursor"]
+    assert collected == PAGING_REPORT_IDS
+
+
+def test_no_next_cursor_from_truncated_funding_response(paging_corpus, tmp_path, monkeypatch):
+    from datasources import indicators as ind_store
+
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 1_000)
+    ind_store.configure(str(tmp_path / "indicators_paging_funding.db"))
+    try:
+        ind_store.store_points(_same_day_indicator_points())
+        payload = _call(app, "get_funding_and_displacement", {"country_iso3": "SDN"})
+        assert payload["truncated"] is True
+        assert "next_cursor" not in payload
+    finally:
+        ind_store.configure("")
+
+
+def test_country_note_for_unrecognised_country_in_both_tools(paging_corpus, tmp_path, monkeypatch):
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 24_000)
+    listed = _call(app, "list_reports", {"country": "Atlantis"})
+    browsed = _call(app, "browse_corpus", {"country": "Atlantis"})
+    for payload in (listed, browsed):
+        assert payload["total"] == 0
+        assert payload["country_note"].startswith("Country 'Atlantis' was not recognised")
+
+
+def test_country_note_absent_for_known_country_without_reports(paging_corpus, tmp_path, monkeypatch):
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 24_000)
+    listed = _call(app, "list_reports", {"country": "Yemen"})
+    browsed = _call(app, "browse_corpus", {"country": "Yemen"})
+    for payload in (listed, browsed):
+        assert payload["total"] == 0
+        assert "country_note" not in payload
+
+
+def test_country_note_absent_for_world_with_unmatched_publisher(paging_corpus, tmp_path, monkeypatch):
+    conn = sqlite3.connect(paging_corpus)
+    conn.execute(
+        "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+        "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+        "VALUES (13,'Global overview','2026-11-13','WHO','https://rw.test/13','[\"World\"]','[\"Health\"]',"
+        "'HTML','English',0,1,0,1,'2026-11-21T06:10:00')"
+    )
+    conn.commit()
+    corpus.rebuild(conn)
+    conn.close()
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 24_000)
+    listed = _call(app, "list_reports", {"country": "World", "publisher": "NOPE"})
+    browsed = _call(app, "browse_corpus", {"country": "World", "publisher": "NOPE"})
+    for payload in (listed, browsed):
+        assert payload["total"] == 0
+        assert "country_note" not in payload
+
+
+def test_country_note_absent_for_offset_past_the_end(paging_corpus, tmp_path, monkeypatch):
+    from sightline_read.response import encode_cursor
+
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 24_000)
+    listed = _call(app, "list_reports", {"country": "Sudan", "cursor": encode_cursor(500)})
+    browsed = _call(app, "browse_corpus", {"country": "Sudan", "offset": 500})
+    for payload in (listed, browsed):
+        assert payload["data"] == []
+        assert payload["total"] == 12
+        assert "country_note" not in payload
+
+
+@pytest.mark.parametrize("cursor", ["10", "MTA=", "not a cursor"])
+def test_list_reports_explains_an_unusable_cursor(paging_corpus, tmp_path, monkeypatch, cursor):
+    app = _paging_app(paging_corpus, tmp_path, monkeypatch, 24_000)
+    first = _call(app, "list_reports", {"limit": 5})
+    bad = _call(app, "list_reports", {"limit": 5, "cursor": cursor})
+    assert bad["data"] == first["data"]
+    assert "not recognised" in bad["cursor_note"]
+    assert "cursor_note" not in first
+    assert "cursor_note" not in _call(app, "list_reports", {"limit": 5, "cursor": first["next_cursor"]})

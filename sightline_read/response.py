@@ -126,7 +126,7 @@ def decode_cursor(cursor: str | None) -> int:
     try:
         raw = base64.urlsafe_b64decode(str(cursor).encode()).decode()
         return max(0, int(json.loads(raw).get("o", 0)))
-    except (ValueError, TypeError, json.JSONDecodeError):
+    except (ValueError, TypeError, AttributeError):
         return 0
 
 
