@@ -2010,3 +2010,30 @@ def test_list_reports_explains_an_unusable_cursor(paging_corpus, tmp_path, monke
     assert "not recognised" in bad["cursor_note"]
     assert "cursor_note" not in first
     assert "cursor_note" not in _call(app, "list_reports", {"limit": 5, "cursor": first["next_cursor"]})
+
+
+def test_search_evidence_spreads_reports_and_marks_other_countries(app_with_corpus, corpus_db):
+    conn = sqlite3.connect(corpus_db)
+    rows = [(900, ["World", "Sudan"], 8), *[(901 + n, ["Sudan"], 1) for n in range(4)]]
+    for rid, countries, chunks in rows:
+        conn.execute(
+            "INSERT INTO reports (report_id,title,date,source,url,countries,themes,format_type,"
+            "language,has_pdf,has_content,pdf_pages,total_chunks,ingested_at) "
+            "VALUES (?,?,'2026-12-01','OCHA',?,?,'[]','','en',0,1,0,?,'2026-12-01T00:00:00')",
+            (rid, f"Report {rid}", f"https://reliefweb.int/node/{rid}", json.dumps(countries), chunks),
+        )
+        for i in range(chunks):
+            text = f"Locust swarm {'locust ' * (3 if rid == 900 else 1)}reported in area {i}."
+            conn.execute(
+                "INSERT INTO chunks (report_id, chunk_index, source_type, content, char_count) VALUES (?,?,'html',?,?)",
+                (rid, i, text, len(text)),
+            )
+    conn.commit()
+    conn.close()
+
+    payload = _call(app_with_corpus, "search_evidence", {"query": "locust", "countries": "SDN", "limit": 6})
+    assert payload["mode"] == "fts"
+    ids = [item["report_id"] for item in payload["data"]]
+    assert ids.count(900) == 2 and set(ids) == {900, 901, 902, 903, 904}
+    for item in payload["data"]:
+        assert item.get("primary_country") == ("World" if item["report_id"] == 900 else None)

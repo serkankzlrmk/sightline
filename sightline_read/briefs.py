@@ -236,7 +236,11 @@ def proposal_country_context(country_iso3: str, evidence_limit: int = 5) -> dict
             lim = max(1, min(int(evidence_limit or 5), 10))
             hits = _corpus.search(
                 "humanitarian needs displacement funding",
-                filters=_corpus.SearchFilters(countries=(country_name,)),
+                filters=_corpus.SearchFilters(
+                    countries=[country_name],
+                    soft_per_report=_corpus.soft_cap_for(lim),
+                    boost_primary=True,
+                ),
                 limit=lim,
             )
             for h in hits.get("items", []):
@@ -244,10 +248,11 @@ def proposal_country_context(country_iso3: str, evidence_limit: int = 5) -> dict
                     {
                         "report_id": h.get("report_id"),
                         "title": h.get("title", ""),
-                        "date": h.get("date", ""),
-                        "source": h.get("source", ""),
+                        "date": h.get("published_at") or "",
+                        "source": h.get("source_name") or "",
                         "url": h.get("url", ""),
                         "snippet": (h.get("snippet") or "")[:400],
+                        **({"primary_country": h["primary_country"]} if h.get("primary_country") else {}),
                     }
                 )
         except Exception as exc:  # noqa: BLE001 — fail-soft: never block Proposal editing

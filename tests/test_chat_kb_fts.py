@@ -49,6 +49,27 @@ def test_fts_search_returns_cited_passages(kb_db, monkeypatch):
     assert data["total_chunks_in_db"] == 5
 
 
+def test_results_mark_reports_mainly_about_another_place(kb_db, monkeypatch):
+    monkeypatch.setattr(reliefweb, "_kb_visual_hits", lambda *a, **k: [])
+    out = _call(query="cholera", country="Sudan", n_results=10)
+    data = out.get("data", out)
+    for result in data["text_results"]:
+        first = result["countries"][0]
+        assert result.get("primary_country") == (None if first == "Sudan" else first)
+    assert any("primary_country" in r for r in data["text_results"])
+
+
+def test_search_asks_for_a_spread_over_reports(kb_db, monkeypatch):
+    monkeypatch.setattr(reliefweb, "_kb_visual_hits", lambda *a, **k: [])
+    seen = []
+    real = corpus.search
+    monkeypatch.setattr(corpus, "search", lambda q, **kw: seen.append(kw["filters"]) or real(q, **kw))
+    _call(query="cholera", country="Sudan", n_results=10)
+    _call(query="cholera", country="Sudan")
+    assert [f.soft_per_report for f in seen] == [3, 2]
+    assert all(f.boost_primary for f in seen)
+
+
 def test_source_filter(kb_db, monkeypatch):
     monkeypatch.setattr(reliefweb, "_kb_visual_hits", lambda *a, **k: [])
     out = _call(query="cholera", source_org="WHO")

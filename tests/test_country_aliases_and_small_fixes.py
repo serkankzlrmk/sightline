@@ -160,6 +160,8 @@ def test_proposal_context_returns_corpus_evidence(tr_corpus, monkeypatch):
     assert not any(w.startswith("corpus_unavailable") for w in ctx["warnings"])
     assert [e["report_id"] for e in ctx["recent_evidence"]] == [3]
     assert ctx["recent_evidence"][0]["url"] == "https://rw.test/3"
+    assert ctx["recent_evidence"][0]["date"]
+    assert ctx["recent_evidence"][0]["source"]
 
 
 def test_proposal_context_finds_turkiye_through_alias(tr_corpus, monkeypatch):
