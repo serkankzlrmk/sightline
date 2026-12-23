@@ -367,6 +367,41 @@ def test_boost_without_countries_changes_nothing(boost_db):
     assert _ids(boosted) == _ids(default)
 
 
+@pytest.mark.parametrize(
+    ("query", "countries", "expected"),
+    [
+        ("Sudanese refugees arriving in Chad", ["Sudan"], True),
+        ("sudanese refugees in chad", ["SDN"], True),
+        ("returnees in South Sudan", ["Sudan"], True),
+        ("returnees in South Sudan", ["South Sudan"], False),
+        ("people displaced Sudan December 2026", ["Sudan"], False),
+        ("needs in Turkey", ["Türkiye"], False),
+        ("refugees in Chad", ["Sudan", "Chad"], False),
+        ("nigerian floods", ["Chad"], False),
+        ("food insecurity IPC phase 3", ["Sudan"], False),
+        ("", ["Sudan"], False),
+    ],
+)
+def test_names_other_country(query, countries, expected):
+    assert corpus.names_other_country(query, countries) is expected
+
+
+def test_boost_is_off_when_the_query_names_another_country(tmp_path, monkeypatch):
+    path = tmp_path / "reliefweb.db"
+    text = "Refugees arriving in Chad, update {idx}."
+    rows = [(1, "Chad update", ["Chad", "Sudan"], 1, text), (2, "Sudan update", ["Sudan", "Chad"], 1, text)]
+    rows += [(rid, f"Malaria {rid}", ["Kenya"], 1, MALARIA) for rid in range(10, 16)]
+    _build(path, with_fts=True, rows=rows)
+    _use(monkeypatch, path)
+    filters = corpus.SearchFilters(countries=["Sudan"], boost_primary=True)
+    chad = corpus.search("refugees arriving Chad", filters=filters, limit=10)
+    general = corpus.search("refugees arriving", filters=filters, limit=10)
+    corpus.configure("")
+    assert chad["mode"] == general["mode"] == "fts"
+    assert _report_order(chad) == [1, 2], "equal scores fall to the lower chunk id"
+    assert _report_order(general) == [2, 1]
+
+
 # ── primary_country on items ───────────────────────────────────────────────
 
 
