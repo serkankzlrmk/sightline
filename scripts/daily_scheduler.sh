@@ -136,6 +136,30 @@ if [ -n "$(echo "$RELIEFWEB_EXTRA_INGEST_TIMES" | tr -d ' ')" ]; then
   echo "[reliefweb-extra] extra corpus ingests at ${RELIEFWEB_EXTRA_INGEST_TIMES} UTC"
 fi
 
+# Tables from report PDFs. Runs beside the corpus ingest and never holds its
+# lock: reading PDFs is slow, and a failure here must not delay new reports.
+# Each run takes the newest reports of the last TABLES_DAYS days (default 7)
+# whose tables have not been read yet, at most TABLES_MAX_REPORTS of them.
+# TABLES_INTERVAL_S (default 3600) is the pause between runs; 0 disables it.
+TABLES_INTERVAL_S=${TABLES_INTERVAL_S:-3600}
+case "$TABLES_INTERVAL_S" in
+  ''|*[!0-9]*) TABLES_INTERVAL_S=3600 ;;
+esac
+
+tables_loop() {
+  while :; do
+    tables_rc=0
+    python scripts/ingest_tables.py || tables_rc=$?
+    echo "[tables] ingest rc=$tables_rc"
+    sleep "$TABLES_INTERVAL_S"
+  done
+}
+
+if [ "$TABLES_INTERVAL_S" -gt 0 ]; then
+  tables_loop &
+  echo "[tables] table ingest loop started (every ${TABLES_INTERVAL_S}s)"
+fi
+
 while :; do
   today=$(date -u +%F)
   today6=$(date -u -d 'today 06:00' +%s 2>/dev/null || echo 0)

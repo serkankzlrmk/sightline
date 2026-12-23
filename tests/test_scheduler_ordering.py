@@ -135,3 +135,17 @@ def test_daily_hazards_step_only_runs_when_hourly_loop_is_disabled():
 def test_hazards_interval_is_sanitised_to_an_integer():
     text = _text()
     assert "''|*[!0-9]*) HAZARDS_REFRESH_INTERVAL_S=3600 ;;" in text
+
+
+def test_table_ingest_runs_on_its_own_loop_without_the_ingest_lock():
+    text = _text()
+    assert "TABLES_INTERVAL_S=${TABLES_INTERVAL_S:-3600}" in text
+    assert "''|*[!0-9]*) TABLES_INTERVAL_S=3600 ;;" in text
+    loop = text.index("tables_loop() {")
+    main_loop = text.index("while :; do\n  today=$(date -u +%F)")
+    assert loop < main_loop, "the tables loop must start before the daily loop blocks"
+    body = text[loop : text.index("\n}\n", loop)]
+    assert "python scripts/ingest_tables.py || tables_rc=$?" in body
+    assert 'sleep "$TABLES_INTERVAL_S"' in body
+    assert "ingest.lock" not in body
+    assert "  tables_loop &\n" in text
