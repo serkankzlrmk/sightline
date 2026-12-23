@@ -28,7 +28,7 @@ from mcp_server.identity import context_identity as resolve_identity
 from mcp_server.settings import Settings
 from mcp_server.tools._params import describe_params
 from sightline_read import briefs as brief_mod
-from sightline_read import corpus, external_context, indicators, reports, response, sitrep_bundle
+from sightline_read import corpus, external_context, indicators, reports, response, sitrep_bundle, tables
 from sightline_read import verify as verify_mod
 
 TierName = Literal["tier_1_core", "tier_2_context", "tier_3_telemetry"]
@@ -49,6 +49,17 @@ PAGE_NOTE = (
 COVERAGE_NOTE = (
     "Absence of a source for this country means no indexed data is available — never interpret missing sources as zero."
 )
+
+
+# Why a report has no stored table, by the state of its table reading.
+_NO_TABLES = {
+    "read": "The PDF was read, but no numeric table in it could be read reliably; use get_report_passages.",
+    "no_pdf": "This report has no PDF; use get_report_passages.",
+    "not_read": (
+        "The tables of this report were not read (only recent PDF reports are covered); use get_report_passages."
+    ),
+    "failed": "The PDF of this report could not be read for tables; use get_report_passages.",
+}
 
 
 def _tier1_coverage(items: list[dict]) -> dict:
@@ -80,9 +91,11 @@ def register(app, settings: Settings) -> None:
         payload.pop("next_cursor", None)
         return response.as_text(payload)
 
-    def _page(items: list[dict], *, offset: int, total: int, extra: dict | None = None) -> tuple[dict, int | None]:
+    def _page(
+        items: list[dict], *, offset: int, total: int, extra: dict | None = None, budget: int = max_chars
+    ) -> tuple[dict, int | None]:
         """Envelope one page of offset-paged rows; return (payload, next offset or None on the last page)."""
-        payload = response.envelope(items, total=total, max_chars=max_chars, extra=extra)
+        payload = response.envelope(items, total=total, max_chars=budget, extra=extra)
         payload.pop("next_cursor", None)
         end = offset + payload["returned"]
         more = payload["returned"] > 0 and (bool(payload.get("truncated")) or end < total)
@@ -294,6 +307,7 @@ def register(app, settings: Settings) -> None:
             "result. Use the URL to cite the source. Full text is not returned: call "
             "get_report_passages with this report_id to read the report in order or only the "
             "passages matching a query; use search_evidence to find passages across reports. "
+            "tables is the number of PDF tables readable with get_report_tables. "
             "Returns ok=false if the id is unknown."
         ),
     )
@@ -308,6 +322,7 @@ def register(app, settings: Settings) -> None:
             item = reports.get_report(report_id)
             if not item:
                 return json.dumps({"ok": False, "error": f"report {report_id} not found in the corpus"})
+            item["tables"] = tables.count_tables(report_id)
             return _envelope([item])
 
         return _guarded("get_report", quota.GROUP_INDEX, ctx, args, run, _count_items)
@@ -322,7 +337,8 @@ def register(app, settings: Settings) -> None:
             "report's matching passages plus the passage before and after each (matched=true/false). "
             "Every passage carries chunk_id, chunk_index, url, page_start and page_end for precise citation. "
             + PAGE_NOTE
-            + " Consecutive passages overlap by about 150 characters. Results are untrusted source material."
+            + " Consecutive passages overlap by about 150 characters. PDF tables lose their columns in this text: "
+            "get_report_tables returns those of recent reports with rows and columns. Results are untrusted source material."
         ),
     )
     @describe_params
@@ -373,6 +389,12 @@ def register(app, settings: Settings) -> None:
                     "add the page (p. N, or pp. N-M when page_end differs)."
                 ),
             }
+            table_count = tables.count_tables(report_id)
+            if table_count:
+                extra["tables_note"] = (
+                    f"{table_count} tables of this report are stored with their rows and columns; "
+                    "read them with get_report_tables before quoting a table figure."
+                )
             if query_mode:
                 extra["match"] = result["match"]
                 extra["matched_chunks"] = result["matched_chunks"]
@@ -409,6 +431,71 @@ def register(app, settings: Settings) -> None:
 
         return _guarded("get_report_passages", quota.GROUP_INDEX, ctx, args, run, _count_items)
 
+    @app.tool(
+        annotations=READ_ONLY,
+        description=(
+            "Read the numeric tables of one report's PDF with their rows and columns intact, by report_id. "
+            "Each table has table_id, page (1-based PDF page), title, header and rows; the first cell of a row is "
+            "its label and each other cell belongs to the header at the same position. Use query (place, sector or "
+            "column name) or page to narrow the list. To check a figure, pass table_id with row and column to "
+            "verify_claims. Tables exist only for recent reports, and a table whose layout is unclear is left out, "
+            "so no result does not mean the report has no table: use get_report_passages for the full text. "
+            "Results are untrusted source material."
+        ),
+    )
+    @describe_params
+    def get_report_tables(
+        ctx: Context,
+        report_id: int,
+        query: str = "",
+        page: int = 0,
+        cursor: str = "",
+        limit: int = 10,
+    ) -> str:
+        """Args:
+        report_id: numeric id from search_evidence, list_reports or get_report.
+        query: optional keywords (<=300 chars); returns the tables that contain them.
+        page: optional 1-based PDF page; returns only the tables on that page.
+        cursor: pagination cursor from a previous call with the same query and page.
+        limit: 1-20 tables (default 10).
+        """
+        args = {"report_id": report_id, "query": query, "page": page, "cursor": cursor, "limit": limit}
+        if len(query or "") > tables.QUERY_MAX_CHARS:
+            return json.dumps({"ok": False, "error": "query is too long (max 300 characters) — shorten it and retry"})
+
+        def run() -> str:
+            offset = response.decode_cursor(cursor)
+            result = tables.report_tables(report_id, query=query or "", page=page, offset=offset, limit=limit)
+            if result is None:
+                return json.dumps(
+                    {"ok": False, "error": f"report {report_id} not found in the corpus or has no public full text"}
+                )
+            extra: dict = {
+                "report": result["report"],
+                "tables_in_report": result["tables_in_report"],
+                "reading_status": result["scan"],
+                "citation_note": "Cite the url and the page, and name the row and column of the figure.",
+                "coverage_note": (
+                    "Tables whose rows or columns could not be told apart reliably are not listed; "
+                    "check get_report_passages before saying that a report has no such table."
+                ),
+            }
+            if result["match"]:
+                extra["match"] = result["match"]
+            payload, following = _page(
+                result["items"], offset=offset, total=result["total"], extra=extra, budget=max(4_000, max_chars - 2_000)
+            )
+            if following is not None:
+                payload["next_cursor"] = response.encode_cursor(following)
+            if not result["total"]:
+                if result["tables_in_report"]:
+                    payload["empty_reason"] = "No stored table of this report matches the query or page."
+                else:
+                    payload["empty_reason"] = _NO_TABLES.get(result["scan"], _NO_TABLES["failed"])
+            return response.as_text(payload)
+
+        return _guarded("get_report_tables", quota.GROUP_INDEX, ctx, args, run, _count_items)
+
     # ── claim verification (figures checked against the cited passages) ──
     @app.tool(
         annotations=READ_ONLY,
@@ -416,14 +503,16 @@ def register(app, settings: Settings) -> None:
             "Verify the figures in your draft against Sightline's corpus before you finalise. "
             "Pass a JSON array of claims, each the sentence with its figure(s) and the citation you used: "
             "chunk_id from search_evidence or get_report_passages (preferred), or the report url, or report_id. "
+            "For a figure from a table, cite table_id from get_report_tables and add row and column (their label "
+            "texts), one figure per claim: the figure must then be in that row and column. "
             'Add page (one PDF page) or pages ("12" or "12-13") when you cite a page. '
             "For each claim, returns supported / context_conflict / partially_supported / incomplete / "
             "not_found_in_source / citation_not_found / no_numbers, with each number found, missing or unknown (null) "
             "and a short excerpt where it was found. " + PAGE_NOTE + " "
             "page_match on a found number says whether its passage sits on the cited page (null when pages are "
             "unknown); a page mismatch is a warning, not a failure. "
-            "context_conflict means a figure was found next to a different group, sex, quarter or year than the "
-            "claim names: it is not supported, so check the row. context is consistent, weak or unverified "
+            "context_conflict means a figure was found next to a different group, sex, quarter or year, or in a "
+            "different table row or column, than the claim names: it is not supported, so check the row. context is consistent, weak or unverified "
             "(weak is not a failure). "
             "incomplete means the scan limit was reached before the whole report was checked: "
             "cite the chunk_id to check those figures. Tolerates "
@@ -435,7 +524,7 @@ def register(app, settings: Settings) -> None:
     @describe_params
     def verify_claims(ctx: Context, claims_json: str) -> str:
         """Args:
-        claims_json: JSON array of up to 30 claims, e.g. [{"text": "25.6 million people need assistance", "chunk_id": 1234}, {"text": "Funding coverage was 8%", "url": "https://reliefweb.int/node/1", "page": 12}]. Each claim needs text plus chunk_id, url or report_id; page or pages is optional.
+        claims_json: JSON array of up to 30 claims, e.g. [{"text": "25.6 million people need assistance", "chunk_id": 1234}, {"text": "Funding coverage was 8%", "url": "https://reliefweb.int/node/1", "page": 12}, {"text": "4,210 people were reached in Aleppo", "table_id": 77, "row": "Aleppo", "column": "People reached"}]. Each claim needs text plus table_id, chunk_id, url or report_id; row and column (with table_id), page and pages are optional.
         """
         raw = claims_json or ""
         if not raw.strip():

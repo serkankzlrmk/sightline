@@ -260,6 +260,7 @@ _LLMS_TOOLS = (
                 "get_report_passages",
                 "read one report's full text in order, or only the passages matching a query, with chunk ids for exact citation",
             ),
+            ("get_report_tables", "read the numeric tables of a recent report with their rows and columns"),
             ("browse_corpus", "browse the indexed corpus by facet"),
             ("list_indicators", "available standardised indicators and their as-of dates"),
         ),

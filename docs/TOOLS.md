@@ -3,7 +3,7 @@
 The chat agent binds **32 native tools by default** for free and premium users (31 for free,
 which have no `sql_query`), and 37 for admins, who also get the five ingest/convert tools.
 Optional keyed sources (ACLED, UNHCR API, FIRMS, GIEWS) and MCP servers add more when they
-are configured. The public MCP server has its own 22 read-only tools, all answered from
+are configured. The public MCP server has its own 23 read-only tools, all answered from
 Sightline's stores (see `docs/MCP_ONBOARDING.md`). Admin check: `GET /api/agent/capabilities`
 with a Bearer token, or Admin > Observability > Tool Usage.
 

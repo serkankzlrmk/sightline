@@ -119,6 +119,7 @@ search, every indicator row — through curated read-only tools:
 `search_evidence` | every chunk (BM25 ranking) with citations, preferring several reports over many passages from one; with a country filter, `primary_country` marks an item whose report lists another country (or World) first |
 `get_report` | metadata, URL and chunk count of one report by id |
 `get_report_passages` | the stored text of one report in order, or only the passages matching a query, with chunk ids for citation |
+`get_report_tables` | the numeric tables of a recent PDF report with their rows and columns, by query or page |
 `list_indicators` | every tiered indicator row (funding, IDPs, refugees, returnees) |
 `get_country_brief`, `get_funding_and_displacement`, `list_sitreps`, `get_sitrep` | country cards, indicator summaries, existing analyses |
 `build_sitrep_bundle` | the evidence bundle for a report, with visible pipeline steps |
@@ -126,7 +127,7 @@ search, every indicator row — through curated read-only tools:
 `score_sitrep_draft` | the final gate on a finished draft: structure, citations and the outside-context section |
 `verify_claims` | checks that the cited passage or report contains each figure in a claim (textual presence, deterministic), and that the words next to each found figure agree with the claim (context) |
 
-Paging: `list_reports` and `get_report_passages` (without a query) continue with `next_cursor`; pass it back as `cursor`, and it is absent on the last page. `browse_corpus` and `list_indicators` continue with `next_offset`; pass it back as `offset`, and it is `null` on the last page. A page can hold fewer rows than `limit` when the response size limit is reached, so follow the position until it is absent or `null` rather than stopping at a short page. The `country` filter of `list_reports` and `browse_corpus` matches exactly: use an ISO3 code (e.g. `SDN`) or the full English country name (e.g. `Sudan`). When a country filter matches no report and the name is not a known country, the response carries a `country_note`, which lists similar names stored in the corpus (e.g. `Mayotte (France)` for `Mayotte`).
+Paging: `list_reports`, `get_report_tables` and `get_report_passages` (without a query) continue with `next_cursor`; pass it back as `cursor`, and it is absent on the last page. `browse_corpus` and `list_indicators` continue with `next_offset`; pass it back as `offset`, and it is `null` on the last page. A page can hold fewer rows than `limit` when the response size limit is reached, so follow the position until it is absent or `null` rather than stopping at a short page. The `country` filter of `list_reports` and `browse_corpus` matches exactly: use an ISO3 code (e.g. `SDN`) or the full English country name (e.g. `Sudan`). When a country filter matches no report and the name is not a known country, the response carries a `country_note`, which lists similar names stored in the corpus (e.g. `Mayotte (France)` for `Mayotte`).
 
 A finished SITREP ends with `score_sitrep_draft`. The section "Context from outside Sightline" is
 always required, even when nothing was searched. The gate needs
@@ -153,6 +154,24 @@ or a sentence) and the claim words that were and were not found next to it. A
 next to the figure; the item then has the status `context_conflict`, which is not
 supported: check the row. `weak` is not a failure. The check is lexical, uses a short
 list of qualifiers, and reads flattened PDF tables less reliably than pipe tables.
+
+For a figure from a table, cite the `table_id` from `get_report_tables`, add `row` and
+`column` (their full label texts; a note in brackets may be left out), and put one figure in
+each claim. The figure is then looked up in the cells of that table, and each found number
+carries the `row` and `column` it was found in. A figure that is only in another row or
+column than the given one is a `context_conflict`. Labels named in the claim text are
+compared too: in a claim with one figure, a different row or column than the named one is a
+`context_conflict` (except the total row); in a claim with several figures it is `weak`,
+because the name may belong to another figure. The context is also `weak` when the claim
+names no row, names several, gives a label that the table repeats, or uses a word that only
+the header of another column has. The check compares labels, not meaning: it does not notice
+a negation ("not reached") or a place that is not in the table. A label that is not in
+the table gives `citation_not_found` with similar labels. `table_id` values change when a
+report's tables are read again, so take them from a fresh call.
+
+`get_report_tables` covers reports whose PDF was read by the table job (recent reports).
+A table whose rows or columns could not be told apart reliably is left out, so a missing
+table does not mean that the report has none.
 
 The check is deliberately cautious, because a false `context_conflict` demotes a correct
 claim:

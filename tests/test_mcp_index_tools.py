@@ -135,6 +135,7 @@ def test_tool_catalogue_complete(app_with_corpus):
         "list_reports",
         "get_report",
         "get_report_passages",
+        "get_report_tables",
         "verify_claims",
         "get_funding_and_displacement",
         "list_sitreps",

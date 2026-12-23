@@ -18,11 +18,11 @@ import re
 import sqlite3
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
-from sightline_read import claim_context, corpus
+from sightline_read import claim_context, corpus, tables
 from sightline_read.corpus import strip_chunk_header
 from sightline_read.response import clean_url, sanitize_passage, sanitize_text
 
@@ -30,6 +30,7 @@ MAX_CLAIMS = 30
 MAX_CLAIM_CHARS = 1_000
 MAX_NUMBERS_PER_CLAIM = 12
 MAX_URL_CHARS = 500
+MAX_LABEL_CHARS = 300
 MAX_REPORT_CHUNKS = 200
 MAX_SCAN_CHUNKS_PER_CALL = 1_000
 MAX_IGNORED_SHOWN = 12
@@ -37,6 +38,7 @@ MAX_PAGE = 10_000
 MAX_PAGE_SPAN = 100
 MAX_OCCURRENCES_PER_PASSAGE = 4
 MAX_CONTEXT_TRIES = 6
+MAX_CELLS_PER_FIGURE = 100
 EXCERPT_CHARS = 200
 METHOD_NOTE = (
     "Checks textual presence only: each figure is looked up as text in the cited passage "
@@ -53,7 +55,8 @@ METHOD_NOTE = (
     "it in the source (same table cell, column header or sentence): context is consistent, weak, conflicting "
     "(the source names a different group, sex, quarter or year next to the figure) or unverified (claim "
     "language not comparable). This is a lexical check with a curated list of qualifiers; flattened tables "
-    "can still mislead it."
+    "can still mislead it. With table_id the figure is looked up in the cells of that stored table and its row "
+    "and column are compared with the ones the claim gives (row, column) or names in its text."
 )
 PAGE_MISMATCH_WARNING = (
     "every found figure sits on a passage from a page other than the cited one; "
@@ -377,14 +380,14 @@ def _text_page_refs(text: str) -> tuple[str, list[str], list[tuple[int, int]]]:
 
 def _parse_claim(raw) -> tuple[dict | None, str | None]:
     if not isinstance(raw, dict):
-        return None, "claim must be an object with text and a chunk_id, url or report_id"
+        return None, "claim must be an object with text and a table_id, chunk_id, url or report_id"
     text = raw.get("text")
     if not isinstance(text, str) or not text.strip():
         return None, "text is required"
     if len(text) > MAX_CLAIM_CHARS:
         return None, f"text is longer than {MAX_CLAIM_CHARS} characters"
     ids: dict[str, int | None] = {}
-    for key in ("chunk_id", "report_id"):
+    for key in ("table_id", "chunk_id", "report_id"):
         value = raw.get(key)
         if value is None:
             ids[key] = None
@@ -398,11 +401,22 @@ def _parse_claim(raw) -> tuple[dict | None, str | None]:
         return None, "url must be a string"
     if isinstance(url, str) and len(url) > MAX_URL_CHARS:
         return None, "url is too long"
+    labels: dict[str, str | None] = {}
+    for key in ("row", "column"):
+        label = raw.get(key)
+        if label is not None and (not isinstance(label, str) or not label.strip() or len(label) > MAX_LABEL_CHARS):
+            return None, f"{key} must be the text of a {key} label (at most {MAX_LABEL_CHARS} characters)"
+        if label is not None and ids["table_id"] is None:
+            return None, f"{key} needs a table_id from get_report_tables"
+        labels[key] = label
     pages, problem = _parse_pages(raw)
     if problem:
         return None, problem
     return {
         "text": text,
+        "table_id": ids["table_id"],
+        "row": labels["row"],
+        "column": labels["column"],
         "chunk_id": ids["chunk_id"],
         "report_id": ids["report_id"],
         "url": (url or "").strip() or None,
@@ -481,7 +495,7 @@ def _resolve_citation(conn: sqlite3.Connection, claim: dict, cache: dict) -> tup
     """(citation, candidate passages, failure reason). Chunk id beats url beats report id."""
     chunk_id, report_id, url = claim["chunk_id"], claim["report_id"], claim["url"]
     if chunk_id is None and report_id is None and url is None:
-        return None, [], "no citation given (chunk_id, url or report_id)"
+        return None, [], "no citation given (table_id, chunk_id, url or report_id)"
 
     if chunk_id is not None:
         row = _chunk_row(conn, chunk_id, cache)
@@ -809,6 +823,250 @@ def _echo(text: str) -> str:
     return " ".join(sanitize_passage(text).split())[:160]
 
 
+def _context_fields(context: claim_context.ContextResult) -> dict:
+    fields: dict = {
+        "context": context.status,
+        "context_basis": context.basis,
+        "terms_found": list(context.terms_found),
+        "terms_missing": list(context.terms_missing),
+    }
+    if context.reason:
+        fields["context_reason"] = context.reason
+    if context.conflicts:
+        fields["qualifier_conflicts"] = [
+            {"claim": claim_label, "source": source_label} for claim_label, source_label in context.conflicts
+        ]
+    return fields
+
+
+def _finish(item: dict, numbers: list[dict], cited: tuple[int, int] | None, incomplete: bool) -> dict:
+    """Set the claim's status and warnings from the result of each of its figures."""
+    found_count = sum(1 for number in numbers if number["found"])
+    conflicting = [number for number in numbers if number.get("context") == "conflicting"]
+    if found_count == len(numbers):
+        status = "context_conflict" if conflicting else "supported"
+    elif incomplete:
+        status = "incomplete"
+    elif found_count:
+        status = "partially_supported"
+    else:
+        status = "not_found_in_source"
+    item.update(status=status, numbers=numbers)
+    warnings: list[str] = []
+    found_numbers = [number for number in numbers if number["found"]]
+    if cited is not None and found_numbers and all(number["page_match"] is False for number in found_numbers):
+        item["page_mismatch"] = True
+        warnings.append(PAGE_MISMATCH_WARNING)
+    if conflicting:
+        item["context_conflicts"] = len(conflicting)
+        for number in conflicting:
+            for conflict in number.get("qualifier_conflicts", []):
+                warnings.append(
+                    f'figure "{number["text"]}" sits next to {conflict["source"]}, '
+                    f"not {conflict['claim']}; check the row"
+                )
+    if warnings:
+        item["warnings"] = warnings
+    return item
+
+
+# ── Claims that cite a stored table ─────────────────────────────────────────
+
+_SPACED_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})+(?![\d])")
+
+
+class _CellFigure(NamedTuple):
+    row: int
+    column: int
+    mention: NumberMention
+
+
+def _cell_mentions(cell: str) -> list[NumberMention]:
+    """Figures of a table cell. A bare 2014 is a value here, and "740 000" is one number."""
+    joined = _SPACED_THOUSANDS.sub(lambda match: match.group(0).replace(" ", "\u202f"), cell)
+    return [_mention(match) for match in _NUMBER.finditer(joined)]
+
+
+def _cited_table(conn: sqlite3.Connection | None, claim: dict, cache: dict) -> tuple[dict | None, str]:
+    if conn is None:
+        return None, "corpus unavailable"
+    key = ("table", claim["table_id"])
+    if key not in cache:
+        try:
+            table = tables.table_by_id(conn, claim["table_id"])
+        except sqlite3.OperationalError:
+            return None, "no stored tables are available"
+        if table is not None:
+            table["figures"] = [
+                _CellFigure(r, c, mention)
+                for r, row in enumerate(table["rows"])
+                for c, cell in enumerate(row[: len(table["header"])])
+                if c
+                for mention in _cell_mentions(cell)
+            ]
+            labels = [table["title"], *table["header"], *(row[0] for row in table["rows"])]
+            table["label_figures"] = [mention for text in labels for mention in _cell_mentions(text)]
+        cache[key] = table
+    table = cache[key]
+    if table is None:
+        return None, "table_id not found; get the current ids from get_report_tables"
+    if claim["report_id"] is not None and claim["report_id"] != table["report_id"]:
+        return None, "table_id does not belong to report_id"
+    return table, ""
+
+
+def _cited_place(table: dict, claim: dict, text: str, mentions: list[NumberMention]) -> tuple[tables.Cited | None, str]:
+    """The rows and columns the claim is about, or the reason a given label is not usable."""
+    labels = [row[0] for row in table["rows"]]
+    headers = table["header"]
+    words = tables.claim_words(text)
+    rows: set[int] = set()
+    columns: set[int] = set()
+    if claim["row"] is not None:
+        rows = tables.find_label(labels, claim["row"])
+        if not rows:
+            close = "; ".join(tables.similar_labels(labels, claim["row"]))
+            return None, f"row is not one label of this table; use a full row label, such as: {close}"
+    if claim["column"] is not None:
+        columns = {c for c in tables.find_label(headers, claim["column"]) if c}
+        if not columns:
+            close = "; ".join(tables.similar_labels(headers[1:], claim["column"]))
+            return None, f"column is not one value column of this table; use a full column header, such as: {close}"
+    values = sum(1 for mention in mentions if not _in_labels(table, mention))
+    return tables.Cited(
+        rows=tables.Axis(frozenset(rows), frozenset(tables.named_labels(labels, words))),
+        columns=tables.Axis(frozenset(columns), frozenset(c for c in tables.named_labels(headers, words) if c)),
+        single_figure=values <= 1,
+        words=frozenset(words),
+    ), ""
+
+
+def _best_cell(table: dict, mention: NumberMention, side: claim_context.ClaimSide, place: tables.Cited) -> tuple | None:
+    """(cell figure, match kind, context) of the cell that agrees best with the claim, or None.
+
+    Cells in the cited rows and columns are looked at first, and at most MAX_CELLS_PER_FIGURE
+    are compared: a table full of the same value would otherwise be slow to check.
+    """
+    matches: list[tuple[int, int, _CellFigure, str]] = []
+    for figure in table["figures"]:
+        kind = match_kind(mention, figure.mention, f"{table['header'][figure.column]} {table['title']}")
+        if kind is not None:
+            here = (figure.row in place.rows.cited) + (figure.column in place.columns.cited)
+            matches.append((-here, -_RANK[kind], figure, kind))
+    matches.sort(key=lambda match: match[:2])
+    best: tuple | None = None
+    best_key: tuple[int, int] | None = None
+    for _, _, figure, kind in matches[:MAX_CELLS_PER_FIGURE]:
+        context = tables.cell_context(table, figure.row, figure.column, side, place)
+        key = (_CONTEXT_RANK[context.status], _RANK[kind])
+        if best_key is None or key > best_key:
+            best, best_key = (figure, kind, context), key
+        if best_key == (_CONTEXT_RANK["consistent"], _RANK["exact"]):
+            break
+    if (
+        best is not None
+        and best[2].status == "conflicting"
+        and len(matches) > MAX_CELLS_PER_FIGURE
+        and not place.rows.cited
+    ):
+        reason = "the table has too many equal values to compare; pass row and column"
+        best = (*best[:2], replace(best[2], status="weak", conflicts=(), reason=reason))
+    return best
+
+
+def _join_spaced(text: str, table: dict) -> str:
+    """The claim text with "45 160" as one number (length kept) where the table holds that value."""
+    values = {value for figure in table["figures"] for value in figure.mention.values}
+
+    def join(match: re.Match) -> str:
+        whole = float(match.group(0).replace(" ", "")) in values
+        return match.group(0).replace(" ", "\u202f") if whole else match.group(0)
+
+    return _SPACED_THOUSANDS.sub(join, text)
+
+
+def _in_labels(table: dict, mention: NumberMention, place: tables.Cited | None = None) -> bool:
+    """Whether a figure of the claim is part of a label ("Phase 3", "aged 18-59") rather than a value.
+
+    With a place, only the labels of the rows and columns that the claim is about count.
+    """
+    if place is None:
+        found = table["label_figures"]
+    else:
+        texts = [table["rows"][i][0] for i in place.rows.cited] + [table["header"][i] for i in place.columns.cited]
+        found = [figure for text in texts for figure in _cell_mentions(text)]
+    return any(match_kind(mention, figure, "") == "exact" for figure in found)
+
+
+def _check_table_claim(
+    item: dict,
+    claim: dict,
+    text: str,
+    mentions: list[NumberMention],
+    conn: sqlite3.Connection | None,
+    cache: dict,
+    cited_pages: tuple[int, int] | None,
+) -> dict:
+    """Check a claim against the cells of the stored table it cites."""
+    table, failure = _cited_table(conn, claim, cache)
+    place = None
+    if table is not None:
+        text = _join_spaced(text, table)
+        mentions = extract_numbers(text)[0][:MAX_NUMBERS_PER_CLAIM]
+        place, failure = _cited_place(table, claim, text, mentions)
+    if table is None or place is None:
+        item.update(
+            status="citation_not_found",
+            reason=failure,
+            numbers=[{**_base_number(m), "found": None} for m in mentions],
+        )
+        return item
+    pages = {"page_start": table["page"], "page_end": table["page"]}
+    item["citation"] = {
+        **_citation("table_id", table["report"]),
+        "table_id": table["table_id"],
+        "table_title": table["title"],
+        **pages,
+    }
+    if not mentions:
+        item.update(status="no_numbers", numbers=[])
+        return item
+
+    sides = claim_context.claim_sides(_context_mask(text), [(m.start, m.end) for m in mentions])
+    numbers: list[dict] = []
+    in_cells = 0
+    for mention, side in zip(mentions, sides, strict=True):
+        entry = _base_number(mention)
+        best = _best_cell(table, mention, side, place)
+        if best is not None and best[2].status == "conflicting" and _in_labels(table, mention, place):
+            best = None  # "aged 6-11" in the column header, not the 6 of another row
+        if best is not None:
+            in_cells += 1
+            figure, kind, context = best
+            entry.update(
+                found=True,
+                match=kind,
+                table_id=table["table_id"],
+                **pages,
+                row=table["rows"][figure.row][0][:MAX_LABEL_CHARS],
+                column=table["header"][figure.column][:MAX_LABEL_CHARS],
+                excerpt=table["rows"][figure.row][figure.column][:EXCERPT_CHARS],
+                **_context_fields(context),
+            )
+        elif _in_labels(table, mention):
+            entry.update(found=True, match="label", table_id=table["table_id"], **pages)
+            entry.update(context="weak", context_reason="found in a label of the table, not in a value cell")
+        else:
+            entry["found"] = False
+        if entry["found"] and cited_pages is not None:
+            entry["page_match"] = _page_match(pages, cited_pages)
+        numbers.append(entry)
+    if not in_cells:
+        # Numbers of labels alone ("Phase 3") do not support a claim about a value.
+        numbers = [{**_base_number(m), "found": False} for m in mentions]
+    return _finish(item, numbers, cited_pages, incomplete=False)
+
+
 def _check_claim_safely(index: int, raw, conn: sqlite3.Connection | None, cache: dict) -> dict:
     """One claim's failure must not sink the batch: it becomes an invalid item."""
     try:
@@ -840,6 +1098,9 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
         cited, cited_source = next(iter(distinct_refs)), "text"
     if cited is not None:
         item["cited_pages"] = {"start": cited[0], "end": cited[1], "source": cited_source}
+
+    if claim["table_id"] is not None:
+        return _check_table_claim(item, claim, masked_text, claim_mentions, conn, cache, cited)
 
     citation, candidates, failure = _resolve(conn, claim, cache)
     if failure:
@@ -893,52 +1154,14 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
                 excerpt=_excerpt(passage["text"], found.start, found.end),
             )
             if context is not None:
-                entry.update(
-                    context=context.status,
-                    context_basis=context.basis,
-                    terms_found=list(context.terms_found),
-                    terms_missing=list(context.terms_missing),
-                )
-                if context.reason:
-                    entry["context_reason"] = context.reason
-                if context.conflicts:
-                    entry["qualifier_conflicts"] = [
-                        {"claim": claim_label, "source": source_label}
-                        for claim_label, source_label in context.conflicts
-                    ]
+                entry.update(_context_fields(context))
             if chunk_mode:
                 entry["in_cited_chunk"] = passage["chunk_id"] == citation["chunk_id"]
             if cited is not None:
                 entry["page_match"] = _page_match(passage, cited)
         numbers.append(entry)
 
-    found_count = sum(1 for number in numbers if number["found"])
-    conflicting = [number for number in numbers if number.get("context") == "conflicting"]
-    if found_count == len(numbers):
-        status = "context_conflict" if conflicting else "supported"
-    elif incomplete:
-        status = "incomplete"
-    elif found_count:
-        status = "partially_supported"
-    else:
-        status = "not_found_in_source"
-    item.update(status=status, numbers=numbers)
-    warnings: list[str] = []
-    found_numbers = [number for number in numbers if number["found"]]
-    if cited is not None and found_numbers and all(number["page_match"] is False for number in found_numbers):
-        item["page_mismatch"] = True
-        warnings.append(PAGE_MISMATCH_WARNING)
-    if conflicting:
-        item["context_conflicts"] = len(conflicting)
-        for number in conflicting:
-            for conflict in number.get("qualifier_conflicts", []):
-                warnings.append(
-                    f'figure "{number["text"]}" sits next to {conflict["source"]}, '
-                    f"not {conflict['claim']}; check the row"
-                )
-    if warnings:
-        item["warnings"] = warnings
-    return item
+    return _finish(item, numbers, cited, incomplete)
 
 
 def verify_claims(claims: list) -> dict:

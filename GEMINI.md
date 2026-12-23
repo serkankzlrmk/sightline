@@ -17,7 +17,7 @@ This extension connects Gemini CLI to Sightline's read-only MCP server.
    free tier), write the report yourself from the returned evidence, then run
    `check_sitrep_citations` and fix uncited numeric sentences (score ≥ 80), then run
    `verify_claims` on each figure with the chunk_id or url it cites (and the page, when you
-   cite one) and fix any figure cited to Sightline that is not `supported`; a `context_conflict`
+   cite one; for a figure from `get_report_tables` the table_id, row and column) and fix any figure cited to Sightline that is not `supported`; a `context_conflict`
    figure is not supported, so check its row. `citation_not_found` is expected for URLs outside
    Sightline. Then run `score_sitrep_draft` on the final draft, with the URLs you used in
    `sources_json` (item n of the list is [n]), and fix what it reports. Web material goes only in

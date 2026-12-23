@@ -438,6 +438,14 @@ def claim_sides(text: str, figure_spans: list[tuple[int, int]]) -> list[ClaimSid
     return [ClaimSide(terms=terms, qualifiers=qualifiers, english_like=english) for qualifiers in per_figure]
 
 
+def label_members(text: str) -> tuple[tuple[str, frozenset], ...]:
+    """The (group, members) that a row label or column header names."""
+    groups: dict[str, set[str]] = {}
+    for qual in _analyse(text, text)[1]:
+        groups.setdefault(qual.group, set()).add(qual.member)
+    return tuple(sorted((group, frozenset(names)) for group, names in groups.items()))
+
+
 def passage_text(text: str, figure_spans: list[tuple[int, int]]) -> PassageText:
     """Prepare a passage once: its figures are blanked and its lines, words and qualifiers located."""
     spans = sorted(figure_spans)

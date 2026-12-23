@@ -291,7 +291,7 @@ def test_report_id_only(corpus_db):
 def test_no_citation_given(corpus_db):
     item = _check("Coverage was 8%.")
     assert item["status"] == "citation_not_found"
-    assert item["reason"] == "no citation given (chunk_id, url or report_id)"
+    assert item["reason"] == "no citation given (table_id, chunk_id, url or report_id)"
 
 
 def test_no_figures_with_valid_citation(corpus_db):
