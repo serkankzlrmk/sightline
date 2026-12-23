@@ -27,6 +27,7 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 
 from sightline_read.response import citation
 
@@ -261,6 +262,7 @@ class SearchFilters:
     # leave in the same match stage (strict matches still come before partial ones).
     soft_per_report: int = 0
     # Rank chunks from the requested countries' own reports a little higher (needs countries).
+    # Ignored when the query itself names another country.
     boost_primary: bool = False
 
 
@@ -373,15 +375,35 @@ def primary_names(countries: list[str] | None) -> set[str]:
     return names
 
 
+@lru_cache(maxsize=1)
+def _country_name_re() -> re.Pattern[str]:
+    """Any known country name as a whole word, longest first ("South Sudan" before "Sudan")."""
+    from sitrep.countries import _COUNTRY_TO_ISO3, COUNTRY_ALIASES
+
+    names = {*_COUNTRY_TO_ISO3, *COUNTRY_ALIASES, *COUNTRY_ALIASES.values()}
+    ordered = sorted(names, key=lambda name: (-len(name), name))
+    return re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, ordered))})(?!\w)", re.IGNORECASE)
+
+
+def names_other_country(query: str, countries: list[str] | None) -> bool:
+    """True when the query names a country outside `countries` ("Sudanese refugees in Chad" for Sudan).
+
+    The best answers may then be in the other country's reports, so the
+    requested country's own reports get no preference.
+    """
+    requested = primary_names(countries)
+    return any(found.lower() not in requested for found in _country_name_re().findall(query or ""))
+
+
 def soft_cap_for(limit: int) -> int:
     """Per-report soft cap for a page of `limit` items (clamped as search clamps it)."""
     clamped = max(1, min(int(limit or 5), 10))
     return 3 if clamped > 5 else 2
 
 
-def _primary_sql(filters: SearchFilters) -> tuple[str, list]:
+def _primary_sql(filters: SearchFilters, query: str) -> tuple[str, list]:
     """SQL expression that is true for a report whose first country is requested (boost only)."""
-    if filters.boost_primary and filters.countries:
+    if filters.boost_primary and filters.countries and not names_other_country(query, filters.countries):
         clause, params = _country_clause(filters.countries, primary_only=True)
         return clause.removeprefix(" AND "), params
     return "0", []
@@ -594,7 +616,7 @@ def search(
             route = "join"
         else:
             route = "plain"
-        primary_sql, primary_params = _primary_sql(filters)
+        primary_sql, primary_params = _primary_sql(filters, query)
         pages = page_columns_sql(conn, "c")
         select_fts = _fts_sql(
             cap=cap,
