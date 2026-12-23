@@ -1,0 +1,774 @@
+"""Table reading from PDFs. Every page is drawn here; no report is downloaded."""
+
+import io
+
+import pytest
+from PIL import Image
+from reportlab.lib.colors import CMYKColorSep
+from reportlab.pdfgen import canvas
+
+from reliefweb_api import pdf_tables
+from reliefweb_api.pdf_tables import extract_tables
+
+HEIGHT = 842
+COLUMNS = (60, 260, 340, 420)
+PLAIN = [
+    ["Sector", "Target", "Reached", "Share"],
+    ["Health", "12,000", "9,000", "75%"],
+    ["Nutrition", "8,500", "4,250", "50%"],
+    ["Protection", "3,100", "2,790", "90%"],
+    ["Shelter", "1,000", "-", "0%"],
+]
+
+
+def _pdf(*pages) -> bytes:
+    """One PDF page per drawing function; y runs downwards from the top of the page."""
+    buffer = io.BytesIO()
+    c = canvas.Canvas(buffer, pagesize=(595, HEIGHT))
+    for draw in pages:
+        c.setFont("Helvetica", 9)
+        draw(c)
+        c.showPage()
+    c.save()
+    return buffer.getvalue()
+
+
+def _text(c, x, y, text, size=9.0):
+    c.setFont("Helvetica", size)
+    c.drawString(x, HEIGHT - y, text)
+
+
+def _table(c, rows, top=140, pitch=20, columns=COLUMNS):
+    for r, row in enumerate(rows):
+        for x, text in zip(columns, row, strict=False):
+            _text(c, x, top + r * pitch, text)
+
+
+def _rule(c, y, x0=55, x1=460):
+    c.line(x0, HEIGHT - y, x1, HEIGHT - y)
+
+
+def _only_table(data: bytes):
+    result = extract_tables(data)
+    assert len(result.tables) == 1, result.rejected
+    return result.tables[0]
+
+
+def _assert_refused(data: bytes, reason: str):
+    result = extract_tables(data)
+    assert result.tables == []
+    assert reason in result.rejected
+
+
+@pytest.mark.parametrize("style", ["none", "horizontal", "grid"])
+def test_reads_a_table_with_and_without_lines(style):
+    def draw(c):
+        _text(c, 60, 122, "Table 1. People reached by sector")
+        _table(c, PLAIN)
+        if style != "none":
+            for r in range(6):
+                _rule(c, 127 + r * 20)
+        if style == "grid":
+            for x in (55, 250, 330, 410, 460):
+                c.line(x, HEIGHT - 127, x, HEIGHT - 227)
+
+    table = _only_table(_pdf(draw))
+    assert table.page == 1
+    assert table.title == "Table 1. People reached by sector"
+    assert table.header == PLAIN[0]
+    assert table.rows == PLAIN[1:]
+
+
+def test_wrapped_title_is_joined():
+    def draw(c):
+        _text(c, 60, 111, "Table 1. People reached by sector")
+        _text(c, 60, 122, "between January and October")
+        _table(c, PLAIN)
+
+    assert _only_table(_pdf(draw)).title == "Table 1. People reached by sector between January and October"
+
+
+def test_page_numbers_start_at_one():
+    data = _pdf(lambda c: _text(c, 60, 100, "Cover"), lambda c: _table(c, PLAIN))
+    assert _only_table(data).page == 2
+
+
+@pytest.mark.parametrize("ruled", [True, False])
+@pytest.mark.parametrize("position", ["centred", "top"])
+def test_wrapped_labels_stay_with_their_row(position, ruled):
+    labels = [
+        ("Children under five", "treated for malnutrition"),
+        ("Women reached with", "cash support"),
+        ("Schools", ""),
+        ("Clinics", ""),
+        ("Camps", ""),
+    ]
+
+    def draw(c):
+        _table(c, [["Indicator", "Target", "Reached"]], top=120)
+        for r, (first, second) in enumerate(labels):
+            y = 150 + r * 40
+            value_y = y + 5.5 if position == "centred" and second else y
+            _text(c, 60, y, first)
+            _text(c, 60, y + 11, second)
+            _text(c, 260, value_y, f"{r + 1},000")
+            _text(c, 340, value_y, f"{r + 1}00")
+            if ruled:
+                _rule(c, y - 14)
+
+    assert _only_table(_pdf(draw)).rows == [
+        ["Children under five treated for malnutrition", "1,000", "100"],
+        ["Women reached with cash support", "2,000", "200"],
+        ["Schools", "3,000", "300"],
+        ["Clinics", "4,000", "400"],
+        ["Camps", "5,000", "500"],
+    ]
+
+
+def test_shading_around_rows_does_not_cut_wrapped_labels():
+    """Cell shadows reach into the next row; they are not lines between rows."""
+    rows = [("Health", ""), ("Association for Relief", "and Development"), ("Shelter", ""), ("Water", ""), ("Food", "")]
+
+    def draw(c):
+        _table(c, [["Partner", "Target", "Reached"]], top=120)
+        y = 142
+        for first, second in rows:
+            height = 36 if second else 18
+            for edge, shade in ((8, 0.9), (0, 1)):
+                c.setFillGray(shade)
+                c.rect(55, HEIGHT - (y - 12 + height + edge), 195, height + 2 * edge, stroke=0, fill=1)
+            y += height
+        c.setFillGray(0)
+        y = 142
+        for r, (first, second) in enumerate(rows):
+            _text(c, 60, y, first, 12)
+            _text(c, 260, y, f"{r + 1},000", 12)
+            _text(c, 340, y, f"{r + 1}00", 12)
+            _text(c, 60, y + 18, second, 12)
+            y += 36 if second else 18
+
+    result = extract_tables(_pdf(draw))
+    labels = [row[0] for table in result.tables for row in table.rows]
+    assert "and Development" not in labels
+    assert labels == ["Health", "Association for Relief and Development", "Shelter", "Water", "Food"]
+
+
+def test_section_rows_are_kept_without_values():
+    rows = [PLAIN[0], PLAIN[1], ["Refugees"], *PLAIN[2:]]
+
+    def draw(c):
+        _table(c, rows)
+        for r in range(7):
+            _rule(c, 127 + r * 20)
+
+    table = _only_table(_pdf(draw))
+    assert ["Refugees", "", "", ""] in table.rows
+    assert ["Nutrition", "8,500", "4,250", "50%"] in table.rows
+
+
+@pytest.mark.parametrize("mark_size", [5.5, 9.0])
+def test_footnote_digits_are_not_part_of_the_number(mark_size):
+    def draw(c):
+        _table(c, PLAIN)
+        x = 260 + c.stringWidth("12,000", "Helvetica", 9)
+        _text(c, x, 160 - 4, "21", mark_size)
+
+    assert _only_table(_pdf(draw)).rows[0] == ["Health", "12,000", "9,000", "75%"]
+
+
+def test_years_are_headers_not_values():
+    rows = [["Country", "2024", "2025"], ["Chad", "10", "20"], ["Mali", "30", "40"], ["Niger", "50", "60"]]
+    table = _only_table(_pdf(lambda c: _table(c, rows)))
+    assert table.header == rows[0]
+    assert table.rows == rows[1:]
+
+
+def test_two_tables_below_each_other_stay_separate():
+    second = [["District", "Clinics", "Beds"], ["North", "4", "40"], ["South", "6", "55"], ["East", "2", "18"]]
+
+    def draw(c):
+        _table(c, PLAIN)
+        _table(c, second, top=300)
+
+    tables = extract_tables(_pdf(draw)).tables
+    assert [t.rows for t in tables] == [PLAIN[1:], second[1:]]
+
+
+def test_side_by_side_tables_are_refused():
+    def draw(c):
+        _table(c, [row[:3] for row in PLAIN], columns=(40, 150, 200))
+        _table(c, [row[:3] for row in PLAIN], columns=(300, 420, 480))
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+def test_chart_with_aligned_first_segment_is_refused():
+    """Bar labels line up only near the axis; the rest of the row is further right."""
+    names = ["Global", "Africa", "Americas", "Europe", "Asia"]
+
+    def draw(c):
+        _table(c, [["Region", "Nascent"]], top=120, columns=(60, 130))
+        for r, name in enumerate(names):
+            _table(c, [[name, f"{r + 3}%", f"{40 + 7 * r}%"]], top=150 + r * 30, columns=(60, 132, 225 + 37 * r))
+
+    _assert_refused(_pdf(draw), "neighbouring column")
+
+
+def test_repeated_labels_without_their_group_are_refused():
+    rows = [["Measure", "2024", "2025"], *[[n, str(i), str(i + 9)] for i in (1, 2) for n in ("Countries", "Share")]]
+    _assert_refused(_pdf(lambda c: _table(c, rows)), "repeated row labels")
+
+
+def test_repeated_column_headers_are_refused():
+    """The week and the year above the columns cannot be assigned with certainty."""
+    rows = [["Disease", "Cases", "Share", "Share"], *PLAIN[1:]]
+    _assert_refused(_pdf(lambda c: _table(c, rows)), "repeated column headers")
+
+
+def test_centred_group_headers_tell_repeated_columns_apart():
+    columns = (40, 200, 260, 320, 390, 450, 510)  # label column, then the middle of each value column
+    names = ["Target", "Result", "Progress"]
+    rows = [["Sector", *names, *names]]
+    rows += [[sector, *["1,200,000", "900,000", "75%"] * 2] for sector in ("Health", "Shelter", "Water")]
+
+    def centred(c, x, y, text):
+        _text(c, x - c.stringWidth(text, "Helvetica", 9) / 2, y, text)
+
+    def draw(c):
+        centred(c, 260, 125, "UNICEF and partners response")
+        centred(c, 450, 125, "Cluster and sector responses")
+        for r, row in enumerate(rows):
+            _text(c, 40, 138 + r * 20, row[0])
+            for x, text in zip(columns[1:], row[1:], strict=True):
+                centred(c, x + (6 if text == "75%" else 0), 138 + r * 20, text)
+
+    assert _only_table(_pdf(draw)).header == [
+        "Sector",
+        *[f"UNICEF and partners response {n}" for n in names],
+        *[f"Cluster and sector responses {n}" for n in names],
+    ]
+
+
+def test_left_aligned_group_headers_are_refused():
+    """ "2025" stands over its first column only, so the second share has no year."""
+
+    def draw(c):
+        _table(c, [["", "Week", "", "Year"]], top=125, columns=(60, 200, 270, 340))
+        rows = [
+            ["Disease", "Cases", "Share", "Cases", "Share"],
+            *[[d, "1,000", "10%", "9,000", "12%"] for d in ("Flu", "Mumps", "Polio")],
+        ]
+        _table(c, rows, top=138, columns=(60, 200, 270, 340, 410))
+
+    _assert_refused(_pdf(draw), "unclear group header")
+
+
+def test_counts_with_a_share_in_parentheses_are_values():
+    rows = [
+        ["Reason", "2024", "2025"],
+        ["Access", "66 (32 %)", "4 (3 %)"],
+        ["Fuel", "30", "3"],
+        ["Staff", "25", "1"],
+        ["Theft", "10", "0"],
+    ]
+    table = _only_table(_pdf(lambda c: _table(c, rows)))
+    assert table.header == rows[0]
+    assert table.rows == rows[1:]
+
+
+def test_letterspaced_header_words_keep_their_order():
+    def draw(c):
+        _table(c, [["", *PLAIN[0][1:]], *PLAIN[1:]])
+        _text(c, 60, 140, "Legal")
+        _text(c, 60 + c.stringWidth("Legal", "Helvetica", 9) + 6, 140, "status")
+
+    assert _only_table(_pdf(draw)).header[0] == "Legal status"
+
+
+def test_text_rows_above_the_numbers_are_not_a_header():
+    rows = [
+        ["Item", "Amount"],
+        *[[f"Blanket type {t}", "pieces"] for t in "abcd"],
+        ["Food", "10"],
+        ["Rent", "20"],
+        ["Fuel", "30"],
+    ]
+    _assert_refused(_pdf(lambda c: _table(c, rows, pitch=14)), "text rows above the numbers")
+
+
+def test_text_printed_twice_is_refused():
+    def draw(c):
+        _table(c, PLAIN)
+        _text(c, 60.8, 140, "Sector")
+
+    _assert_refused(_pdf(draw), "overprinted text")
+
+
+def test_missing_column_header_is_refused():
+    rows = [["Sector", "Target", "", "Share"], *PLAIN[1:]]
+    _assert_refused(_pdf(lambda c: _table(c, rows)), "missing column header")
+
+
+def test_label_line_as_far_apart_as_the_rows_is_refused():
+    """The line could continue the row above or be a row without values."""
+
+    def draw(c):
+        _table(c, [["Indicator", "Target", "Reached"]], top=120)
+        for r, name in enumerate(("Item a", "Item b", "Unclear", "Item c", "Item d")):
+            _table(c, [[name] if name == "Unclear" else [name, f"{r + 1}0", f"{r + 1}5"]], top=136 + r * 12)
+
+    result = extract_tables(_pdf(draw))
+    assert result.tables == []
+    assert result.rejected
+
+
+def test_digits_in_tightly_wrapped_labels_are_kept():
+    """The first line stands so close above the second that its digits look raised."""
+
+    def draw(c):
+        _table(c, [["Camp", "Clinics", "Reports"]], top=120)
+        for r, name in enumerate(("Chakmarkul", "Unchiprang", "Shamlapur")):
+            _table(c, [[f"Camp {r + 21}", f"{r + 1}", f"{r + 4}"], [name]], top=150 + r * 40, pitch=7.8)
+
+    assert [row[0] for row in _only_table(_pdf(draw)).rows] == [
+        "Camp 21 Chakmarkul",
+        "Camp 22 Unchiprang",
+        "Camp 23 Shamlapur",
+    ]
+
+
+def test_group_name_between_header_and_rows_is_its_own_row():
+    def draw(c):
+        _table(c, PLAIN[:1], top=110)
+        _text(c, 200, 125, "Northern districts and host communities")
+        _table(c, PLAIN[1:], top=145)
+
+    table = _only_table(_pdf(draw))
+    assert table.header == PLAIN[0]
+    assert table.rows == [["Northern districts and host communities", "", "", ""], *PLAIN[1:]]
+
+
+def test_header_is_read_past_lines_that_belong_to_other_columns():
+    """Lines of a neighbouring text block do not use up the header lines."""
+
+    def draw(c):
+        _table(c, [["Sector", "People", "People", "Final"], ["", "targeted", "reached", "share"]], top=110, pitch=10)
+        _table(c, PLAIN[1:], top=145)
+        for r in range(14):
+            _text(c, 540, 90 + r * 5, "note", 5)
+
+    assert _only_table(_pdf(draw)).header == ["Sector", "People targeted", "People reached", "Final share"]
+
+
+def test_touching_header_cells_are_refused():
+    def draw(c):
+        _table(c, PLAIN)
+        c.setFillGray(1)
+        c.rect(255, HEIGHT - 146, 240, 14, stroke=0, fill=1)
+        c.setFillGray(0)
+        _text(c, 262, 142, "People targeted now")
+        _text(c, 262 + c.stringWidth("People targeted now", "Helvetica", 9), 142, "People reached")
+        _text(c, 420, 142, "Share")
+        c.line(343, HEIGHT - 130, 343, HEIGHT - 230)
+
+    _assert_refused(_pdf(draw), "header cells run together")
+
+
+def test_running_text_is_not_a_table():
+    def draw(c):
+        for r in range(12):
+            _text(
+                c, 60, 100 + r * 12, f"In 2025 partners reached {r + 3},200 people in {r + 2} districts of the country."
+            )
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+def test_failing_page_is_skipped(monkeypatch):
+    read_page = pdf_tables.read_page
+
+    def fail_on_first(page, number):
+        if number == 1:
+            raise ValueError("malformed")
+        return read_page(page, number)
+
+    monkeypatch.setattr(pdf_tables, "read_page", fail_on_first)
+    result = extract_tables(_pdf(lambda c: _table(c, PLAIN), lambda c: _table(c, PLAIN)))
+    assert result.skipped_pages == [1]
+    assert [t.page for t in result.tables] == [2]
+
+
+def test_very_dense_page_is_skipped(monkeypatch):
+    monkeypatch.setattr(pdf_tables, "MAX_PAGE_CHARS", 10)
+    result = extract_tables(_pdf(lambda c: _table(c, PLAIN)))
+    assert result.skipped_pages == [1]
+    assert result.tables == []
+
+
+def test_section_above_the_first_row_is_not_the_missing_label_header():
+    rows = [["", *PLAIN[0][1:]], ["Refugees"], *PLAIN[1:]]
+    table = _only_table(_pdf(lambda c: _table(c, rows)))
+    assert table.header == ["", *PLAIN[0][1:]]
+    assert table.rows[0] == ["Refugees", "", "", ""]
+
+
+def test_scanned_page_is_skipped():
+    """The text layer of a scan comes from character recognition, which misreads digits."""
+    image = Image.new("RGB", (60, 84), "white")
+
+    def draw(c):
+        c.drawInlineImage(image, 0, 0, 595, HEIGHT)
+        _table(c, PLAIN)
+
+    result = extract_tables(_pdf(draw))
+    assert result.skipped_pages == [1]
+    assert result.tables == []
+
+
+def test_caption_with_wide_gaps_is_not_a_header():
+    def draw(c):
+        _text(c, 60, 125, "Table 2.")
+        _text(c, 108, 125, "People reached by sector and by month in all districts")
+        _table(c, PLAIN)
+
+    table = _only_table(_pdf(draw))
+    assert table.header == PLAIN[0]
+    assert table.title == "Table 2. People reached by sector and by month in all districts"
+
+
+def test_line_between_a_row_and_a_close_line_below_is_refused():
+    """The second line may be a row of its own, so it must not join the label above."""
+
+    def draw(c):
+        _table(c, [["Group", "Target", "Reached"]], top=120)
+        for r, name in enumerate(("Total", "Women", "Men", "Girls")):
+            _table(c, [[name, f"{r + 1}0", f"{r + 1}5"]], top=145 + r * 30)
+            _rule(c, 145 + r * 30 + 2.5)
+        _text(c, 60, 156, "Refugees")
+
+    result = extract_tables(_pdf(draw))
+    assert result.tables == []
+    assert "labels are ambiguous" in result.rejected
+
+
+@pytest.mark.parametrize("ruled", [True, False])
+@pytest.mark.parametrize("text", ["TBD", "Not reported"])
+def test_first_row_with_text_instead_of_numbers_is_not_a_header(text, ruled):
+    def draw(c):
+        _table(c, [PLAIN[0], ["Education", text, text, text], *PLAIN[1:]])
+        for r in range(7 if ruled else 0):
+            _rule(c, 127 + r * 20)
+
+    _assert_refused(_pdf(draw), "text rows above the numbers")
+
+
+@pytest.mark.parametrize(("position", "reason"), [(1, "text rows above the numbers"), (4, "row of years")])
+def test_values_that_look_like_years_are_not_dropped(position, reason):
+    rows = [["Country", "Target", "Reached"], ["Mali", "300", "240"], ["Niger", "500", "410"], ["Sudan", "700", "650"]]
+    rows.insert(position, ["Chad", "2010", "1950"])
+    _assert_refused(_pdf(lambda c: _table(c, rows)), reason)
+
+
+def test_group_header_over_an_unclear_set_of_columns_is_refused():
+    def draw(c):
+        _table(c, [["Sector", "Target", "Reached", "Planned", "Funded"]], columns=(40, 180, 250, 320, 390))
+        for r, row in enumerate(PLAIN[1:]):
+            values = [row[0], "1,100", "1,200", "1,300", "1,400"]
+            _table(c, [values], top=160 + r * 20, columns=(40, 180, 250, 320, 390))
+        _text(c, 180, 127, "2024")
+        _text(c, 320, 127, "2025")
+
+    _assert_refused(_pdf(draw), "unclear group header")
+
+
+def test_vertical_lines_show_which_columns_a_group_header_covers():
+    def draw(c):
+        columns = (60, 205, 275, 345, 415)
+        _table(c, [["Sector", "Target", "Reached", "Target", "Reached"]], columns=columns)
+        for r, row in enumerate(PLAIN[1:]):
+            _table(c, [[row[0], "1,100", "1,200", "1,300", "1,400"]], top=160 + r * 20, columns=columns)
+        _text(c, 205, 122, "Refugees")
+        _text(c, 345, 122, "Host community")
+        for x in (55, 200, 340, 480):
+            c.line(x, HEIGHT - 110, x, HEIGHT - 230)
+        for x in (270, 410):
+            c.line(x, HEIGHT - 127, x, HEIGHT - 230)
+        for y in (110, 127, 147, 167, 187, 207, 230):
+            _rule(c, y, x1=480)
+
+    assert _only_table(_pdf(draw)).header == [
+        "Sector",
+        "Refugees Target",
+        "Refugees Reached",
+        "Host community Target",
+        "Host community Reached",
+    ]
+
+
+def test_header_cell_between_two_columns_is_refused():
+    def draw(c):
+        for r, row in enumerate(PLAIN[1:]):
+            _table(c, [[row[0], "1,100", "1,200", "1,300"]], top=160 + r * 20, columns=(60, 280, 380, 480))
+        _table(c, [["Sector", "Target", "Reached", "Share"]], columns=(60, 205, 308, 408))
+
+    _assert_refused(_pdf(draw), "header cell between columns")
+
+
+def test_two_values_with_a_line_between_them_are_not_one_number():
+    def draw(c):
+        _text(c, 60, 140, "Sector")
+        _text(c, 262, 140, "People")
+        for r, name in enumerate(["Health", "Water", "Food", "Shelter"]):
+            y = 160 + r * 20
+            _text(c, 60, y, name)
+            _text(c, 260, y, str(12 + r))
+            _text(c, 272, y, str(345 + r))
+        c.line(271, HEIGHT - 150, 271, HEIGHT - 230)
+
+    _assert_refused(_pdf(draw), "values run together")
+
+
+@pytest.mark.parametrize("ruled", [True, False])
+def test_first_label_with_values_on_its_last_line_is_not_cut(ruled):
+    def draw(c):
+        _table(c, [["Indicator", "Target", "Reached"]], top=120)
+        _text(c, 60, 139, "Children under five")
+        for r, label in enumerate(["treated for malnutrition", "Schools", "Clinics", "Camps"]):
+            _table(c, [[label, f"{r + 1},000", f"{r + 1}00"]], top=150 + r * 20)
+        for y in (127, 157, 177, 197, 217) if ruled else ():
+            _rule(c, y)
+
+    _assert_refused(_pdf(draw), "labels do not fit rows")
+
+
+def test_text_outside_the_visible_page_is_left_out():
+    def draw(c):
+        c.setCropBox((0, HEIGHT - 230, 595, HEIGHT))
+        _table(c, PLAIN)
+        _table(c, [["Hidden", "999", "999", "99%"]], top=240)
+
+    assert _only_table(_pdf(draw)).rows == PLAIN[1:]
+
+
+@pytest.mark.parametrize("top", [120, 240])
+def test_white_text_without_a_known_background_refuses_the_table(top):
+    """It is either hidden, or a visible group name or total on a background that was missed."""
+
+    def draw(c):
+        _table(c, PLAIN)
+        c.setFillGray(1)
+        _table(c, [["Total", "999", "999", "99%"]], top=top)
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+def test_full_tint_of_a_spot_colour_is_visible():
+    def draw(c):
+        _table(c, PLAIN[:-1])
+        c.setFillColor(CMYKColorSep(0.9, 0.3, 0, 0, spotName="Brand blue"))
+        _table(c, PLAIN[-1:], top=220)
+
+    assert _only_table(_pdf(draw)).rows == PLAIN[1:]
+
+
+def test_white_text_on_a_dark_header_is_read():
+    def draw(c):
+        c.setFillGray(0.2)
+        c.rect(55, HEIGHT - 147, 405, 20, stroke=0, fill=1)
+        c.setFillGray(1)
+        _table(c, PLAIN[:1])
+        c.setFillGray(0)
+        _table(c, PLAIN[1:], top=160)
+
+    assert _only_table(_pdf(draw)).header == PLAIN[0]
+
+
+def test_sparse_last_column_is_not_dropped_silently():
+    def draw(c):
+        _table(
+            c, [["District", "Target", "Reached", "Gap"], *([f"District {a}", "1,000", "900"] for a in "ABCDEFGHIJ")]
+        )
+        _text(c, 420, 160, "55")
+        _text(c, 420, 220, "77")
+
+    _assert_refused(_pdf(draw), "neighbouring column")
+
+
+def test_text_between_values_is_refused():
+    rows = [PLAIN[0], *PLAIN[1:3], ["Education", "planned", "300", "40%"], *PLAIN[3:]]
+    _assert_refused(_pdf(lambda c: _table(c, rows)), "text in value column")
+
+
+def test_mostly_empty_table_is_refused():
+    names = ["Health", "Water", "Food", "Shelter", "Camps", "Schools"]
+    rows = [PLAIN[0], *([name, *("5" if j == r % 3 else "" for j in range(3))] for r, name in enumerate(names))]
+    assert extract_tables(_pdf(lambda c: _table(c, rows))).tables == []
+
+
+@pytest.mark.parametrize("data", [b"", b"not a pdf", b"%PDF-1.4\nbroken"])
+def test_unreadable_file_raises_value_error(data):
+    with pytest.raises(ValueError):
+        extract_tables(data)
+
+
+@pytest.mark.parametrize("drawn", ["frame", "band"])
+def test_wide_boxes_do_not_make_group_headers(drawn):
+    """A frame or a shaded band around several headers says nothing about groups."""
+
+    def draw(c):
+        if drawn == "band":
+            c.setFillGray(0.85)
+            c.rect(250, HEIGHT - 147, 210, 20, stroke=0, fill=1)
+            c.setFillGray(0)
+        else:
+            for x in (55, 250, 460):
+                c.line(x, HEIGHT - 127, x, HEIGHT - 230)
+        _table(c, PLAIN)
+
+    assert _only_table(_pdf(draw)).header == PLAIN[0]
+
+
+@pytest.mark.parametrize("top", [115, 122, 126])
+def test_group_header_over_the_last_columns_is_not_the_title(top):
+    def draw(c):
+        _table(c, [["Sector", "Total", "Women", "Men"], *PLAIN[1:]])
+        _text(c, 340, top, "Displaced")
+
+    _assert_refused(_pdf(draw), "unclear group header")
+
+
+def test_group_header_in_one_cell_of_a_full_grid_is_refused():
+    def draw(c):
+        _table(c, [["Sector", "Target", "Reached", "Gap"], *PLAIN[1:]])
+        _text(c, 260, 122, "2024")
+        for x in (55, 250, 330, 410, 490):
+            c.line(x, HEIGHT - 110, x, HEIGHT - 230)
+        for y in (110, 128, 147, 167, 187, 207, 230):
+            _rule(c, y, x1=490)
+
+    _assert_refused(_pdf(draw), "unclear group header")
+
+
+@pytest.mark.parametrize("position", [1, 3])
+def test_text_row_is_not_a_header_when_later_labels_wrap(position):
+    def draw(c):
+        rows = [["Sector", "Target", "Reached", "Share"]]
+        rows += [[name, "1,200", "900", "75%"] for name in ("Health", "Nutrition", "Protection", "Shelter")]
+        rows.insert(position, ["Education", "None", "Low", "TBD"])
+        y = 140
+        for r, row in enumerate(rows):
+            _table(c, [row], top=y)
+            if r > 3:
+                _text(c, 60, y + 11, "in the northern districts")
+            y += 27 if r > 3 else 16
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+def test_unevenly_spaced_label_lines_are_refused():
+    """The section name stands almost as close to the row above as a wrapped line."""
+
+    def draw(c):
+        _table(c, PLAIN[:1], top=120)
+        y = 145
+        for row in PLAIN[1:]:
+            _table(c, [row], top=y)
+            _text(c, 60, y + 11, "in the northern districts")
+            if row[0] == "Nutrition":
+                _text(c, 60, y + 24, "Eastern region")
+                y += 13
+            y += 26
+
+    _assert_refused(_pdf(draw), "labels do not fit rows")
+
+
+def test_count_and_share_separated_by_a_bar_are_one_value():
+    rows = [
+        ["Region", "Compared", "Improved (n|%)"],
+        *([f"Region {a}", "208", f"{n} | 26%"] for n, a in enumerate("ABCD")),
+    ]
+    assert _only_table(_pdf(lambda c: _table(c, rows))).rows == rows[1:]
+
+
+def test_last_column_of_another_kind_is_not_cut_off():
+    rows = [["Region", "Compared", "Range"], *([f"Region {a}", "208", "10 to 20 days"] for a in "ABCD")]
+    assert extract_tables(_pdf(lambda c: _table(c, rows, columns=(60, 260, 420)))).tables == []
+
+
+def test_table_of_contents_is_refused():
+    def draw(c):
+        _text(c, 60, 118, "Table of contents")
+        _table(c, [["Acronyms", "IV"], ["Background", "2"], ["Method", "5"], ["Overview", "8"], ["Annex", "12"]])
+
+    _assert_refused(_pdf(draw), "table of contents")
+
+
+def test_sentence_beside_a_chart_axis_is_refused():
+    rows = [["The highest levels of", "Legend"], ["improvement were reported", "100"], ["in the north and in", "50"]]
+    rows.append(["the eastern districts.", "0"])
+    _assert_refused(_pdf(lambda c: _table(c, rows)), "running text")
+
+
+@pytest.mark.parametrize("ruled", [True, False])
+@pytest.mark.parametrize("share", ["({}%)", "{}%", "of {}0"])
+def test_values_on_two_lines_of_one_cell_are_not_two_rows(share, ruled):
+    labels = [
+        ("Children treated for", "severe malnutrition"),
+        ("Women and girls", "reached with cash"),
+        ("Schools supported", "with materials"),
+        ("Clinics provided", "with medicines"),
+    ]
+
+    def draw(c):
+        _table(c, [["Indicator", "Target", "Reached"]], top=120)
+        for r, (first, second) in enumerate(labels):
+            _table(c, [[first, f"{r + 1},200", f"{r + 1},100"]], top=145 + r * 30)
+            _table(c, [[second, share.format(41 + r), share.format(52 + r)]], top=156 + r * 30)
+        for r in range(5 if ruled else 0):
+            _rule(c, 131 + r * 30)
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+@pytest.mark.parametrize("ruled", [True, False])
+def test_group_header_in_its_own_box_is_not_given_to_the_next_column(ruled):
+    def right(c, x, y, text):
+        _text(c, x - c.stringWidth(text, "Helvetica", 9), y, text)
+
+    def draw(c):
+        columns = (240, 310, 380, 450)
+        _text(c, 60, 140, "Sector")
+        for x, text in zip(columns, ("Baseline", "Target", "Reached", "Reached"), strict=True):
+            right(c, x, 140, text)
+        _text(c, 318, 122, "2024")
+        _text(c, 388, 122, "2025")
+        for r, row in enumerate(PLAIN[1:]):
+            _text(c, 60, 160 + r * 20, row[0])
+            for j, x in enumerate(columns):
+                right(c, x, 160 + r * 20, f"{j + 1},{r + 1}00")
+        for x in (55, 174, 244, 314, 384, 454):
+            c.line(x, HEIGHT - 110, x, HEIGHT - 230)
+        for y in (110, 128, 147, 167, 187, 207, 230) if ruled else ():
+            _rule(c, y)
+
+    _assert_refused(_pdf(draw), "unclear group header")
+
+
+@pytest.mark.parametrize("ruled", [True, False])
+@pytest.mark.parametrize("wrapped", [{2}, {2, 5}, {0, 3, 6}])
+def test_one_cell_with_values_on_two_lines_refuses_the_table(wrapped, ruled):
+    def draw(c):
+        _table(c, [["Indicator", "Target", "Reached"]], top=120)
+        y = 145
+        for r, name in enumerate(["Health", "Water", "Food", "Shelter", "Camps", "Schools", "Cash", "Roads"]):
+            if ruled:
+                _rule(c, y - 13)
+            _table(c, [[f"{name} support", f"{r + 1},200", f"{r + 1},100"]], top=y)
+            if r in wrapped:
+                _table(c, [["in the north", f"({r + 41}%)", f"({r + 31}%)"]], top=y + 11)
+                y += 11
+            y += 20
+        if ruled:
+            _rule(c, y - 13)
+
+    _assert_refused(_pdf(draw), "values on two lines")
