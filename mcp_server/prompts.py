@@ -46,7 +46,7 @@ Then write the report using the Sightline SITREP format:
   context from outside Sightline, sources.
 - Cite every factual claim inline as [[n]](url) using the URLs returned by the tools.
   `check_sitrep_citations` must pass (>=80) — uncited numbers are a defect, not a preference.
-- Cite by the chunk_id or url returned by the tools so `verify_claims` can check each figure. When a passage carries page_start, add the page (p. N, or pp. N-M when page_end differs) and pass it to `verify_claims` as page or pages.
+- Cite by the chunk_id or url returned by the tools so `verify_claims` can check each figure. When a passage carries page_start, add the page (p. N, or pp. N-M when page_end differs) and pass it to `verify_claims` as page or pages. Quote a table figure from `get_report_tables` when the table is listed there, and pass its table_id, row and column.
 - Numbers must come from tier_1_core indicator rows; include the as_of date.
 - Put tier_3_telemetry (early-warning/news) ONLY in "Operational signals", labelled
   "awaiting field verification", never in the key figures.
