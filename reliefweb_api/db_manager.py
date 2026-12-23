@@ -138,6 +138,29 @@ class DatabaseManager:
             );
             CREATE INDEX IF NOT EXISTS idx_visual_units_report ON visual_units(report_id);
             CREATE INDEX IF NOT EXISTS idx_visual_units_type ON visual_units(visual_type);
+
+            CREATE TABLE IF NOT EXISTS report_tables (
+                table_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+                report_id   INTEGER NOT NULL,
+                position    INTEGER NOT NULL,  -- order in the report, from 0
+                page        INTEGER NOT NULL,  -- 1-based PDF page
+                title       TEXT    NOT NULL,  -- empty when none was found
+                header      TEXT    NOT NULL,  -- JSON array of column headers
+                rows        TEXT    NOT NULL,  -- JSON array of rows; the first cell is the label
+                row_count   INTEGER NOT NULL,
+                UNIQUE (report_id, position)
+            );
+
+            CREATE TABLE IF NOT EXISTS table_scans (
+                report_id      INTEGER PRIMARY KEY,
+                status         TEXT    NOT NULL,  -- see reliefweb_api/table_store.py
+                reader_version INTEGER NOT NULL,
+                attempts       INTEGER NOT NULL DEFAULT 1,
+                tables         INTEGER NOT NULL DEFAULT 0,
+                rejected       TEXT    NOT NULL DEFAULT '{}',  -- JSON: reason -> count
+                skipped_pages  INTEGER NOT NULL DEFAULT 0,
+                scanned_at     TEXT    NOT NULL
+            );
         """)
         _add_column_if_missing(conn, "reports", "source_object_key", "TEXT")
         _add_column_if_missing(conn, "chunks", "page_start", "INTEGER")
@@ -315,6 +338,8 @@ class DatabaseManager:
         try:
             # Delete chunks first (FK constraint)
             conn.execute("DELETE FROM chunks WHERE report_id = ?", (report_id,))
+            conn.execute("DELETE FROM report_tables WHERE report_id = ?", (report_id,))
+            conn.execute("DELETE FROM table_scans WHERE report_id = ?", (report_id,))
             cursor = conn.execute("DELETE FROM reports WHERE report_id = ?", (report_id,))
             conn.commit()
             return cursor.rowcount > 0
@@ -347,6 +372,8 @@ class DatabaseManager:
                 placeholders = ",".join("?" * len(batch))
                 # Delete chunks first (FK constraint)
                 conn.execute(f"DELETE FROM chunks WHERE report_id IN ({placeholders})", batch)
+                conn.execute(f"DELETE FROM report_tables WHERE report_id IN ({placeholders})", batch)
+                conn.execute(f"DELETE FROM table_scans WHERE report_id IN ({placeholders})", batch)
                 # Delete reports
                 conn.execute(f"DELETE FROM reports WHERE report_id IN ({placeholders})", batch)
             conn.commit()

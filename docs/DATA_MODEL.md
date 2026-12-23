@@ -59,6 +59,18 @@ Databases built before that scope was added are upgraded in place by
 `scripts/prepare_corpus.py` / `scripts/build_fts_index.py`; searched by
 `sightline_read.corpus.search` (BM25) with a LIKE fallback when absent.
 
+### Tables from report PDFs
+
+- `report_tables`: one row per table read from a report PDF: `report_id`, `position`,
+  `page` (1-based PDF page), `title` (may be empty), `header` and `rows` (JSON; the first
+  cell of a row is its label), `row_count`. Only tables the reader is certain about are
+  stored, so a report can hold tables that are missing here.
+- `table_scans`: one row per report that was looked at: `status` (`read`, `no_pdf`,
+  `too_large`, `unreadable`, `failed`), `reader_version`, `attempts`, number of `tables`,
+  `rejected` (JSON: reason and count), `skipped_pages`, `scanned_at`.
+
+Both are filled by `scripts/ingest_tables.py` and purged together with their report.
+
 ### Curated views
 
 - `v_country_indicator_overview` — one row per country: funding requirements,
@@ -137,7 +149,7 @@ posting time with a saved cursor (`backfill_cursor`, `backfill_end`) and a
 per-run budget. Both tables are created on first use (`CREATE TABLE IF NOT
 EXISTS`, `reliefweb_api/ingest_state.py`).
 
-`reports` and `chunks` are **purged after 180 days**: `PURGE_DAYS =
+`reports`, `chunks`, `report_tables` and `table_scans` are **purged after 180 days**: `PURGE_DAYS =
 config.CORPUS_RETENTION_DAYS` (default 180, env `CORPUS_RETENTION_DAYS`;
 `scripts/daily_ingest.py`), applied on `reports.date`. The daily ingest runs with
 `--no-purge` and the scheduler then runs the purge as its own step —

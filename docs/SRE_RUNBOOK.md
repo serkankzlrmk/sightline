@@ -129,6 +129,22 @@ missed slot is not replayed: the next run's window starts at the high-water
 mark, so it picks up everything since. Their log lines start with
 `[reliefweb-extra]`.
 
+### Tables from report PDFs
+
+A separate loop runs `scripts/ingest_tables.py` every `TABLES_INTERVAL_S` seconds
+(default 3600; `0` disables it). Each run takes at most `TABLES_MAX_REPORTS` (100)
+reports of the last `TABLES_DAYS` (7) days whose tables were not read yet, newest
+first. Raising `TABLES_DAYS` reads older reports too. It does not take the ingest lock.
+
+- Each PDF is downloaded again, read in a child process (300 s, 1.5 GB, low priority)
+  and never stored. A failed report is tried three times, at least
+  6 hours apart.
+- Counts: `python scripts/ingest_tables.py --status`. Runs are in the run ledger
+  (source `reliefweb_tables`); log lines start with `[tables]`. After a deployment in
+  the middle of a run the next run can read `blocked` until the old lease ends (30 min).
+- When the reader changes its results, raise `READER_VERSION` in
+  `reliefweb_api/pdf_tables.py`: reports inside the window are then read again.
+
 ## Backups
 
 The recovery point is the **nightly host backup**. It runs on the host (not in a

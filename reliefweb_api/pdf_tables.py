@@ -25,13 +25,17 @@ from __future__ import annotations
 
 import bisect
 import io
+import json
 import logging
 import re
+import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from statistics import median
 
 logger = logging.getLogger(__name__)
+
+READER_VERSION = 1  # raise it when results change: stored reports are then read again
 
 # Dashboards and maps with very many glyphs take seconds per page and hold no table
 # this reader can accept.
@@ -972,3 +976,41 @@ def extract_tables(data: bytes) -> TableResult:
             finally:
                 page.close()
     return result
+
+
+def _storable(text: str) -> str:
+    """Text without the half characters that a broken font table can produce."""
+    return text.encode("utf-8", "replace").decode("utf-8").replace("\0", "")
+
+
+def main() -> int:
+    """Read a PDF from stdin and print its tables as JSON; exit code 2 for an unreadable PDF.
+
+    Run as a file (``python -I pdf_tables.py``) this imports nothing from the project, so
+    PDFs from outside are parsed in a process that did not load configuration or secrets.
+    """
+    try:
+        result = extract_tables(sys.stdin.buffer.read())
+    except ValueError:
+        return 2
+    json.dump(
+        {
+            "tables": [
+                {
+                    "page": table.page,
+                    "title": _storable(table.title),
+                    "header": [_storable(h) for h in table.header],
+                    "rows": [[_storable(cell) for cell in row] for row in table.rows],
+                }
+                for table in result.tables
+            ],
+            "rejected": dict(result.rejected),
+            "skipped_pages": result.skipped_pages,
+        },
+        sys.stdout,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
