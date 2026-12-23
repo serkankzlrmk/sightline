@@ -16,7 +16,7 @@ provenance. The per-source tools stay importable and keep their names in `LOCAL_
 | Group | Tool | Source | Notes |
 |---|---|---|---|
 | ReliefWeb | `search_sitreps` | live | Report search with country, theme, source, date filters |
-| ReliefWeb | `search_knowledge_base` | local (FTS5) | Full-text search over the ingested corpus; `CHAT_KB_BACKEND=chroma` reverts |
+| ReliefWeb | `search_knowledge_base` | local (FTS5) | Full-text search over the ingested corpus, preferring several reports over many passages from one; with a country filter, `primary_country` marks a report that lists another country first; `CHAT_KB_BACKEND=chroma` reverts |
 | ReliefWeb | `get_report` | local corpus / live | One report by id or URL; `detail` = summary, full, pdf |
 | ReliefWeb | `search_disasters` | live | By status, or by `start_date` / `end_date` |
 | ReliefWeb | `get_recent_updates` | live | `kind` = headlines, analysis, summary |

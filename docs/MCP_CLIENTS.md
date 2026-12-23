@@ -116,7 +116,7 @@ search, every indicator row — through curated read-only tools:
 | Tool | What it reads |
 |---|---|
 `browse_corpus` | every report, newest first, with filters (country, publisher, theme, dates), pagination and corpus stats |
-`search_evidence` | every chunk (BM25 over 241k chunks) with citations |
+`search_evidence` | every chunk (BM25 ranking) with citations, preferring several reports over many passages from one; with a country filter, `primary_country` marks an item whose report lists another country (or World) first |
 `get_report` | metadata, URL and chunk count of one report by id |
 `get_report_passages` | the stored text of one report in order, or only the passages matching a query, with chunk ids for citation |
 `list_indicators` | every tiered indicator row (funding, IDPs, refugees, returnees) |

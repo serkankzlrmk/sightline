@@ -198,9 +198,7 @@ def gather_section(
     """
     if not countries:
         return []
-    primary: set[str] = set()
-    for country in countries:
-        primary.update(name.lower() for name in corpus.country_variants(country))
+    primary = corpus.primary_names(countries)
     recent_from = (now - timedelta(days=RECENT_DAYS)).date().isoformat()
     focus_text = (focus or "").strip()
 

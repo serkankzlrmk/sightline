@@ -257,6 +257,16 @@ class SearchFilters:
     primary_only: bool = False
     # At most this many best-ranked chunks per report, applied before LIMIT/OFFSET (0 = no cap).
     per_report: int = 0
+    # Soft cap: up to this many chunks per report come first; more only fill places other reports
+    # leave in the same match stage (strict matches still come before partial ones).
+    soft_per_report: int = 0
+    # Rank chunks from the requested countries' own reports a little higher (needs countries).
+    boost_primary: bool = False
+
+
+# bm25 ranks are negative, so a factor above 1 ranks the chunk higher. Kept small so that a
+# clearly better match from a neighbouring country's report stays first; it decides between close scores.
+PRIMARY_BOOST = 1.2
 
 
 def _json_token_sql(country: str) -> str:
@@ -355,6 +365,121 @@ def _country_clause(countries: list[str], *, primary_only: bool = False) -> tupl
     return " AND (" + " OR ".join(clauses) + ")", params
 
 
+def primary_names(countries: list[str] | None) -> set[str]:
+    """Lowercased spellings of every requested country (aliases included)."""
+    names: set[str] = set()
+    for country in countries or []:
+        names.update(name.lower() for name in country_variants(country))
+    return names
+
+
+def soft_cap_for(limit: int) -> int:
+    """Per-report soft cap for a page of `limit` items (clamped as search clamps it)."""
+    clamped = max(1, min(int(limit or 5), 10))
+    return 3 if clamped > 5 else 2
+
+
+def _primary_sql(filters: SearchFilters) -> tuple[str, list]:
+    """SQL expression that is true for a report whose first country is requested (boost only)."""
+    if filters.boost_primary and filters.countries:
+        clause, params = _country_clause(filters.countries, primary_only=True)
+        return clause.removeprefix(" AND "), params
+    return "0", []
+
+
+def _fts_sql(*, cap: str, route: str, filters_sql: str, primary_sql: str, pages: str) -> str:
+    """SQL for one FTS match stage.
+
+    `cap` is "none", "hard" (per_report) or "soft" (soft_per_report).
+    `route` is "allowed" (country/source filter resolved on reports first), "plain" (no cap)
+    or "join" (cap without a country/source filter). Bind order: allowed [primary, filters,
+    MATCH, tail]; plain and join [MATCH, filters, tail].
+    """
+    if route == "plain":
+        return f"""
+            SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content, {pages},
+                   r.title, r.date, r.source, r.url, r.countries, r.themes, r.ingested_at,
+                   bm25(chunks_fts) AS rank
+            FROM chunks_fts
+            JOIN chunks c ON c.id = chunks_fts.rowid
+            JOIN reports r ON r.report_id = c.report_id
+            WHERE chunks_fts MATCH ? {filters_sql}
+            ORDER BY rank, c.id
+            LIMIT ? OFFSET ?
+            """
+    if route == "allowed":
+        # Resolve the country/source filters on reports first and read the chunk ids through
+        # the (report_id) index. Joining chunks for every match read each row's full text
+        # from disk just to learn its report; for date-only filters that was faster as a join.
+        head = f"""
+            WITH allowed AS MATERIALIZED (
+                SELECT c.id AS chunk_id, r.report_id AS report_id, {primary_sql} AS is_primary
+                FROM reports r
+                CROSS JOIN chunks c ON c.report_id = r.report_id
+                WHERE 1=1 {filters_sql}
+            ),
+            matches AS MATERIALIZED (
+                SELECT rowid AS chunk_id, bm25(chunks_fts) AS rank
+                FROM chunks_fts
+                WHERE chunks_fts MATCH ?
+            ),
+            hits AS MATERIALIZED (
+                SELECT m.chunk_id, a.report_id,
+                       m.rank * CASE WHEN a.is_primary THEN {PRIMARY_BOOST} ELSE 1.0 END AS rank
+                FROM matches m
+                JOIN allowed a ON a.chunk_id = m.chunk_id
+            ),
+            """
+    else:
+        head = f"""
+            WITH hits AS MATERIALIZED (
+                SELECT chunks_fts.rowid AS chunk_id, c.report_id AS report_id, bm25(chunks_fts) AS rank
+                FROM chunks_fts
+                JOIN chunks c ON c.id = chunks_fts.rowid
+                JOIN reports r ON r.report_id = c.report_id
+                WHERE chunks_fts MATCH ? {filters_sql}
+            ),
+            """
+    if cap == "soft":
+        numbering = "ORDER BY (chunk_id IN (SELECT value FROM json_each(?))) DESC, rank, chunk_id"
+        overflow = "report_rank > ?"
+        excluded = "WHERE chunk_id NOT IN (SELECT value FROM json_each(?))"
+    else:
+        numbering = "ORDER BY rank, chunk_id"
+        overflow = "0"
+        excluded = "WHERE report_rank <= ?" if cap == "hard" else ""
+    return f"""{head}
+            ranked AS (
+                SELECT chunk_id, report_id, rank,
+                       ROW_NUMBER() OVER (PARTITION BY report_id {numbering}) AS report_rank
+                FROM hits
+            ),
+            page AS (
+                SELECT chunk_id, rank, {overflow} AS overflow FROM ranked
+                {excluded}
+                ORDER BY overflow, rank, chunk_id
+                LIMIT ? OFFSET ?
+            )
+            SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content, {pages},
+                   r.title, r.date, r.source, r.url, r.countries, r.themes, r.ingested_at,
+                   page.rank AS rank
+            FROM page
+            JOIN chunks c ON c.id = page.chunk_id
+            JOIN reports r ON r.report_id = c.report_id
+            ORDER BY page.overflow, page.rank, c.id
+            """
+
+
+def _tail_params(cap: str, seen: list[int], per_report: int, soft_per_report: int, limit: int, offset: int) -> list:
+    """Bind values for the tail of _fts_sql, in text order."""
+    if cap == "soft":
+        seen_json = json.dumps(seen)
+        return [seen_json, soft_per_report, seen_json, limit, offset]
+    if cap == "hard":
+        return [per_report, limit, offset]
+    return [limit, offset]
+
+
 def _fts_stages(query: str, *, widen: bool = True) -> list[tuple[str, str]]:
     """Ordered (stage, FTS5 MATCH expression) pairs for a user query.
 
@@ -447,6 +572,7 @@ def search(
             return {"items": [], "total_estimate": 0, "mode": "unavailable", "index": status}
         filters_sql, filter_params = _country_clause(filters.countries or [], primary_only=filters.primary_only)
         per_report = max(0, int(filters.per_report or 0))
+        soft_per_report = max(0, int(filters.soft_per_report or 0))
         if filters.date_from:
             filters_sql += " AND r.date >= ?"
             filter_params.append(filters.date_from[:10])
@@ -461,44 +587,22 @@ def search(
         mode = "fts"
         stages = _fts_stages(query, widen=(offset == 0))
 
+        cap = "hard" if per_report else "soft" if soft_per_report else "none"
+        if filters.countries or filters.sources:
+            route = "allowed"
+        elif cap != "none":
+            route = "join"
+        else:
+            route = "plain"
+        primary_sql, primary_params = _primary_sql(filters)
         pages = page_columns_sql(conn, "c")
-        select_fts = f"""
-                SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content, {pages},
-                       r.title, r.date, r.source, r.url, r.countries, r.themes, r.ingested_at,
-                       bm25(chunks_fts) AS rank
-                FROM chunks_fts
-                JOIN chunks c ON c.id = chunks_fts.rowid
-                JOIN reports r ON r.report_id = c.report_id
-                WHERE chunks_fts MATCH ? {filters_sql}
-                ORDER BY rank
-                LIMIT ? OFFSET ?
-                """
-        if per_report:
-            # Rank every match first, number the chunks per report, then read only the selected rows.
-            select_fts = f"""
-                WITH hits AS MATERIALIZED (
-                    SELECT chunks_fts.rowid AS chunk_id, c.report_id AS report_id, bm25(chunks_fts) AS rank
-                    FROM chunks_fts
-                    JOIN chunks c ON c.id = chunks_fts.rowid
-                    JOIN reports r ON r.report_id = c.report_id
-                    WHERE chunks_fts MATCH ? {filters_sql}
-                ),
-                ranked AS (
-                    SELECT chunk_id, report_id, rank,
-                           ROW_NUMBER() OVER (PARTITION BY report_id ORDER BY rank, chunk_id) AS report_rank
-                    FROM hits
-                )
-                SELECT c.id AS chunk_id, c.report_id, c.chunk_index, c.content, {pages},
-                       r.title, r.date, r.source, r.url, r.countries, r.themes, r.ingested_at,
-                       ranked.rank AS rank
-                FROM ranked
-                JOIN chunks c ON c.id = ranked.chunk_id
-                JOIN reports r ON r.report_id = c.report_id
-                WHERE ranked.report_rank <= ?
-                ORDER BY ranked.rank, c.id
-                LIMIT ? OFFSET ?
-                """
-        page_args = [per_report, limit, offset] if per_report else [limit, offset]
+        select_fts = _fts_sql(
+            cap=cap,
+            route=route,
+            filters_sql=filters_sql,
+            primary_sql=primary_sql,
+            pages=pages,
+        )
         rows: list = []
         matched: list[str] = []
         seen: set[int] = set()
@@ -506,7 +610,12 @@ def search(
             for stage, stage_query in stages:
                 if len(rows) >= limit:
                     break
-                for row in conn.execute(select_fts, [stage_query, *filter_params, *page_args]).fetchall():
+                tail = _tail_params(cap, sorted(seen), per_report, soft_per_report, limit, offset)
+                if route == "allowed":
+                    args = [*primary_params, *filter_params, stage_query, *tail]
+                else:
+                    args = [stage_query, *filter_params, *tail]
+                for row in conn.execute(select_fts, args).fetchall():
                     if row["chunk_id"] in seen or len(rows) >= limit:
                         continue
                     seen.add(row["chunk_id"])
@@ -529,6 +638,7 @@ def search(
             ).fetchall()
             matched = ["exact_text"] * len(rows)
 
+        primary = primary_names(filters.countries) if filters.countries else set()
         items = []
         for row, match in zip(rows, matched, strict=True):
             cite = citation(
@@ -539,20 +649,24 @@ def search(
                 text=strip_chunk_header(row["content"]),
                 max_snippet=max_snippet,
             )
-            items.append(
-                {
-                    **cite,
-                    "title": (row["title"] or "")[:300],
-                    "report_id": row["report_id"],
-                    "chunk_id": row["chunk_id"],
-                    "chunk_index": row["chunk_index"],
-                    "page_start": row["page_start"],
-                    "page_end": row["page_end"],
-                    "countries": _json_list(row["countries"]),
-                    "themes": _json_list(row["themes"]),
-                    "match": match,
-                }
-            )
+            countries = _json_list(row["countries"])
+            item = {
+                **cite,
+                "title": (row["title"] or "")[:300],
+                "report_id": row["report_id"],
+                "chunk_id": row["chunk_id"],
+                "chunk_index": row["chunk_index"],
+                "page_start": row["page_start"],
+                "page_end": row["page_end"],
+                "countries": countries,
+                "themes": _json_list(row["themes"]),
+                "match": match,
+            }
+            # Shown only with a country filter: the report's first listed country, when it is not one requested.
+            first = str(countries[0] or "") if countries else ""
+            if filters.countries and first and first.lower() not in primary:
+                item["primary_country"] = first
+            items.append(item)
         widened = sorted({m for m in matched if m not in ("all_terms", "exact_text")})
         result = {"items": items, "total_estimate": len(items), "mode": mode, "index": status}
         if widened:

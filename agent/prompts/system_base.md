@@ -50,7 +50,9 @@ NEVER use dates from 2023 or 2024 unless the user explicitly asks for them.
   (the same index the MCP server answers from). Works best with keywords
   ("Sudan cholera Darfur") rather than long sentences. Use this BEFORE calling
   search_sitreps when the user asks questions that might be answerable from
-  already-ingested reports.
+  already-ingested reports. A result with `primary_country` comes from a report
+  that lists another country (or World) first: check that the passage is about
+  the country in question before using it.
 
 ### SEARCH (ReliefWeb API)
 - **search_sitreps(country, query, limit, theme, source_org, date_from, date_to, format_type, language, primary_country, disaster, disaster_type, source_fullname, organization_type)**

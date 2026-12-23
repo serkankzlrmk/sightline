@@ -1334,11 +1334,14 @@ def _kb_visual_hits(query: str, n_results: int, country, source_org, report_ids:
 def _search_knowledge_base_fts(query: str, n_results: int, country, source_org) -> str:
     from sightline_read import corpus
 
+    limit = max(1, min(int(n_results or 5), 10))
     filters = corpus.SearchFilters(
         countries=[country] if country else None,
         sources=[source_org] if source_org else None,
+        soft_per_report=corpus.soft_cap_for(limit),
+        boost_primary=True,
     )
-    found = corpus.search(query, filters=filters, limit=max(1, min(int(n_results or 5), 10)))
+    found = corpus.search(query, filters=filters, limit=limit)
     index = found.get("index") or {}
     if found.get("mode") == "unavailable" or (index and not index.get("chunks")):
         return format_response(
@@ -1365,6 +1368,7 @@ def _search_knowledge_base_fts(query: str, n_results: int, country, source_org) 
                 "page_start": item.get("page_start"),
                 "page_end": item.get("page_end"),
                 "retrieved_at": item.get("retrieved_at"),
+                **({"primary_country": item["primary_country"]} if item.get("primary_country") else {}),
             }
         )
     report_ids = {r["report_id"] for r in text_results if r.get("report_id")}
@@ -1437,7 +1441,9 @@ def search_knowledge_base(
     Returns:
         JSON with:
         - text_results: passages with report_id, title, date, source, url and
-          chunk_preview (cite the url)
+          chunk_preview (cite the url). With a country filter, primary_country
+          marks a report that lists another country (or World) first: check that
+          the passage is about the requested country before using it
         - visual_results: page caption hits (page_number, visual_type,
           asset_key) for surfaced reports that have been visually enriched
 
