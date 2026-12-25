@@ -27,7 +27,7 @@ from langchain.tools import tool
 from reliefweb_api import wfp_prices
 from reliefweb_api.hdx_client import HDXClient
 from reliefweb_api.reliefweb_utils import format_error, format_response
-from sightline_read.local_first import try_local
+from sightline_read.local_first import funding_local, try_local
 
 logger = logging.getLogger(__name__)
 
@@ -421,7 +421,7 @@ def hdx_get_funding(country_code: str, limit: int = 10) -> str:
         country_code: ISO 3166-1 alpha-3 country code (e.g., 'SYR', 'UKR', 'ETH')
         limit: Maximum number of records to return (default 10, max 50)
     """
-    local = try_local("hdx_get_funding", "hdx.funding", country_code, detail_hint=False)
+    local = funding_local("hdx_get_funding", country_code)
     if local is not None:
         return local
     hdx = get_hdx_client()

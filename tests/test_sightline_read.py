@@ -7,6 +7,7 @@ Everything runs on fixture databases — no network, no production data.
 
 import json
 import sqlite3
+from datetime import UTC, datetime
 
 import pytest
 
@@ -805,3 +806,475 @@ def test_search_items_carry_page_range_when_columns_exist(tmp_path, monkeypatch,
     assert result["mode"] == ("fts" if with_fts else "like")
     item = result["items"][0]
     assert (item["page_start"], item["page_end"]) == (5, 6)
+
+
+# ── Funding: per-appeal reads (FTS primary, HDX fallback) ──────────────────
+
+NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+FRESH = "2026-12-20T09:00:00+00:00"  # 3 h before NOW
+STALE_FTS = "2026-12-17T10:00:00+00:00"  # 74 h before NOW, past the 72 h FTS hard max age
+
+
+@pytest.fixture()
+def funding_store(tmp_path):
+    from datasources import indicators as store
+
+    store.configure(str(tmp_path / "indicators.db"))
+    store.reset_schema_cache()
+    yield store
+    store.configure("")
+    store.reset_schema_cache()
+
+
+def _fts(
+    store, indicator, value, *, code="HSDN26", countries=("SDN",), as_of="2026-12-20", fetched=FRESH, year=2026, **meta
+):
+    pct = indicator.endswith("_pct")
+    base = {
+        "plan_id": "1514",
+        "plan_name": f"{code} plan",
+        "plan_type": "Humanitarian response plan",
+        "appeal_code": code,
+        "countries": list(countries),
+    }
+    base.update(meta)
+    return store.IndicatorPoint(
+        source="fts",
+        indicator=indicator,
+        country_iso3=countries[0] if len(countries) == 1 else "REG",
+        value=value,
+        unit="percent" if pct else "USD",
+        measure_type="rate" if pct else "flow",
+        source_tier="tier_1_core",
+        as_of_date=as_of,
+        round=code,
+        meta=base,
+        fetched_at=fetched,
+        reference_period_start=f"{year}-01-01",
+        reference_period_end=f"{year}-12-31",
+    )
+
+
+def _hdx(store, indicator, value, *, code="HSDN26", as_of="2026-12-20", fetched=FRESH, year=2026):
+    pct = indicator.endswith("_pct")
+    return store.IndicatorPoint(
+        source="hdx",
+        indicator=indicator,
+        country_iso3="SDN",
+        value=value,
+        unit="percent" if pct else "USD",
+        measure_type="rate" if pct else "flow",
+        source_tier="tier_1_core",
+        as_of_date=as_of,
+        round=code,
+        meta={"appeal_code": code, "appeal_name": "HDX name", "appeal_type": "HRP"},
+        fetched_at=fetched,
+        reference_period_start=f"{year}-01-01",
+        reference_period_end=f"{year}-12-31",
+    )
+
+
+def _fts_received_set(store, *, code="HSDN26", received=1000.0, required=2000.0, fetched=FRESH):
+    return [
+        _fts(
+            store,
+            "fts_funding_received_usd",
+            received,
+            code=code,
+            fetched=fetched,
+            required_usd=required,
+            sectors=[{"name": "WASH", "required_usd": 500.0, "received_usd": 100.0, "coverage_pct": 20.0}],
+            sectors_shared_usd=50.0,
+            sectors_not_specified_usd=25.0,
+            note="paid + commitments; pledges excluded",
+        ),
+        _fts(store, "fts_funding_gap_usd", required - received, code=code, fetched=fetched),
+        _fts(store, "fts_funding_pledged_usd", 50.0, code=code, fetched=fetched),
+        _fts(store, "fts_funding_coverage_pct", 50.0, code=code, fetched=fetched),
+    ]
+
+
+def test_appeal_funding_prefers_fts_for_one_code(funding_store):
+    store = funding_store
+    store.store_points(
+        _fts_received_set(store)
+        + [_fts(store, "fts_requirements_revised", 2000.0)]
+        + [_hdx(store, "hdx_funding_received_usd", 400.0), _hdx(store, "hdx_funding_required_usd", 1000.0)]
+    )
+    from sightline_read import indicators
+
+    result = indicators.appeal_funding("SDN", now=NOW)
+    (row,) = result["appeals"]
+    assert result["regional_appeals"] == []
+    assert row["appeal_code"] == "HSDN26"
+    assert row["appeal_name"] == "HSDN26 plan"
+    assert row["appeal_type"] == "Humanitarian response plan"
+    assert row["source"] == "fts"
+    assert row["tier"] == "tier_1_core"
+    assert row["required_usd"] == 2000.0
+    assert row["received_usd"] == 1000.0
+    assert row["gap_usd"] == 1000.0
+    assert row["pledged_usd"] == 50.0
+    assert row["coverage_pct"] == 50.0
+    assert row["as_of_date"] == "2026-12-20"
+    assert row["fetched_at"] == FRESH
+    assert row["source_url"].startswith("https://")
+    assert row["sectors"][0]["name"] == "WASH"
+    assert row["sectors_shared_usd"] == 50.0
+    assert row["sectors_not_specified_usd"] == 25.0
+
+
+def test_fts_received_past_hard_max_age_falls_back_to_hdx(funding_store):
+    store = funding_store
+    store.store_points(
+        _fts_received_set(store, fetched=STALE_FTS)
+        + [_fts(store, "fts_requirements_revised", 2000.0)]
+        + [_hdx(store, "hdx_funding_received_usd", 400.0), _hdx(store, "hdx_funding_required_usd", 1000.0)]
+    )
+    from sightline_read import indicators
+
+    (row,) = indicators.appeal_funding("SDN", now=NOW)["appeals"]
+    assert row["source"] == "hdx"
+    assert row["received_usd"] == 400.0
+    assert "sectors" not in row
+
+
+def test_hdx_only_appeal_is_kept(funding_store):
+    store = funding_store
+    store.store_points(
+        [
+            _hdx(store, "hdx_funding_required_usd", 1000.0, code="HSDN25"),
+            _hdx(store, "hdx_funding_received_usd", 250.0, code="HSDN25"),
+            _hdx(store, "hdx_funding_coverage_pct", 25.0, code="HSDN25"),
+        ]
+    )
+    from sightline_read import indicators
+
+    (row,) = indicators.appeal_funding("SDN", year=2026, now=NOW)["appeals"]
+    assert row["appeal_code"] == "HSDN25"
+    assert row["source"] == "hdx"
+    assert row["required_usd"] == 1000.0
+    assert row["coverage_pct"] == 25.0
+
+
+def test_requirement_only_row_when_no_funding_is_fresh(funding_store):
+    store = funding_store
+    store.store_points(
+        [
+            _fts(store, "fts_requirements_revised", 3000.0, code="HSDN26"),
+            _fts(store, "fts_requirements_original", 2500.0, code="HSDN26"),
+        ]
+    )
+    from sightline_read import indicators
+
+    (row,) = indicators.appeal_funding("SDN", now=NOW)["appeals"]
+    assert row["source"] == "fts"
+    assert row["required_usd"] == 3000.0
+    assert row["funding_status"] == "received not available"
+    assert "received_usd" not in row
+    assert "gap_usd" not in row
+
+
+def test_required_comes_from_received_point_and_mismatched_dates_are_omitted(funding_store):
+    store = funding_store
+    store.store_points(
+        [
+            _fts(store, "fts_funding_received_usd", 1000.0, as_of="2026-12-20", required_usd=2000.0),
+            _fts(store, "fts_funding_gap_usd", 1000.0, as_of="2026-12-19"),
+            _fts(store, "fts_requirements_revised", 9999.0, as_of="2026-12-01"),
+        ]
+    )
+    from sightline_read import indicators
+
+    (row,) = indicators.appeal_funding("SDN", now=NOW)["appeals"]
+    assert row["required_usd"] == 2000.0
+    assert row["received_usd"] == 1000.0
+    assert "gap_usd" not in row
+    assert "pledged_usd" not in row
+
+
+def test_regional_plan_listed_only_for_member_countries(funding_store):
+    store = funding_store
+    store.store_points(
+        [
+            _fts(
+                store,
+                "fts_funding_received_usd",
+                4000.0,
+                code="RRP26",
+                countries=("SDN", "SSD"),
+                required_usd=9000.0,
+                sectors=[{"name": "Food", "required_usd": 1.0, "received_usd": 0.0}],
+            ),
+            # HDX reports the same regional appeal for Sudan: the FTS row wins, nothing is added twice.
+            _hdx(store, "hdx_funding_received_usd", 3900.0, code="RRP26"),
+        ]
+    )
+    from sightline_read import indicators
+
+    sudan = indicators.appeal_funding("SDN", now=NOW)
+    assert sudan["appeals"] == []
+    (regional,) = sudan["regional_appeals"]
+    assert regional["appeal_code"] == "RRP26"
+    assert regional["source"] == "fts"
+    assert regional["country_specific"] is False
+    assert regional["countries"] == ["SDN", "SSD"]
+    assert "sectors" not in regional
+    assert indicators.appeal_funding("YEM", now=NOW)["regional_appeals"] == []
+
+
+def test_year_selection_keeps_newest_year_per_source(funding_store):
+    store = funding_store
+    store.store_points(
+        [
+            _fts(
+                store,
+                "fts_funding_received_usd",
+                100.0,
+                code="HSDN25",
+                year=2025,
+                as_of="2025-12-31",
+                required_usd=200.0,
+            ),
+            _fts(store, "fts_funding_received_usd", 1000.0, code="HSDN26", year=2026, required_usd=2000.0),
+        ]
+    )
+    from sightline_read import indicators
+
+    newest = indicators.appeal_funding("SDN", now=NOW)["appeals"]
+    assert [r["appeal_code"] for r in newest] == ["HSDN26"]
+    old = indicators.appeal_funding("SDN", year=2025, now=NOW)["appeals"]
+    assert [r["appeal_code"] for r in old] == ["HSDN25"]
+
+
+JAN_NOW = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+JUNE_NOW = datetime(2026, 6, 10, 12, 0, tzinfo=UTC)
+
+
+def _closing_year_store(store, now):
+    """FTS HSDN26 (received 50), FTS HSDN25 (received 900) and HDX HSDN25 (received 700), all fresh at ``now``."""
+    fetched, as_of = now.isoformat(), now.date().isoformat()
+    store.store_points(
+        [
+            _fts(
+                store,
+                "fts_funding_received_usd",
+                50.0,
+                code="HSDN26",
+                year=2026,
+                as_of=as_of,
+                fetched=fetched,
+                required_usd=100.0,
+            ),
+            _fts(
+                store,
+                "fts_funding_received_usd",
+                900.0,
+                code="HSDN25",
+                year=2025,
+                as_of=as_of,
+                fetched=fetched,
+                required_usd=2000.0,
+            ),
+            _hdx(store, "hdx_funding_received_usd", 700.0, code="HSDN25", as_of=as_of, fetched=fetched),
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "now, years",
+    [
+        (datetime(2026, 1, 10, 12, 0, tzinfo=UTC), [2026, 2025]),
+        (datetime(2026, 3, 31, 12, 0, tzinfo=UTC), [2026, 2025]),
+        (datetime(2026, 4, 1, 12, 0, tzinfo=UTC), [2026]),
+        (JUNE_NOW, [2026]),
+    ],
+)
+def test_closing_year_is_kept_only_from_january_to_march(funding_store, now, years):
+    _closing_year_store(funding_store, now)
+    from sightline_read import indicators
+
+    result = indicators.appeal_funding("SDN", now=now)
+    assert [r["year"] for r in result["appeals"]] == years
+    assert all(r["source"] == "fts" for r in result["appeals"])
+    assert "hdx" not in {r["source"] for r in result["appeals"]}
+
+
+def test_january_shows_both_fts_plan_years_and_no_hdx_row(funding_store):
+    _closing_year_store(funding_store, JAN_NOW)
+    from sightline_read import indicators
+
+    appeals = indicators.appeal_funding("SDN", now=JAN_NOW)["appeals"]
+    assert [(r["appeal_code"], r["year"], r["source"], r["received_usd"]) for r in appeals] == [
+        ("HSDN26", 2026, "fts", 50.0),
+        ("HSDN25", 2025, "fts", 900.0),
+    ]
+
+
+def test_june_shows_only_the_newest_year(funding_store):
+    _closing_year_store(funding_store, JUNE_NOW)
+    from sightline_read import indicators
+
+    appeals = indicators.appeal_funding("SDN", now=JUNE_NOW)["appeals"]
+    assert [r["appeal_code"] for r in appeals] == ["HSDN26"]
+
+
+def test_explicit_year_returns_only_that_year(funding_store):
+    _closing_year_store(funding_store, JAN_NOW)
+    from sightline_read import indicators
+
+    appeals = indicators.appeal_funding("SDN", year=2025, now=JAN_NOW)["appeals"]
+    assert [(r["appeal_code"], r["source"], r["received_usd"], r["year"]) for r in appeals] == [
+        ("HSDN25", "fts", 900.0, 2025)
+    ]
+
+
+def test_year_is_chosen_once_per_scope_across_both_sources(funding_store):
+    store = funding_store
+    store.store_points(
+        [
+            _fts(store, "fts_funding_received_usd", 900.0, code="HSDN25", year=2025, fetched=JUNE_NOW.isoformat()),
+            _hdx(store, "hdx_funding_received_usd", 300.0, code="HSDN26", year=2026, fetched=JUNE_NOW.isoformat()),
+        ]
+    )
+    from sightline_read import indicators
+
+    appeals = indicators.appeal_funding("SDN", now=JUNE_NOW)["appeals"]
+    assert [(r["appeal_code"], r["source"]) for r in appeals] == [("HSDN26", "hdx")]
+
+
+def test_drop_shadowed_funding_agrees_with_the_reader_in_january(funding_store):
+    _closing_year_store(funding_store, JAN_NOW)
+    from sightline_read import indicators
+
+    rows = funding_store.latest(country_iso3="SDN", limit=200)
+    kept = indicators.drop_shadowed_funding(rows, "SDN", now=JAN_NOW)
+    hdx_kept = [r for r in kept if r["source"] == "hdx" and r["indicator"] == "hdx_funding_received_usd"]
+    fts_received = sorted(
+        r["value"] for r in kept if r["source"] == "fts" and r["indicator"] == "fts_funding_received_usd"
+    )
+    assert hdx_kept == []
+    assert fts_received == [50.0, 900.0]
+
+
+def test_legacy_fts_row_without_appeal_code_is_ignored(funding_store):
+    store = funding_store
+    store.store_points(
+        [_fts(store, "fts_funding_received_usd", 100.0, code="plan-1514", required_usd=200.0, appeal_code=None)]
+    )
+    from sightline_read import indicators
+
+    result = indicators.appeal_funding("SDN", now=NOW)
+    assert result == {"appeals": [], "regional_appeals": []}
+
+
+def test_series_unfiltered_has_no_duplicate_appeal_but_explicit_hdx_filter_works(funding_store):
+    store = funding_store
+    just_now = datetime.now(UTC).isoformat(timespec="seconds")  # series() judges freshness by the real clock
+    store.store_points(
+        _fts_received_set(store, fetched=just_now)
+        + [
+            _hdx(store, "hdx_funding_received_usd", 400.0, fetched=just_now),
+            _hdx(store, "hdx_funding_required_usd", 1000.0, fetched=just_now),
+        ]
+    )
+
+    unfiltered = indicators.series(indicators.SeriesQuery(country_iso3="SDN", limit=50))["points"]
+    hdx_names = [p for p in unfiltered if p["source"] == "hdx" and p["indicator"].startswith("hdx_funding_")]
+    assert hdx_names == []
+    assert any(p["indicator"] == "fts_funding_received_usd" for p in unfiltered)
+
+    explicit = indicators.series(indicators.SeriesQuery(country_iso3="SDN", indicators=("hdx_funding_received_usd",)))[
+        "points"
+    ]
+    assert [(p["source"], p["value"]) for p in explicit] == [("hdx", 400.0)]
+
+
+def test_drop_shadowed_funding_removes_expired_fts_appeal_rows(funding_store):
+    store = funding_store
+    store.store_points(
+        _fts_received_set(store, fetched=STALE_FTS)
+        + [_hdx(store, "hdx_funding_received_usd", 400.0), _hdx(store, "hdx_funding_required_usd", 1000.0)]
+        + [_fts(store, "fts_requirements_revised", 2000.0)]
+    )
+    rows = store.latest(country_iso3="SDN", limit=200)
+    kept = indicators.drop_shadowed_funding(rows, "SDN", now=NOW)
+    names = {(r["source"], r["indicator"]) for r in kept}
+    assert ("fts", "fts_funding_received_usd") not in names
+    assert ("fts", "fts_funding_gap_usd") not in names
+    assert ("hdx", "hdx_funding_received_usd") in names
+    assert ("fts", "fts_requirements_revised") in names
+
+
+def test_country_brief_lists_appeals_without_sector_detail(monkeypatch):
+    from sightline_read import briefs
+
+    monkeypatch.setattr(
+        "sitrep.country_summary.generate_country_summary",
+        lambda *a, **k: {"country": "Sudan", "iso3": "SDN", "severity": "high"},
+    )
+    monkeypatch.setattr("sightline_read.indicators.series", lambda q: {"points": [], "tier_note": ""})
+    appeal = {
+        "appeal_code": "HSDN26",
+        "source": "fts",
+        "required_usd": 2000.0,
+        "received_usd": 1000.0,
+        "sectors": [{"name": "WASH"}],
+        "sectors_omitted": 2,
+        "sectors_shared_usd": 50.0,
+        "sectors_not_specified_usd": 25.0,
+    }
+    regional = {"appeal_code": "RRP26", "source": "fts", "country_specific": False, "countries": ["SDN", "SSD"]}
+    monkeypatch.setattr(
+        "sightline_read.indicators.appeal_funding",
+        lambda iso, **k: {"appeals": [appeal], "regional_appeals": [regional]},
+    )
+    briefs._CACHE.clear()
+    brief = briefs.country_brief("SDN")["brief"]
+    (row,) = brief["funding_by_appeal"]
+    assert row == {"appeal_code": "HSDN26", "source": "fts", "required_usd": 2000.0, "received_usd": 1000.0}
+    assert brief["regional_appeals"] == [regional]
+
+
+def test_next_year_hdx_appeal_in_december_keeps_its_own_year_and_does_not_hide_the_running_plan(funding_store):
+    """HDX points built by the real ingest carry the plan period only in meta."""
+    from types import SimpleNamespace
+
+    from datasources.ingest import hdx_funding_points
+    from sightline_read import indicators
+
+    store = funding_store
+    anchor = datetime.now(UTC).date()
+    this_year, next_year = anchor.year, anchor.year + 1
+    row = {
+        "appeal_code": "HSDNNEXT",
+        "appeal_name": "Next plan",
+        "appeal_type": "HRP",
+        "requirements_usd": 100,
+        "funding_usd": 5,
+        "reference_period_start": f"{next_year}-01-01",
+        "reference_period_end": f"{next_year}-12-31",
+    }
+    client = SimpleNamespace(get_funding_sync=lambda **_kw: SimpleNamespace(success=True, data=[row], error=""))
+    store.store_points(hdx_funding_points(client=client, countries=("SDN",), anchor_date=anchor.isoformat()))
+    store.store_points(
+        [
+            _fts(
+                store,
+                "fts_funding_received_usd",
+                900.0,
+                code="HSDNNOW",
+                as_of=anchor.isoformat(),
+                fetched=datetime.now(UTC).isoformat(timespec="seconds"),
+                year=this_year,
+                required_usd=2000.0,
+            )
+        ]
+    )
+
+    def codes(**kw):
+        return [(a["appeal_code"], a["year"]) for a in indicators.appeal_funding("SDN", **kw)["appeals"]]
+
+    assert codes() == [("HSDNNEXT", next_year), ("HSDNNOW", this_year)]
+    assert codes(year=this_year) == [("HSDNNOW", this_year)]
+    assert codes(year=next_year) == [("HSDNNEXT", next_year)]

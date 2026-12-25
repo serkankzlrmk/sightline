@@ -581,26 +581,59 @@ def history(source: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         conn.close()
 
 
-def source_state(source: str, scope: str | None = None) -> dict[str, Any] | None:
-    """Last attempted run + last successful run + durable cursor for a source."""
+def health_scope(source: str, now: datetime | None = None) -> str | None:
+    """The ledger scope that describes a source's health now.
+
+    FTS keeps one scope per plan year, so the current UTC year's scope is the health
+    scope and the closing year's scope is not. Other sources have no per-year scope.
+    """
+    if source != "fts":
+        return None
+    return f"year={(now or utcnow()).astimezone(UTC).year}"
+
+
+def source_state(
+    source: str,
+    scope: str | None = None,
+    *,
+    fallback_to_any_scope: bool = False,
+) -> dict[str, Any] | None:
+    """Last attempted run + last successful run + durable cursor for a source.
+
+    With ``scope`` the cursor and both runs are taken from that scope only. With
+    ``fallback_to_any_scope`` a scope that has no state yet (first hours of a new
+    plan year) reads the newest state of any scope instead.
+    """
+    state = _source_state(source, scope)
+    if state is None and scope and fallback_to_any_scope:
+        return _source_state(source, None)
+    return state
+
+
+def _source_state(source: str, scope: str | None) -> dict[str, Any] | None:
     conn = _open()
     try:
         cursor_where = "source=?"
         cursor_params: list[Any] = [source]
+        run_where = "source=?"
+        run_params: list[Any] = [source]
         if scope:
             cursor_where += " AND scope=?"
             cursor_params.append(scope)
+            run_where += " AND scope=?"
+            run_params.append(scope)
         cursor = conn.execute(
             f"SELECT * FROM source_cursors WHERE {cursor_where} ORDER BY updated_at DESC LIMIT 1",
             cursor_params,
         ).fetchone()
         last_run = conn.execute(
-            "SELECT * FROM source_runs WHERE source=? ORDER BY started_at DESC, rowid DESC LIMIT 1",
-            (source,),
+            f"SELECT * FROM source_runs WHERE {run_where} ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            run_params,
         ).fetchone()
         last_success = conn.execute(
-            "SELECT * FROM source_runs WHERE source=? AND status IN (?,?) ORDER BY started_at DESC, rowid DESC LIMIT 1",
-            (source, STATUS_OK, STATUS_EMPTY),
+            f"SELECT * FROM source_runs WHERE {run_where} AND status IN (?,?) "
+            "ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            (*run_params, STATUS_OK, STATUS_EMPTY),
         ).fetchone()
         if cursor is None and last_run is None:
             return None
@@ -619,6 +652,23 @@ def source_state(source: str, scope: str | None = None) -> dict[str, Any] | None
         }
     finally:
         conn.close()
+
+
+def last_delivered_at(source: str, scope: str) -> str:
+    """Finish (else start) time of the newest run in one scope that stored or confirmed rows; "" when none."""
+    conn = _open()
+    try:
+        row = conn.execute(
+            "SELECT started_at, finished_at FROM source_runs WHERE source=? AND scope=? "
+            "AND (COALESCE(accepted, 0) + COALESCE(duplicates, 0) + COALESCE(corrected, 0)) > 0 "
+            "ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            (source, scope),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return ""
+    return row["finished_at"] or row["started_at"] or ""
 
 
 def observation_dates(sources: Iterable[str] | None = None) -> dict[str, dict[str, Any]]:
@@ -699,7 +749,7 @@ def summary(sources: Iterable[str] | None = None, *, now: datetime | None = None
     observations = observation_dates(wanted)
     out: dict[str, Any] = {}
     for source in wanted:
-        state = source_state(source)
+        state = source_state(source, health_scope(source, measured_at), fallback_to_any_scope=True)
         label = _status_label(state, measured_at, stale_after_hours())
         last_success = _parse_iso((state or {}).get("last_success_at", "") or "")
         last_attempt = _parse_iso((state or {}).get("last_attempt_at", "") or "")

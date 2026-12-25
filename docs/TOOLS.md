@@ -73,10 +73,12 @@ The covered tools are `hdx_get_idps`, `hdx_get_refugees`, `hdx_get_ipc_phases`,
 funding ones through `get_displacement` and `get_funding`, which call them internally, so the flag values keep
 the per-source names.
 
-- `hdx_get_funding` returns one set of points per appeal (`scope: "per_appeal"`, with
-  `round`, `label`, `appeal_code`) for the newest plan year; appeals are never summed.
-- `fts_get_funding_plan` / `fts_get_funding_gap` serve locally only when the requested `year`
-  has stored plans (the daily FTS sync stores the current year); other years stay live.
+- `hdx_get_funding`, `fts_get_funding_plan` and `fts_get_funding_gap` serve per-appeal funding
+  (`scope: "per_appeal"`, with `appeals` and `regional_appeals`). OCHA FTS is the primary source and HDX
+  HAPI fills in appeals FTS does not answer. Appeals are never summed.
+- The FTS tools serve locally for the requested `year` (`0` means the current year) and go live when
+  nothing is stored for that year. The live path reads the plan list, fetches the flow of at most five
+  plans, and stops on a rate limit.
 - `gdacs_get_alerts` and `eonet_events` read active events from the hourly hazard store
   (`live_hazards`) and serve them while the feed's last successful check is within its hard
   max age (24 h); an empty result from a fresh store is a valid "no active events" answer.

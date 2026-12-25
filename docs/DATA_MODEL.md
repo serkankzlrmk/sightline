@@ -120,7 +120,27 @@ on read and flagged `provenance_complete: false`. Rules:
 
 Indexes: `idx_ind_lookup(indicator, country_iso3, as_of_date DESC)`,
 `idx_ind_source`, `idx_ind_tier`, `idx_ind_country`.
+
 View: `v_latest_indicator` — newest point per (source, indicator, place, round).
+
+### Funding rounds (`round` = appeal code)
+
+For funding indicators `round` is the appeal code: the FTS plan version code (for example `HSDN26`),
+`plan-<id>` when the plan has none, and the HDX appeal code for `hdx_funding_*` rows. Legacy `fts` rows
+written with the plan id as `round` are removed by `reconcile_fts_rounds()` once the same plan has a row
+with an appeal code; rows of other plans are kept.
+
+FTS received rows carry in `meta`: `plan_id`, `plan_name`, `plan_type`, `appeal_code`, `countries`,
+`required_usd`, `sectors` (name, `required_usd`, `received_usd`, `coverage_pct`), `sectors_shared_usd`,
+`sectors_not_specified_usd` and a note that received is paid plus commitments with pledges excluded.
+Shared and unspecified money is never split across sectors.
+
+Year selection (`sightline_read.indicators.appeal_funding`): for each appeal the FTS row wins over HDX
+before any year is chosen. Then the years are chosen once per scope (country or regional) across both
+sources: an explicit `year` returns that year only; otherwise the newest year up to the current
+one is shown, plus any later year already listed by a source, plus the year before it from January to March (UTC), while the closing year's final figures are still reported.
+Every row carries its plan `year`, so rows of two plan years can appear early in the year and must not be
+added together.
 
 ## mcp_oauth.db / mcp_events.db
 

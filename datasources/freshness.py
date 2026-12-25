@@ -93,9 +93,9 @@ def _age_s(fetched_at: str, now: datetime) -> int | None:
     return max(0, int((now - moment).total_seconds()))
 
 
-def _ledger_overlay(key: str) -> tuple[bool, str]:
+def _ledger_overlay(key: str, now: datetime | None = None) -> tuple[bool, str]:
     try:
-        state = source_runs.source_state(key)
+        state = source_runs.source_state(key, source_runs.health_scope(key, now), fallback_to_any_scope=True)
     except Exception:  # noqa: BLE001 — ledger trouble must not break the verdict
         return False, ""
     if not state:
@@ -117,6 +117,26 @@ def _ledger_overlay(key: str) -> tuple[bool, str]:
         if source_runs.delivered_rows(last_run) > 0:
             failing = False
     return failing, error_class
+
+
+def _fts_delivered_at(key: str, fetched_at: str, now: datetime) -> str:
+    """FTS rows span both plan years, so MAX(fetched_at) can come from the closing year.
+
+    When the current year's scope last delivered rows earlier than that, its delivery
+    time is the age of the current year's figures.
+    """
+    scope = source_runs.health_scope(key, now)
+    if not scope:
+        return fetched_at
+    try:
+        delivered = source_runs.last_delivered_at(key, scope)
+    except sqlite3.Error:
+        return fetched_at
+    if not delivered or not fetched_at:
+        return fetched_at
+    if _parse_utc(delivered) < _parse_utc(fetched_at):
+        return delivered
+    return fetched_at
 
 
 def _ledger_last_success(key: str) -> str:
@@ -178,8 +198,10 @@ def source_freshness(*, now: datetime | None = None, corpus_db_path: str | None 
             # table's fetched_at stops advancing. The run ledger records that
             # check as an `empty` success; take whichever is newer.
             fetched_at = _newer(fetched_at, _ledger_last_success(spec.key))
+        if spec.key == "fts":
+            fetched_at = _fts_delivered_at(spec.key, fetched_at, now)
         age = _age_s(fetched_at, now)
-        failing, error_class = _ledger_overlay(spec.key)
+        failing, error_class = _ledger_overlay(spec.key, now)
         entries.append(
             {
                 "source": spec.key,

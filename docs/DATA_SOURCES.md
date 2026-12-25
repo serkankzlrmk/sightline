@@ -19,11 +19,11 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | Key | Label | Category | Auth | Rate limit | Feeds |
 |---|---|---|---|---|---|
 | `reliefweb` | ReliefWeb | corpus | `RELIEFWEB_APPNAME` | 1000 req/day | Report corpus (SQLite + chunks) — the ingestion channel; `reports.source` stores the publishing org |
-| `hdx` | HDX (HAPI) | statistics | `HDX_APP_IDENTIFIER` | 60 req/min client limit | Refugees, IDPs, funding, conflict, food, risk. Indicator cache: `hdx_idps_total`, `hdx_refugees_hosted`, `hdx_refugees_origin` (tier_1 stock, weekly); `hdx_returnees_total` (tier_1 **flow**: returns during the year, split by population group in meta; weekly); per-appeal `hdx_funding_required_usd`, `hdx_funding_received_usd`, `hdx_funding_gap_usd`, `hdx_funding_coverage_pct` (tier_1, `round` = appeal code, daily: the funded side FTS's public API no longer serves). Per-source freshness windows: FTS 45d, HDX/DTM 420d (`DQ_SOURCE_STALE_DAYS`). |
+| `hdx` | HDX (HAPI) | statistics | `HDX_APP_IDENTIFIER` | 60 req/min client limit | Refugees, IDPs, funding, conflict, food, risk. Indicator cache: `hdx_idps_total`, `hdx_refugees_hosted`, `hdx_refugees_origin` (tier_1 stock, weekly); `hdx_returnees_total` (tier_1 **flow**: returns during the year, split by population group in meta; weekly); per-appeal `hdx_funding_required_usd`, `hdx_funding_received_usd`, `hdx_funding_gap_usd`, `hdx_funding_coverage_pct` (tier_1, `round` = appeal code, daily; the fallback for appeals OCHA FTS does not answer). Per-source freshness windows: FTS 45d, HDX/DTM 420d (`DQ_SOURCE_STALE_DAYS`). |
 | `wfp_vam` | WFP VAM (via HDX HAPI) | statistics | `HDX_APP_IDENTIFIER` | 60 req/min client limit (HDX HAPI) | Staple commodity market prices (`wfp_price_<commodity>_<currency>_<unit>`, tier_1 index, median across reporting markets); direct WFP DataBridges OAuth2 optional |
 | `calp_network` | CALP Network | reference | keyless | — (curated pack + ReliefWeb) | CVA Minimum Standards (2024), Glossary, MEB decision guidance (`skills/cva-targeting-market-rigor/references/`) |
 | `acled` | ACLED | statistics | `ACLED_EMAIL`+`ACLED_PASSWORD` | plan quota | Conflict events/fatalities |
-| `fts` | OCHA FTS | statistics | keyless | generous | Funding plans vs funded |
+| `fts` | OCHA FTS | statistics | keyless (optional client ID and password) | hourly keyless cap (unpublished) | Primary appeal funding: requirement, received, pledged, sectors per plan |
 | `unhcr` | UNHCR | statistics | `UNHCR_API_KEY` | key quota | Refugee statistics |
 | `gdacs` | GDACS | context | keyless | — (15 min cache) | Real-time disaster alerts |
 | `weather` | Open-Meteo | context | keyless | — | Forecast, geocoding, air quality |
@@ -43,6 +43,26 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | `gdelt` | GDELT 2.0 DOC | media | keyless | ~1 req / 5 s (client spaces requests 6 s) | Hourly news headlines for `GDELT_COUNTRIES` matched to humanitarian terms, stored 14 days in `news_signals` (indicators.db) — tier_3 media signal only |
 | `imf_datamapper` | IMF DataMapper | statistics | keyless | — (24 h cache) | GDP growth, GDP, inflation, population (projections separated); IMF's WAF requires a contact-URL bot user agent |
 
+
+### OCHA FTS (appeal funding)
+
+`fts` is the primary funding source. HDX HAPI (`hdx_funding`) is the fallback for appeals FTS does not answer.
+
+- One plan-list call per year, then one flow call per plan (`/v1/public/fts/flow`, grouped by cluster).
+  Flows are never read with `year=` or `groupby=plan`, which net out money passed on outside the plan.
+- Received is paid plus commitments; pledges are stored as a separate indicator. A plan whose flow fails
+  keeps its requirement as a row with no received figure. The run is `partial`, with error class
+  `country_skipped` when fewer than half the flow calls failed and the upstream class otherwise.
+- Flow calls are paced at about 0.5 s, and a run stops after 420 s. Any 429 stops every further flow
+  call in the run (`rate_limit`), with or without `Retry-After`; the plans not reached keep their
+  requirement only.
+- A partial run is replayed without calling OCHA again for a manual run without `--force`; `--force`
+  refetches at once. The scheduler always forces and waits until the next daily run, because a partial
+  run that stored rows counts as delivered.
+- Optional credentials: `FTS_CLIENT_ID` and `FTS_CLIENT_PASSWORD` are sent as HTTP Basic only when both
+  are set. OCHA returns 200 for bad credentials as well, so no log line says "authenticated".
+- From January to March the previous year's plans are refreshed daily (`fts_previous_year`), so the final
+  figures of the closing year stay current.
 
 ## Freshness SLA
 

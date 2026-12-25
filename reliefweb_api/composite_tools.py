@@ -37,10 +37,17 @@ _DISPLACEMENT_SOURCES: dict[str, tuple[str, Callable[[str, bool, int], dict]]] =
     "unhcr_population": ("refugees", lambda c, d, y: {"iso3": c, "year": y}),
 }
 
+# OCHA FTS is the primary funding source and is asked first; HDX HAPI is the fallback.
 _FUNDING_SOURCES: dict[str, Callable[[str, int], dict]] = {
-    "hdx_get_funding": lambda c, y: {"country_code": c},
     "fts_get_funding_plan": lambda c, y: {"country_code": c, "year": y},
+    "hdx_get_funding": lambda c, y: {"country_code": c},
 }
+_FTS_FUNDING_TOOL = "fts_get_funding_plan"
+_HDX_FUNDING_TOOL = "hdx_get_funding"
+_FUNDING_NOTE = (
+    "The rows from the second source are the fallback for the same appeals the first source reports, not "
+    "additional money. Each row's own source field names its origin. Do not add them to the first source's figures."
+)
 
 _REPORT_DETAIL = {
     "summary": "get_sitrep_summary",
@@ -111,6 +118,17 @@ def _country(value: str) -> str:
     return (value or "").strip().upper()
 
 
+def _answers_every_appeal(entry: dict) -> bool:
+    """True when OCHA FTS answered the country: stored rows, or live appeals that all carry received_usd."""
+    result = entry.get("result")
+    if not isinstance(result, dict):
+        return False
+    if result.get("served_from"):
+        return True
+    rows = [*(result.get("appeals") or []), *(result.get("regional_appeals") or [])]
+    return bool(rows) and all(isinstance(row, dict) and row.get("received_usd") is not None for row in rows)
+
+
 def build_composite_tools(available: dict[str, BaseTool]) -> list[BaseTool]:
     """Return the composite tools whose sources are registered in ``available``."""
     tools: list[BaseTool] = []
@@ -163,22 +181,30 @@ def build_composite_tools(available: dict[str, BaseTool]) -> list[BaseTool]:
             if not country:
                 return json.dumps({"error": "country_code is required (ISO3, e.g. 'SDN')"})
             plan_year = int(year or 0) or datetime.now(UTC).year
-            sources = [_run(available[name], build(country, plan_year)) for name, build in funding.items()]
-            return json.dumps(
-                {"tool": "get_funding", "country": country, "year": plan_year, "sources": sources},
-                ensure_ascii=False,
-                default=str,
-            )
+            sources: list[dict] = []
+            fts_entry: dict | None = None
+            for name, build in funding.items():
+                if name == _HDX_FUNDING_TOOL and fts_entry is not None and _answers_every_appeal(fts_entry):
+                    continue
+                entry = _run(available[name], build(country, plan_year))
+                if name == _FTS_FUNDING_TOOL:
+                    fts_entry = entry
+                sources.append(entry)
+            body: dict[str, Any] = {"tool": "get_funding", "country": country, "year": plan_year, "sources": sources}
+            if len(sources) > 1:
+                body["note"] = _FUNDING_NOTE
+            return json.dumps(body, ensure_ascii=False, default=str)
 
         tools.append(
             StructuredTool.from_function(
                 func=get_funding,
                 name="get_funding",
                 description=(
-                    "Humanitarian funding for one country in a single call: requirements, funding received, "
-                    "gap and coverage per appeal (HDX) and the response plans with their original and revised "
-                    "requirements (OCHA FTS). Answers come from Sightline's indicator store when fresh, "
-                    "otherwise from the live source; each source is returned separately with its date.\n\n"
+                    "Humanitarian funding for one country in a single call, per appeal: received, gap, "
+                    "coverage and pledges from OCHA FTS (the primary source), with HDX HAPI as the fallback "
+                    "for appeals FTS does not answer. Stored figures are used when fresh, otherwise the live "
+                    "sources; each source is returned separately with its date. Never add appeals or regional "
+                    "amounts together.\n\n"
                     "Args:\n"
                     "    country_code: ISO3 code, e.g. 'SDN'.\n"
                     "    year: plan year; 0 uses the current year."

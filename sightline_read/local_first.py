@@ -37,18 +37,7 @@ DATASETS: dict[str, tuple[str, ...]] = {
         "idmc_new_displacements_conflict",
         "idmc_new_displacements_disaster",
     ),
-    # Per-appeal / per-plan series: one point per (indicator, round), never summed.
-    "hdx.funding": (
-        "hdx_funding_required_usd",
-        "hdx_funding_received_usd",
-        "hdx_funding_gap_usd",
-        "hdx_funding_coverage_pct",
-    ),
-    "fts.requirements": ("fts_requirements_revised", "fts_requirements_original"),
 }
-
-# Datasets whose points are kept per round (appeal or plan) instead of newest-only.
-PER_ROUND_DATASETS = frozenset({"hdx.funding", "fts.requirements"})
 
 # Registry source that owns each dataset's points.
 _DATASET_SOURCES = {
@@ -57,8 +46,6 @@ _DATASET_SOURCES = {
     "ipc.phase3plus": "ipc_hapi",
     "unhcr.population": "unhcr_population",
     "idmc.displacement": "idmc",
-    "hdx.funding": "hdx",
-    "fts.requirements": "fts",
 }
 
 TOOL_NAMES = (
@@ -143,10 +130,6 @@ def _point(row: dict) -> dict:
     return point
 
 
-def _period_year(row: dict) -> str:
-    return str(row.get("reference_period_start") or row.get("as_of_date") or "")[:4]
-
-
 def _recency(row: dict) -> tuple:
     return (row.get("as_of_date") or "", row.get("fetched_at") or "", row.get("id") or 0)
 
@@ -158,12 +141,8 @@ def _within_hard_max(point: dict, now: datetime) -> bool:
     return (now - _parse_utc(point["fetched_at"])).total_seconds() < spec.hard_max_age_s
 
 
-def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None, year: int | None = None) -> dict:
-    """Resolve one dataset for one country from the local store (never touches the network).
-
-    ``year`` applies to per-round datasets (funding): only rounds whose reference
-    period starts in that year are kept; without it, the newest year present.
-    """
+def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None) -> dict:
+    """Resolve one dataset for one country from the local store (never touches the network)."""
     if dataset not in DATASETS:
         raise ValueError(f"unknown local-first dataset {dataset!r}")
     code = (country_iso3 or "").strip().upper()
@@ -185,17 +164,11 @@ def resolve(dataset: str, country_iso3: str, *, now: datetime | None = None, yea
         return result
 
     points = []
-    if dataset in PER_ROUND_DATASETS:
-        rows = [row for name in DATASETS[dataset] for row in indicators.latest(indicator=name, country_iso3=code)]
-        wanted = str(year) if year else max((_period_year(r) for r in rows), default="")
-        points = [r for r in rows if _period_year(r) == wanted]
-        points.sort(key=lambda r: (r.get("round") or "", r["indicator"]))
-    else:
-        for name in DATASETS[dataset]:
-            rows = indicators.latest(indicator=name, country_iso3=code)
-            if rows:  # one point per indicator: newest observation, not superseded rounds
-                points.append(max(rows, key=_recency))
-        points.sort(key=lambda r: r["indicator"])
+    for name in DATASETS[dataset]:
+        rows = indicators.latest(indicator=name, country_iso3=code)
+        if rows:  # one point per indicator: newest observation, not superseded rounds
+            points.append(max(rows, key=_recency))
+    points.sort(key=lambda r: r["indicator"])
     points = [_point(row) for row in points]
     if not points:
         return result
@@ -242,7 +215,7 @@ def local_payload(resolution: dict, *, tool: str, detail_hint: bool) -> str:
     body = {
         "served_from": resolution["served_from"],
         "tool": tool,
-        "scope": "per_appeal" if resolution["dataset"] in PER_ROUND_DATASETS else "country_totals",
+        "scope": "country_totals",
         "country_iso3": resolution["country_iso3"],
         "dataset": resolution["dataset"],
         "points": resolution["points"],
@@ -261,7 +234,6 @@ def try_local(
     detail_hint: bool,
     accept: Callable[[dict], bool] | None = None,
     force: bool = False,
-    year: int | None = None,
 ) -> str | None:
     """Local payload for a chat tool call, or None when the live path should run.
 
@@ -272,13 +244,98 @@ def try_local(
     if not (force or enabled(tool)) or not isinstance(code, str) or not code.strip():
         return None
     try:
-        res = resolve(dataset, code, year=year) if year else resolve(dataset, code)
+        res = resolve(dataset, code)
         if res["served_from"] not in ("local", "local_stale"):
             return None
         if accept is not None and not accept(res):
             return None
         return local_payload(res, tool=tool, detail_hint=detail_hint)
     except Exception as exc:
+        logger.warning("local-first %s failed for %s (%s); using live path", tool, code, exc)
+        return None
+
+
+# ── Funding per appeal (OCHA FTS primary, HDX HAPI fallback) ────────────────
+
+FUNDING_TOOLS = ("hdx_get_funding", "fts_get_funding_plan", "fts_get_funding_gap")
+_FUNDING_NOTE = (
+    "Per-appeal funding from Sightline's indicator store. OCHA FTS is the primary source; HDX HAPI fills in "
+    "appeals FTS does not answer. Received is paid plus commitments, pledges are reported separately, shared "
+    "and unspecified sector money is not split across sectors, and regional amounts are not the country's "
+    "share. Each row names its plan year. From January to March the closing year can appear beside the new "
+    "one, so rows of two plan years must not be added together. Appeals are never added together."
+)
+
+
+def funding_local(
+    tool: str,
+    country_code: str,
+    *,
+    year: int | None = None,
+    force: bool = False,
+    now: datetime | None = None,
+) -> str | None:
+    """Stored per-appeal funding for a funding chat tool, or None when the live path should run.
+
+    ``year`` selects the reference year; without it the newest stored year is used.
+    Served when at least one appeal or regional plan has a row inside its source's hard
+    max age. A row past its own source's TTL makes the answer ``local_stale``. Never raises.
+    """
+    if tool not in FUNDING_TOOLS or not (force or enabled(tool)):
+        return None
+    code = (country_code or "").strip().upper()
+    if not _ISO3.match(code):
+        return None
+    try:
+        from sightline_read.indicators import appeal_funding
+
+        now = now or datetime.now(UTC)
+        found = appeal_funding(code, year=year, now=now)
+        appeals, regional = found["appeals"], found["regional_appeals"]
+        rows = [*appeals, *regional]
+        if not rows:
+            return None
+        stale = []
+        oldest: dict = {}
+        for row in rows:
+            fetched = _parse_utc(row["fetched_at"]) if row.get("fetched_at") else None
+            spec = get_source(row.get("source") or "")
+            if fetched is None or spec is None:
+                continue
+            if not oldest or fetched < _parse_utc(oldest["fetched_at"]):
+                oldest = {"fetched_at": row["fetched_at"], "spec": spec}
+            if (now - fetched).total_seconds() >= spec.freshness_ttl_s:
+                stale.append(str(row.get("appeal_code") or row.get("source")))
+        warnings = []
+        if stale:
+            warnings.append(
+                "Some figures are older than their source's freshness target: "
+                + ", ".join(sorted(set(stale)))
+                + ". A refresh is pending in the next scheduled sync."
+            )
+        freshness = {"fetched_at": "", "age_s": None, "ttl_s": None, "hard_max_age_s": None}
+        if oldest:
+            spec = oldest["spec"]
+            age_s = max(0, int((now - _parse_utc(oldest["fetched_at"])).total_seconds()))
+            freshness = {
+                "fetched_at": oldest["fetched_at"],
+                "age_s": age_s,
+                "ttl_s": spec.freshness_ttl_s,
+                "hard_max_age_s": spec.hard_max_age_s,
+            }
+        body = {
+            "served_from": "local_stale" if stale else "local",
+            "tool": tool,
+            "scope": "per_appeal",
+            "country_iso3": code,
+            "appeals": appeals,
+            "regional_appeals": regional,
+            "freshness": freshness,
+            "warnings": warnings,
+            "note": _FUNDING_NOTE,
+        }
+        return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+    except Exception as exc:  # noqa: BLE001
         logger.warning("local-first %s failed for %s (%s); using live path", tool, code, exc)
         return None
 
@@ -290,11 +347,17 @@ _FALLBACKS: dict[str, tuple[str, str]] = {
     "hdx_get_ipc_phases": ("ipc.phase3plus", "country_code"),
     "unhcr_population": ("unhcr.population", "iso3"),
     "idmc_displacement": ("idmc.displacement", "iso3"),
-    "hdx_get_funding": ("hdx.funding", "country_code"),
 }
 _UNAVAILABLE_NOTE = (
     " The live source is temporarily unavailable after repeated failures; these are the stored country totals."
 )
+
+
+def _year_arg(value) -> int | None:
+    try:
+        return int(value) or None
+    except (TypeError, ValueError):
+        return None
 
 
 def unavailable_fallback(tool_name: str, args: dict | None) -> str | None:
@@ -303,12 +366,15 @@ def unavailable_fallback(tool_name: str, args: dict | None) -> str | None:
     Applies whatever ``LOCAL_FIRST_TOOLS`` says: a stored answer with its
     freshness is better than an error while the upstream recovers.
     """
-    spec = _FALLBACKS.get(tool_name)
-    if spec is None:
-        return None
-    dataset, arg = spec
-    code = (args or {}).get(arg)
-    payload = try_local(tool_name, dataset, code, detail_hint=False, force=True)
+    args = args or {}
+    if tool_name in FUNDING_TOOLS:
+        payload = funding_local(tool_name, args.get("country_code") or "", year=_year_arg(args.get("year")), force=True)
+    else:
+        spec = _FALLBACKS.get(tool_name)
+        if spec is None:
+            return None
+        dataset, arg = spec
+        payload = try_local(tool_name, dataset, args.get(arg), detail_hint=False, force=True)
     if payload is None:
         return None
     body = json.loads(payload)

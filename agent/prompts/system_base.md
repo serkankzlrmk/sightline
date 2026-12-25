@@ -168,7 +168,7 @@ source for every question. Choose the tool family that matches the question:
 | Situation reports, assessments, analysis, field updates | ReliefWeb search_sitreps / get_report |
 | Already-ingested reports and past SITREPs | search_knowledge_base (then fall back to live ReliefWeb) |
 | Refugee / IDP / displacement counts | get_displacement (HDX, IOM DTM, IDMC and UNHCR in one call) |
-| Funding requirements, gaps, HRP plans | get_funding (HDX appeals and OCHA FTS plans in one call) |
+| Funding requirements, gaps, HRP plans | get_funding (OCHA FTS primary, HDX fallback, one call) |
 | Conflict event counts, actors, fatalities | ACLED acled_country_summary / acled_search_events (auth required); HDX hdx_get_conflict_events |
 | Disaster alerts and rapid-onset events | GDACS gdacs_get_alerts (event_id for one alert's detail); Weather tools |
 | Fires and thermal anomalies | FIRMS firms_get_fires (MAP_KEY required) |
@@ -206,8 +206,8 @@ When HDX tools are available, use them for **quantitative humanitarian data**:
   returnees and IDPs from HDX/IOM DTM, IDMC and UNHCR in one call. Each source comes back separately
   with its date and tier: quote the source you use, and say so when sources disagree.
   kind: "idps", "refugees" or "all".
-- **get_funding(country_code, year=0)** — Requirements, funding received, gap and coverage per appeal
-  (HDX) plus OCHA FTS response plans with original and revised requirements, in one call.
+- **get_funding(country_code, year=0)**: per appeal: requirement, funding received, gap, coverage and
+  pledges from OCHA FTS (primary), with HDX HAPI as fallback, in one call.
 - **hdx_get_conflict_events(country_code)** — Use for conflict/violence data: event counts, types, actors.
 - **hdx_get_wfp_food_prices(country_code, commodity="")** — Use for WFP VAM market food prices, local staple inflation, and CVA/MEB market checks.
 
@@ -291,9 +291,16 @@ GDACS provides the earliest warning — often before ReliefWeb has reports. Use 
 - If ACLED returns an auth error, state that ACLED is unavailable and fall back to
   HDX hdx_get_conflict_events and ReliefWeb reporting.
 
-### Funding (HDX appeals + OCHA FTS plans — keyless)
-- Use **get_funding(country_code, year)** for every funding question: it returns HDX appeal
-  funding (received, gap, coverage) and the FTS response plans (requirements) together.
+### Funding (OCHA FTS primary, HDX fallback, keyless)
+- Use **get_funding(country_code, year)** for every funding question. OCHA FTS is the primary
+  source (requirement, received, gap, coverage and pledges per appeal); HDX HAPI answers only the
+  appeals FTS does not report. Each source comes back separately with its date.
+- Quote the source and its date for every funding figure (for example "FTS, as of 2026-12-20").
+- Never add appeals together, and never add HDX figures to FTS figures for the same appeal;
+  they are the same money. Regional plans are not country-specific: say so and never present their
+  amounts as the country's share.
+- Name shared sector money and money not specified by sector separately; do not split them across
+  sectors.
 
 ### UNHCR (refugee statistics — API key required)
 - **unhcr_get_population(country_code, year)** — refugee/asylum-seeker population.

@@ -575,8 +575,8 @@ def register(app, settings: Settings) -> None:
         annotations=READ_ONLY,
         description=(
             "Read authoritative numbers for a country: displacement (IOM DTM caseload), "
-            "humanitarian funding requirements (OCHA FTS) and, per appeal, funds received, "
-            "funding gap and coverage (HDX HAPI, sourced from FTS), and other tiered indicators. "
+            "humanitarian funding requirements and, per appeal, funds received, funding gap and "
+            "coverage (OCHA FTS, HDX HAPI as fallback), and other tiered indicators. "
             "Use this for ANY quantity instead of estimating from prose. Every value carries "
             "its data-quality tier and as_of_date. tier_1_core values may be quoted as facts; "
             "tier_3_telemetry values are unverified signals and must be labelled as such. "
@@ -615,17 +615,27 @@ def register(app, settings: Settings) -> None:
                 "tier_note": result["tier_note"],
                 **_tier1_coverage(result["points"]),
             }
-            appeals = indicators.funding_by_appeal(result["points"])
-            if appeals:
-                extra["funding_by_appeal"] = appeals
+            funding = {"appeals": [], "regional_appeals": []}
+            names_funding = not wanted or any(name in indicators.FUNDING_INDICATORS for name in wanted)
+            if names_funding and (tier or "") in ("", "tier_1_core"):
+                funding = indicators.appeal_funding(extra["country_iso3"])
+            if funding["appeals"]:
+                extra["funding_by_appeal"] = funding["appeals"]
+            if funding["regional_appeals"]:
+                extra["regional_appeals"] = funding["regional_appeals"]
+            if funding["appeals"] or funding["regional_appeals"]:
                 extra["funding_note"] = (
-                    "One row per appeal (round = appeal code); received is funding to date. "
-                    "Appeals can overlap, so never add them into one country total."
+                    "One row per appeal (appeal_code), each naming its source: OCHA FTS is primary and "
+                    "HDX HAPI is the fallback for the same appeal. received is paid plus commitments "
+                    "(pledges excluded). Shared sector money is not split across sectors, and regional "
+                    "amounts are not the country's share. Each row names its plan year; from January to "
+                    "March the closing year can appear beside the new one, so rows of two plan years must "
+                    "not be added together. Appeals can overlap, so never add them into one country total."
                 )
             found = indicators.discrepancies(extra["country_iso3"])
             if found:
                 extra["source_discrepancies"] = found
-            if not result["points"]:
+            if not result["points"] and not (funding["appeals"] or funding["regional_appeals"]):
                 extra["empty_reason"] = indicators.empty_reason(extra["country_iso3"], wanted, tier or "")
             return _envelope(result["points"], extra=extra)
 

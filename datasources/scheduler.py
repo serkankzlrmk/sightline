@@ -84,14 +84,33 @@ def _run_gdelt() -> dict[str, Any]:
     return gdelt.refresh()
 
 
-def _fts_scope() -> str:
-    return f"year={datetime.now(UTC).year}"
+def _fts_scope(year: int) -> str:
+    return f"year={year}"
 
 
-def jobs() -> list[Job]:
-    """The feed schedule, with env overrides applied and disabled feeds removed."""
+def _run_fts_year(year: int) -> Callable[[], dict[str, Any]]:
+    def run() -> dict[str, Any]:
+        from datasources import ingest
+
+        return ingest.run_fts_source(year=year, force=True)
+
+    return run
+
+
+def jobs(now: datetime | None = None) -> list[Job]:
+    """The feed schedule, with env overrides applied and disabled feeds removed.
+
+    ``now`` (UTC) picks the current plan year; tests pass a fixed date.
+    """
+    current = now or datetime.now(UTC)
     base = [
-        Job("fts", "fts", _fts_scope(), DAY_H, _run_adapter("fts")),
+        Job("fts", "fts", _fts_scope(current.year), DAY_H, _run_adapter("fts")),
+    ]
+    if current.month <= 3:
+        # Final figures of the closing year keep arriving in January to March.
+        previous = current.year - 1
+        base.append(Job("fts_previous_year", "fts", _fts_scope(previous), DAY_H, _run_fts_year(previous)))
+    base += [
         Job("hdx_funding", "hdx", "funding", DAY_H, _run_adapter("hdx_funding")),
         Job("hdx", "hdx", "displacement", WEEK_H, _run_adapter("hdx")),
         Job("unhcr", "unhcr_population", "global", WEEK_H, _run_adapter("unhcr")),
@@ -237,8 +256,8 @@ def due_jobs(now: datetime | None = None) -> list[tuple[Job, dict[str, Any]]]:
         state = job_state(job, now)
         if state["due"]:
             out.append((job, state))
-    # Oldest due first, so a backlog drains fairly.
-    out.sort(key=lambda item: item[1]["due_at"])
+    # Oldest due first, so a backlog drains fairly; the closing year never delays the running one.
+    out.sort(key=lambda item: (item[0].name == "fts_previous_year", item[1]["due_at"]))
     return out
 
 

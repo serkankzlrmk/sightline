@@ -44,6 +44,8 @@ def _cache_set(key: str, value: dict) -> None:
 
 # Brief sections that can be empty, with the reason a reader should be given.
 # An empty section means "no data in Sightline's stores", never "zero".
+_SECTOR_KEYS = ("sectors", "sectors_omitted", "sectors_shared_usd", "sectors_not_specified_usd")
+
 _SECTION_REASONS = {
     "narrative": "no generated narrative in this brief; use search_evidence for the situation",
     "hdx_key_figures": "the live HDX snapshot is not part of this local-only brief; stored HDX figures are in indicators",
@@ -155,6 +157,19 @@ def country_brief(country: str) -> dict:
                 )
         except Exception as exc:  # noqa: BLE001 — numbers are additive, never fatal
             logger.warning("brief indicators failed for %s: %s", iso, exc)
+        try:
+            from sightline_read import indicators as _ind
+
+            funding = _ind.appeal_funding(iso)
+            # Sector detail stays out of the brief; the appeal rows carry the totals.
+            for key, rows in (
+                ("funding_by_appeal", funding["appeals"]),
+                ("regional_appeals", funding["regional_appeals"]),
+            ):
+                if rows:
+                    brief[key] = [{k: v for k, v in r.items() if k not in _SECTOR_KEYS} for r in rows]
+        except Exception as exc:  # noqa: BLE001 — appeal rows are additive, never fatal
+            logger.warning("brief funding by appeal failed for %s: %s", iso, exc)
         try:
             from datasources.hazards import get_active_hazards
 

@@ -528,3 +528,58 @@ def test_summary_reports_a_source_with_no_run_history_as_missing():
     assert summary["cursor"] == ""
     assert summary["observation"] == {"latest": "", "age_days": None, "count": 0}
     assert summary["recent_runs"] == []
+
+
+# ── FTS health scope: one ledger scope per plan year ───────────────────────
+
+
+def _scoped_run(scope, status, error_class=""):
+    run = source_runs.begin_run("fts", scope, WINDOW, owner="worker-a")
+    source_runs.finish_run(run["run_key"], run["attempt"], status, error_class=error_class, error_detail=error_class)
+
+
+def test_health_scope_is_the_current_utc_year_for_fts_only():
+    from datetime import UTC, datetime
+
+    assert source_runs.health_scope("fts", datetime(2026, 12, 31, 23, 0, tzinfo=UTC)) == "year=2026"
+    assert source_runs.health_scope("fts", datetime(2027, 1, 1, 0, 30, tzinfo=UTC)) == "year=2027"
+    assert source_runs.health_scope("hdx", datetime(2026, 1, 1, tzinfo=UTC)) is None
+
+
+def test_source_state_filters_last_runs_by_scope():
+    _scoped_run("year=2025", source_runs.STATUS_OK)
+    _scoped_run("year=2026", source_runs.STATUS_FAILED, "rate_limit")
+
+    previous = source_runs.source_state("fts", "year=2025")
+    assert previous["last_run"]["scope"] == "year=2025"
+    assert previous["last_run"]["status"] == source_runs.STATUS_OK
+    assert previous["last_success_run"]["scope"] == "year=2025"
+
+    current = source_runs.source_state("fts", "year=2026")
+    assert current["last_run"]["scope"] == "year=2026"
+    assert current["last_run"]["status"] == source_runs.STATUS_FAILED
+    assert current["last_success_run"] is None
+
+
+def test_source_state_falls_back_to_any_scope_only_when_asked():
+    _scoped_run("year=2025", source_runs.STATUS_OK)
+
+    assert source_runs.source_state("fts", "year=2026") is None
+    fallback = source_runs.source_state("fts", "year=2026", fallback_to_any_scope=True)
+    assert fallback["scope"] == "year=2025"
+
+
+@pytest.mark.parametrize(
+    "current_status, previous_status, label",
+    [
+        (source_runs.STATUS_OK, source_runs.STATUS_FAILED, "healthy"),
+        (source_runs.STATUS_FAILED, source_runs.STATUS_OK, "failed"),
+    ],
+)
+def test_summary_reads_the_current_fts_scope_in_both_orders(current_status, previous_status, label):
+    current = source_runs.health_scope("fts")
+    previous = f"year={int(current.split('=')[1]) - 1}"
+    _scoped_run(previous, previous_status, "rate_limit" if previous_status == source_runs.STATUS_FAILED else "")
+    _scoped_run(current, current_status, "rate_limit" if current_status == source_runs.STATUS_FAILED else "")
+
+    assert source_runs.summary(sources=["fts"])["sources"]["fts"]["status_label"] == label

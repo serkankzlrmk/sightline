@@ -158,3 +158,37 @@ def test_unknown_country_or_empty_store_returns_none(store):
     assert fetch_tiered_context("Sudan") is None
     assert format_tiered_for_prompt(None) == ""
     assert format_tiered_markdown(None) == ""
+
+
+def test_verified_figures_keep_displacement_and_drop_shadowed_hdx_funding(store):
+    from sitrep.tiered_context import _verified_figures
+
+    store.store_points(
+        [
+            _point(store, value=3_000_000),
+            _point(
+                store,
+                source="fts",
+                indicator="fts_funding_received_usd",
+                measure_type="flow",
+                unit="USD",
+                value=1000.0,
+                round="HSDN26",
+                meta={"appeal_code": "HSDN26", "required_usd": 2000.0},
+            ),
+            _point(
+                store,
+                source="hdx",
+                indicator="hdx_funding_received_usd",
+                measure_type="flow",
+                unit="USD",
+                value=400.0,
+                round="HSDN26",
+                meta={"appeal_code": "HSDN26"},
+            ),
+        ]
+    )
+    names = {(f["source"], f["indicator"]) for f in _verified_figures("SDN", 20)}
+    assert ("iom_dtm", "dtm_idp_caseload") in names
+    assert ("fts", "fts_funding_received_usd") in names
+    assert ("hdx", "hdx_funding_received_usd") not in names
