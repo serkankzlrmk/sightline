@@ -640,17 +640,19 @@ def test_funding_tool_groups_funding_by_appeal(app_with_corpus, tmp_path):
         indicators.store_points(hdx_funding_points(client=_Client(), countries=("SDN",), anchor_date="2026-12-12"))
         payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
         (appeal,) = payload["funding_by_appeal"]
-        assert appeal == {
+        core = {k: appeal[k] for k in ("appeal_code", "source", "tier", "required_usd", "received_usd", "gap_usd")}
+        assert core == {
             "appeal_code": "HSDN26",
             "source": "hdx",
             "tier": "tier_1_core",
             "required_usd": 1000,
             "received_usd": 250,
             "gap_usd": 750,
-            "coverage_pct": 25.0,
-            "as_of_date": "2026-12-12",
         }
+        assert appeal["coverage_pct"] == 25.0
+        assert appeal["as_of_date"] == "2026-12-12"
         assert "never add them" in payload["funding_note"]
+        assert "OCHA FTS" in payload["funding_note"]
     finally:
         indicators.configure("")
 
@@ -2038,3 +2040,65 @@ def test_search_evidence_spreads_reports_and_marks_other_countries(app_with_corp
     assert ids.count(900) == 2 and set(ids) == {900, 901, 902, 903, 904}
     for item in payload["data"]:
         assert item.get("primary_country") == ("World" if item["report_id"] == 900 else None)
+
+
+def test_funding_tool_prefers_fts_and_lists_regional_plans(app_with_corpus, tmp_path):
+    from datetime import UTC, datetime
+
+    from datasources import indicators
+
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    fts_meta = {
+        "plan_name": "Sudan HRP",
+        "plan_type": "Humanitarian response plan",
+        "appeal_code": "HSDN26",
+        "countries": ["SDN"],
+        "required_usd": 2000.0,
+        "sectors": [],
+        "note": "paid + commitments; pledges excluded",
+    }
+    regional_meta = {"plan_name": "RRP", "appeal_code": "RRP26", "countries": ["SDN", "SSD"]}
+    indicators.configure(str(tmp_path / "indicators_fts_first.db"))
+    try:
+        indicators.store_points(
+            [
+                indicators.IndicatorPoint(
+                    source="fts",
+                    indicator="fts_funding_received_usd",
+                    country_iso3="SDN",
+                    value=1000.0,
+                    unit="USD",
+                    measure_type="flow",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-12-12",
+                    round="HSDN26",
+                    meta=fts_meta,
+                    fetched_at=now,
+                ),
+                indicators.IndicatorPoint(
+                    source="fts",
+                    indicator="fts_funding_received_usd",
+                    country_iso3="REG",
+                    value=4000.0,
+                    unit="USD",
+                    measure_type="flow",
+                    source_tier="tier_1_core",
+                    as_of_date="2026-12-12",
+                    round="RRP26",
+                    meta=regional_meta,
+                    fetched_at=now,
+                ),
+            ]
+        )
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
+        (appeal,) = payload["funding_by_appeal"]
+        assert appeal["source"] == "fts"
+        assert appeal["received_usd"] == 1000.0
+        assert appeal["required_usd"] == 2000.0
+        (regional,) = payload["regional_appeals"]
+        assert regional["appeal_code"] == "RRP26"
+        assert regional["country_specific"] is False
+        assert "regional amounts are not the country's share" in payload["funding_note"]
+        assert "closing year" in payload["funding_note"] and "must not be added" in payload["funding_note"]
+    finally:
+        indicators.configure("")

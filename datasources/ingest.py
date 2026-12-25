@@ -7,7 +7,8 @@ them unit-testable without network access and lets the same code run locally
 (fixtures) and on production (live clients).
 
 Adapters in this file:
-    fts_plan_points(year, client=None)      OCHA FTS funding requirements
+    fts_plan_points(year, client=None)      OCHA FTS plan requirements (plan list)
+    fts_flow_points(plans, year, client=None)  OCHA FTS per-plan funding (flow endpoint)
     hdx_funding_points(client=None)         appeal requirements vs. funds received (HDX HAPI)
     dtm_caseload_points(call_tool, iso3s)   IOM DTM IDP caseload (MCP)
 
@@ -45,10 +46,79 @@ def _as_float(value) -> float | None:
 # ── OCHA FTS ───────────────────────────────────────────────────────────────
 
 
+FTS_FLOW_BUDGET_S = 420.0  # wall-clock budget for one run's per-plan flow calls
+FTS_FLOW_PAUSE_S = 0.5  # pause between flow calls, well under the hourly cap
+FTS_FLOW_NOTE = "paid + commitments; pledges excluded"
+_FTS_RETRYABLE_FLOW_CLASSES = frozenset({"server", "network", "timeout"})
+
+
+def _fts_plan_fields(plan: dict, year: int, anchor: str) -> dict | None:
+    """Fields shared by every FTS point of one plan; None when it has no location.
+
+    ``round`` is the appeal code (planVersion.code), the same value HDX uses
+    for its funding rows of that appeal. A plan without a code falls back to
+    ``plan-<id>``; a plain string planVersion is kept as it is.
+    """
+    from reliefweb_api.fts_client import plan_type_name
+
+    plan_id = str(plan.get("id") or "")
+    iso3s = sorted({str(loc.get("iso3") or "").upper() for loc in plan.get("locations") or [] if loc.get("iso3")})
+    if not iso3s:
+        return None
+    # FTS has no per-plan observation date: the honest anchor is the plan
+    # period end, capped by the scheduled window (see module docs).
+    period_end = f"{year}-12-31"
+    version = plan.get("planVersion")
+    version_obj = version if isinstance(version, dict) else {}
+    code = str(version_obj.get("code") or "").strip()
+    if isinstance(version, str) and version.strip():
+        round_value = version.strip()
+    else:
+        round_value = code or (f"plan-{plan_id}" if plan_id else "")
+    meta: dict = {
+        "plan_id": plan_id,
+        "plan_name": str(version_obj.get("name") or plan.get("name") or ""),
+        "plan_type": plan_type_name(plan) or str(plan.get("plan_type") or ""),
+        "countries": iso3s,
+    }
+    if code:
+        meta["appeal_code"] = code
+    period_start = str(version_obj.get("startDate") or "")[:10]
+    plan_end = str(version_obj.get("endDate") or "")[:10]
+    if period_start:
+        meta["period_start"] = period_start
+    if plan_end:
+        meta["period_end"] = plan_end
+    return {
+        "country_iso3": iso3s[0] if len(iso3s) == 1 else "REG",  # multi-country plans are never split
+        "as_of_date": min(anchor, period_end),
+        "round": round_value,
+        "meta": meta,
+        # Plan page when the id is known; otherwise the registry citation.
+        "source_url": f"https://fts.unocha.org/plans/{plan_id}/summary" if plan_id else "",
+        "reference_period_start": f"{year}-01-01",
+        "reference_period_end": period_end,
+    }
+
+
+def _fts_point(
+    indicator: str, value: float, fields: dict, *, unit: str, measure_type: str, meta: dict
+) -> IndicatorPoint:
+    return IndicatorPoint(
+        source="fts",
+        indicator=indicator,
+        value=value,
+        unit=unit,
+        measure_type=measure_type,
+        source_tier="tier_1_core",
+        **{**fields, "meta": meta},
+    )
+
+
 def fts_points_and_rejects(
     plans: list, year: int, anchor_date: str | None = None
 ) -> tuple[list[IndicatorPoint], list[str]]:
-    """Build FTS points and report plan-level rejects (structural/malformed rows).
+    """Build FTS requirement points and report plan-level rejects (structural/malformed rows).
 
     ``rows_seen`` in the run ledger counts provider plans; points are the
     requirement rows derived from them. A plan without usable locations or with
@@ -61,32 +131,12 @@ def fts_points_and_rejects(
     multi = 0
     for plan in plans or []:
         plan_id = str(plan.get("id") or "")
-        locations = plan.get("locations") or []
-        iso3s = sorted({str(loc.get("iso3") or "").upper() for loc in locations if loc.get("iso3")})
-        if not iso3s:
+        fields = _fts_plan_fields(plan, year, anchor)
+        if fields is None:
             rejected.append(f"plan {plan_id or '?'}: no locations")
             continue
-        if len(iso3s) == 1:
-            country = iso3s[0]
-        else:
-            # Regional/multi-country plan: never split the amount per country.
-            country = "REG"
+        if fields["country_iso3"] == "REG":
             multi += 1
-
-        # FTS has no per-plan observation date: the honest anchor is the plan
-        # period end, capped by the scheduled window (see module docs).
-        period_end = f"{year}-12-31"
-        as_of = min(anchor, period_end)
-        plan_version = plan.get("planVersion")
-        if isinstance(plan_version, dict):
-            plan_version = plan_version.get("version") or plan_version.get("id") or ""
-        round_value = str(plan_version or "").strip()
-        meta = {
-            "plan_id": plan_id,
-            "plan_name": plan.get("name") or "",
-            "plan_type": plan.get("plan_type") or "",
-            "countries": iso3s,
-        }
         plan_points = 0
         for kind, key in (
             ("fts_requirements_revised", "revisedRequirements"),
@@ -96,24 +146,7 @@ def fts_points_and_rejects(
             if amount is None:
                 continue
             plan_points += 1
-            points.append(
-                IndicatorPoint(
-                    source="fts",
-                    indicator=kind,
-                    country_iso3=country,
-                    value=amount,
-                    unit="USD",
-                    measure_type="flow",
-                    source_tier="tier_1_core",
-                    as_of_date=as_of,
-                    round=round_value,
-                    meta=meta,
-                    # Plan page when the id is known; otherwise the registry citation.
-                    source_url=f"https://fts.unocha.org/plans/{plan_id}/summary" if plan_id else "",
-                    reference_period_start=f"{year}-01-01",
-                    reference_period_end=period_end,
-                )
-            )
+            points.append(_fts_point(kind, amount, fields, unit="USD", measure_type="flow", meta=dict(fields["meta"])))
         if plan_points == 0:
             rejected.append(f"plan {plan_id or '?'}: no numeric requirement")
     if multi:
@@ -150,30 +183,216 @@ def fts_plan_points(year: int, client=None, anchor_date: str | None = None) -> l
 # ── FTS run orchestration (A04 pilot) ──────────────────────────────────────
 
 
-def _fetch_fts_page(year: int, client=None) -> dict:
-    """One classified FTS page fetch; injectable client for tests."""
+def _fts_fetcher(client=None):
+    """The injected client, else the shared FTS client (created on first use)."""
     if client is not None:
-        return client.get_plans(year)
+        return client
     from reliefweb_api.fts_client import get_fts_client, init_fts_client
 
-    if not init_fts_client():
-        return {
-            "ok": False,
-            "error": "FTS client unavailable",
-            "status_code": "",
-            "error_class": "config",
-            "retry_after": None,
-        }
     fetcher = get_fts_client()
+    if fetcher is None and init_fts_client():
+        fetcher = get_fts_client()
+    return fetcher
+
+
+def _fts_unavailable() -> dict:
+    return {
+        "ok": False,
+        "error": "FTS client unavailable",
+        "status_code": "",
+        "error_class": "config",
+        "retry_after": None,
+    }
+
+
+def _fetch_fts_page(year: int, client=None) -> dict:
+    """One classified FTS page fetch; injectable client for tests."""
+    fetcher = _fts_fetcher(client)
     if fetcher is None:
-        return {
-            "ok": False,
-            "error": "FTS client unavailable",
-            "status_code": "",
-            "error_class": "config",
-            "retry_after": None,
-        }
+        return _fts_unavailable()
     return fetcher.get_plans(year)
+
+
+def _fetch_fts_flow(plan_id, client=None) -> dict:
+    """One classified per-plan funding fetch; injectable client for tests."""
+    fetcher = _fts_fetcher(client)
+    if fetcher is None:
+        return _fts_unavailable()
+    return fetcher.get_plan_flow(plan_id)
+
+
+def fts_flow_candidates(plans: list, year: int, anchor_date: str | None = None) -> list[tuple[dict, dict]]:
+    """(plan, shared fields) for every plan that has an id and a location."""
+    anchor = anchor_date or datetime.now().date().isoformat()
+    out: list[tuple[dict, dict]] = []
+    for plan in plans or []:
+        if not plan.get("id"):
+            continue
+        fields = _fts_plan_fields(plan, year, anchor)
+        if fields is not None:
+            out.append((plan, fields))
+    return out
+
+
+def _fts_requirement(plan: dict) -> float | None:
+    """Revised requirement when numeric, else the original one."""
+    revised = _as_float(plan.get("revisedRequirements"))
+    return revised if revised is not None else _as_float(plan.get("origRequirements"))
+
+
+def _fts_flow_points(plan: dict, fields: dict, summary: dict) -> list[IndicatorPoint]:
+    """Funding indicators of one plan: received (with sector detail), pledged, gap and coverage."""
+    requirement = _fts_requirement(plan)
+    received = float(summary["received_usd"])
+    pledged = summary.get("pledged_usd")
+    plan_meta = dict(fields["meta"])
+    received_meta = dict(plan_meta)
+    if requirement is not None:
+        received_meta["required_usd"] = requirement
+    received_meta.update(
+        sectors=summary.get("sectors") or [],
+        sectors_shared_usd=summary.get("sectors_shared_usd"),
+        sectors_not_specified_usd=summary.get("sectors_not_specified_usd"),
+        note=FTS_FLOW_NOTE,
+    )
+    points = [
+        _fts_point("fts_funding_received_usd", received, fields, unit="USD", measure_type="flow", meta=received_meta)
+    ]
+    if pledged is not None:
+        points.append(
+            _fts_point(
+                "fts_funding_pledged_usd", float(pledged), fields, unit="USD", measure_type="flow", meta=dict(plan_meta)
+            )
+        )
+    if requirement is not None and requirement > 0:
+        points.append(
+            _fts_point(
+                "fts_funding_gap_usd",
+                max(0.0, requirement - received),
+                fields,
+                unit="USD",
+                measure_type="flow",
+                meta=dict(plan_meta),
+            )
+        )
+        points.append(
+            _fts_point(
+                "fts_funding_coverage_pct",
+                round(received / requirement * 100, 1),
+                fields,
+                unit="percent",
+                measure_type="rate",
+                meta=dict(plan_meta),
+            )
+        )
+    return points
+
+
+def fts_flow_points(
+    plans: list,
+    year: int,
+    anchor_date: str | None = None,
+    client=None,
+    sleep=time.sleep,
+    clock=time.monotonic,
+) -> tuple[list[IndicatorPoint], list[str], str]:
+    """Per-plan funding from the FTS flow endpoint. Never raises.
+
+    Returns ``(points, failures, error_class)``. Each failure reads
+    ``plan <id>: flow <error_class>``; ``error_class`` is the first failure's
+    class or "". A rate limit stops every further call, and the wall-clock
+    budget stops them with class "timeout". Server, network and timeout
+    failures are retried once at the end while the budget lasts.
+    """
+    from reliefweb_api.fts_client import summarise_flow
+
+    anchor = anchor_date or datetime.now(UTC).date().isoformat()
+    entries = [
+        {"plan": plan, "fields": fields, "error_class": ""} for plan, fields in fts_flow_candidates(plans, year, anchor)
+    ]
+    points: list[IndicatorPoint] = []
+    started = clock()
+    state = {"stop": "", "calls": 0}
+
+    def fetch_one(entry: dict) -> str:
+        """One plan's flow call; returns "" on success or the failure class."""
+        if state["stop"]:
+            return state["stop"]
+        if clock() - started >= FTS_FLOW_BUDGET_S:
+            state["stop"] = "timeout"
+            return "timeout"
+        if state["calls"]:
+            sleep(FTS_FLOW_PAUSE_S)
+        state["calls"] += 1
+        plan_id = entry["plan"]["id"]
+        try:
+            result = _fetch_fts_flow(plan_id, client)
+        except Exception:  # noqa: BLE001 — one broken call is one failed plan
+            logger.warning("FTS flow call for plan %s raised", plan_id, exc_info=True)
+            return "unknown"
+        if not result.get("ok"):
+            error_class = str(result.get("error_class") or "unknown")
+            if error_class == "rate_limit":
+                state["stop"] = error_class
+            return error_class
+        summary = summarise_flow(result.get("data") or {})
+        if summary.get("received_usd") is None:
+            return "parse"
+        points.extend(_fts_flow_points(entry["plan"], entry["fields"], summary))
+        return ""
+
+    pending: list[dict] = []
+    for entry in entries:
+        entry["error_class"] = fetch_one(entry)
+        if entry["error_class"] in _FTS_RETRYABLE_FLOW_CLASSES:
+            pending.append(entry)
+    for entry in pending:
+        entry["error_class"] = fetch_one(entry)
+
+    failed = [entry for entry in entries if entry["error_class"]]
+    failures = [f"plan {entry['plan']['id']}: flow {entry['error_class']}" for entry in failed]
+    error_class = failed[0]["error_class"] if failed else ""
+    if failures:
+        logger.warning("FTS: %d of %d plan flow(s) failed (%s)", len(failures), len(entries), error_class)
+    return points, failures, error_class
+
+
+def reconcile_fts_rounds(conn=None) -> int:
+    """Remove legacy FTS rows that are keyed by plan id instead of the appeal code.
+
+    A row without ``meta.appeal_code`` is legacy when another row of the same
+    plan carries one. Plans with no coded row keep their rows. Returns the
+    number of rows removed.
+    """
+    from datasources.indicators import _connect
+
+    owns_conn = conn is None
+    conn = conn or _connect()
+    doomed: list[int] = []
+    try:
+        rows = conn.execute("SELECT id, meta FROM indicator_points WHERE source = 'fts'").fetchall()
+        coded_plans: set[str] = set()
+        legacy: list[tuple[int, str]] = []
+        for row in rows:
+            try:
+                meta = json.loads(row["meta"] or "{}")
+            except ValueError:
+                meta = {}
+            plan_id = str(meta.get("plan_id") or "") if isinstance(meta, dict) else ""
+            if not plan_id:
+                continue
+            if meta.get("appeal_code"):
+                coded_plans.add(plan_id)
+            else:
+                legacy.append((row["id"], plan_id))
+        doomed = [row_id for row_id, plan_id in legacy if plan_id in coded_plans]
+        if doomed:
+            with conn:
+                conn.executemany("DELETE FROM indicator_points WHERE id = ?", [(row_id,) for row_id in doomed])
+    finally:
+        if owns_conn:
+            conn.close()
+    return len(doomed)
 
 
 def run_fts_source(
@@ -196,7 +415,7 @@ def run_fts_source(
     from datasources import adapters
 
     return adapters.run_source(
-        adapters.fts_adapter(year=year, client=client),
+        adapters.fts_adapter(year=year, client=client, sleep=sleep),
         scheduled_for=scheduled_for,
         force=force,
         max_attempts=max_attempts,
@@ -638,9 +857,9 @@ def hdx_displacement_points(client=None, countries: tuple[str, ...] | None = Non
     return points
 
 
-# Appeal funding (requirements vs. funds received) from HDX HAPI. OCHA FTS
-# removed its public flow endpoint, so HAPI's coordination-context/funding
-# dataset (sourced from FTS) is the keyless route to the "funded" side.
+# Appeal funding (requirements vs. funds received) from HDX HAPI. This is the
+# fallback for the OCHA FTS flow: the reader prefers fts_funding_* rows and uses
+# these only when the FTS figures are missing or past their maximum age.
 FUNDING_INDICATORS = (
     "hdx_funding_required_usd",
     "hdx_funding_received_usd",

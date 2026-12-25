@@ -35,17 +35,60 @@ def isolated_indicator_store(tmp_path, monkeypatch):
     indicators.reset_schema_cache()
 
 
-class FakeFTSClient:
-    """Injected client: returns queued responses and counts fetches."""
+_REAL_FLOW_POINTS = ingest.fts_flow_points
 
-    def __init__(self, responses):
+
+@pytest.fixture(autouse=True)
+def no_flow_points(monkeypatch):
+    """The plan-list tests above do not exercise per-plan flows; the flow tests re-enable them."""
+    monkeypatch.setattr(ingest, "fts_flow_points", lambda *args, **kwargs: ([], [], ""))
+
+
+@pytest.fixture
+def real_flows(monkeypatch):
+    monkeypatch.setattr(ingest, "fts_flow_points", _REAL_FLOW_POINTS)
+
+
+def _flow(received=1_716_000.0):
+    """A minimal successful plan flow: report3 total is paid + commitments."""
+    return {
+        "ok": True,
+        "data": {
+            "requirements": {"objects": []},
+            "report3": {
+                "fundingTotals": {"total": received, "objects": []},
+                "pledgeTotals": {"total": 0.0, "objects": []},
+            },
+        },
+        "status_code": 200,
+        "error_class": "",
+        "retry_after": None,
+    }
+
+
+class FakeFTSClient:
+    """Injected client: returns queued responses and counts fetches.
+
+    ``flows`` maps a plan id to queued flow responses (the last one repeats).
+    """
+
+    def __init__(self, responses, flows=None):
         self._responses = list(responses)
+        self._flows = flows or {}
         self.calls = 0
+        self.flow_calls = []
 
     def get_plans(self, year, limit=300):  # noqa: ARG002 - fixed adapter call shape
         index = min(self.calls, len(self._responses) - 1)
         self.calls += 1
         return self._responses[index]
+
+    def get_plan_flow(self, plan_id):
+        self.flow_calls.append(plan_id)
+        queue = self._flows.get(plan_id)
+        if not queue:
+            return _flow()
+        return queue.pop(0) if len(queue) > 1 else queue[0]
 
 
 def _plan(**overrides):
@@ -628,3 +671,129 @@ def test_replay_of_a_partial_page_stays_partial_without_refetch():
     assert len(_runs()) == 2
     assert source_runs.source_state("fts", SCOPE)["last_attempt_status"] == "partial"
     assert source_runs.source_state("fts", SCOPE)["last_success_at"] == ""
+
+
+def _funding_by_round():
+    """(indicator, round) -> value for every stored FTS row."""
+    return {(key[1], key[4]): value for key, value in _stored().items() if key[0] == "fts"}
+
+
+def _three_plans(**overrides):
+    """Three single-country SDN plans with distinct rounds (3, 4, 5)."""
+    return [
+        _plan(id=1001, planVersion="3", locations=[{"iso3": "SDN"}], revisedRequirements=100.0, origRequirements=120.0),
+        _plan(id=1002, planVersion="4", locations=[{"iso3": "SDN"}], revisedRequirements=100.0, origRequirements=120.0),
+        _plan(id=1003, planVersion="5", locations=[{"iso3": "SDN"}], revisedRequirements=100.0, origRequirements=120.0),
+    ]
+
+
+def test_real_flow_run_stores_plan_round_and_all_funding_indicators(real_flows):
+    plan = _plan(
+        id=1514,
+        planVersion={
+            "id": 9001,
+            "name": "Sudan HRP 2026",
+            "code": "HSDN26",
+            "startDate": "2026-01-01T00:00:00.000Z",
+            "endDate": "2026-12-31T00:00:00.000Z",
+        },
+        categories=[{"name": "Humanitarian Response Plan", "group": "planType"}],
+        locations=[{"iso3": "SDN"}],
+        revisedRequirements=1_000_000.0,
+        origRequirements=1_000_000.0,
+    )
+    fake = FakeFTSClient([_page([plan])], flows={1514: [_flow(1_716_000.0)]})
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "ok"
+    assert fake.flow_calls == [1514]
+    assert _funding_by_round() == {
+        ("fts_requirements_revised", "HSDN26"): 1_000_000.0,
+        ("fts_requirements_original", "HSDN26"): 1_000_000.0,
+        ("fts_funding_received_usd", "HSDN26"): 1_716_000.0,
+        ("fts_funding_pledged_usd", "HSDN26"): 0.0,
+        ("fts_funding_gap_usd", "HSDN26"): 0.0,
+        ("fts_funding_coverage_pct", "HSDN26"): 171.6,
+    }
+
+
+def test_one_flow_404_is_partial_country_skipped_and_others_are_stored(real_flows):
+    fake = FakeFTSClient([_page(_three_plans())], flows={1002: [_error(404, "client")]})
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "partial"
+    assert result["error_class"] == "country_skipped"
+    assert fake.flow_calls == [1001, 1002, 1003]
+    received = {round_ for (indicator, round_) in _funding_by_round() if indicator == "fts_funding_received_usd"}
+    assert received == {"3", "5"}
+
+
+def test_rate_limit_on_second_flow_stops_further_flow_calls(real_flows):
+    fake = FakeFTSClient([_page(_three_plans())], flows={1002: [_error(429, "rate_limit", retry_after=0)]})
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "partial"
+    assert result["error_class"] == "rate_limit"
+    assert fake.flow_calls == [1001, 1002]
+    stored = _funding_by_round()
+    assert {round_ for (indicator, round_) in stored if indicator == "fts_requirements_revised"} == {"3", "4", "5"}
+    assert {round_ for (indicator, round_) in stored if indicator == "fts_funding_received_usd"} == {"3"}
+
+
+def test_all_flows_failing_keeps_requirements_and_reports_upstream_class(real_flows):
+    flows = {plan_id: [_error(404, "client")] for plan_id in (1001, 1002, 1003)}
+    fake = FakeFTSClient([_page(_three_plans())], flows=flows)
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "partial"
+    assert result["error_class"] == "client"
+    stored = _funding_by_round()
+    assert {indicator for (indicator, _round) in stored} == {"fts_requirements_revised", "fts_requirements_original"}
+
+
+def test_replay_stays_partial_without_flow_calls_and_forced_run_recovers(real_flows):
+    fake = FakeFTSClient([_page(_three_plans())], flows={1002: [_error(404, "client")]})
+    first = _run_fts(fake)
+    assert first["status"] == "partial"
+    assert fake.flow_calls == [1001, 1002, 1003]
+
+    replay = _run_fts(fake)
+    assert replay["status"] == "partial"
+    assert replay["replayed"] is True
+    assert fake.calls == 1
+    assert fake.flow_calls == [1001, 1002, 1003]
+
+    fake._flows = {}
+    forced = _run_fts(fake, force=True)
+    assert forced["status"] == "ok"
+    assert fake.flow_calls == [1001, 1002, 1003, 1001, 1002, 1003]
+    assert ("fts_funding_received_usd", "4") in _funding_by_round()
+
+
+def test_plan_list_rate_limit_with_long_retry_after_is_tried_once():
+    fake = FakeFTSClient([_error(429, "rate_limit", retry_after=3600)])
+    sleeps: list[float] = []
+
+    result = _run_fts(fake, sleep=sleeps.append, max_attempts=3)
+
+    assert result["status"] == "failed"
+    assert result["error_class"] == "rate_limit"
+    assert fake.calls == 1
+    assert sleeps == []
+
+
+def test_after_store_hook_failure_is_logged_and_does_not_change_the_outcome(monkeypatch):
+    def broken_reconcile(*args, **kwargs):
+        raise RuntimeError("reconcile unavailable")
+
+    monkeypatch.setattr(ingest, "reconcile_fts_rounds", broken_reconcile)
+    fake = FakeFTSClient([_page(_two_plans())])
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "ok"
+    assert result["points"] == 4

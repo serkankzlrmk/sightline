@@ -40,8 +40,9 @@ def _iso3_for(country: str) -> str:
 def _verified_figures(iso3: str, limit: int) -> list[dict[str, Any]]:
     """Newest national tier-1 point per (source, indicator)."""
     from datasources import indicators as ind
+    from sightline_read.indicators import drop_shadowed_funding
 
-    rows = ind.latest(country_iso3=iso3, tier="tier_1_core", limit=500)
+    rows = drop_shadowed_funding(ind.latest(country_iso3=iso3, tier="tier_1_core", limit=500), iso3)
     newest: dict[tuple[str, str], dict[str, Any]] = {}
     for r in rows:
         if r.get("source_tier") != "tier_1_core":  # defensive: never blend tiers

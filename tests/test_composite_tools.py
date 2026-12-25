@@ -92,8 +92,51 @@ def test_funding_defaults_to_current_year_and_skips_gap_tool():
     calls: list = []
     tools = _tools(_available(calls))
     out = json.loads(tools["get_funding"].invoke({"country_code": "AFG"}))
-    assert [s["source_tool"] for s in out["sources"]] == ["hdx_get_funding", "fts_get_funding_plan"]
+    assert [s["source_tool"] for s in out["sources"]] == ["fts_get_funding_plan", "hdx_get_funding"]
     assert dict(calls)["fts_get_funding_plan"]["year"] == out["year"] >= 2026
+
+
+def test_funding_skips_hdx_when_fts_answers_the_country():
+    calls: list = []
+    served = _stub(
+        "fts_get_funding_plan",
+        calls,
+        payload={"served_from": "local", "tool": "fts_get_funding_plan", "appeals": [{"received_usd": 1.0}]},
+    )
+    out = json.loads(
+        _tools(_available(calls, fts_get_funding_plan=served))["get_funding"].invoke({"country_code": "SDN"})
+    )
+    assert [s["source_tool"] for s in out["sources"]] == ["fts_get_funding_plan"]
+    assert [name for name, _ in calls] == ["fts_get_funding_plan"]
+    assert "note" not in out
+
+    live = _stub(
+        "fts_get_funding_plan",
+        calls,
+        payload={"success": True, "appeals": [{"received_usd": 5.0}], "regional_appeals": [{"received_usd": 9.0}]},
+    )
+    out = json.loads(
+        _tools(_available(calls, fts_get_funding_plan=live))["get_funding"].invoke({"country_code": "SDN"})
+    )
+    assert [s["source_tool"] for s in out["sources"]] == ["fts_get_funding_plan"]
+
+
+def test_hdx_runs_after_fts_with_a_note_when_an_appeal_has_no_received_figure():
+    calls: list = []
+    partial = _stub(
+        "fts_get_funding_plan",
+        calls,
+        payload={
+            "success": True,
+            "appeals": [{"appeal_code": "HNEW26", "required_usd": 900.0, "funding_status": "received not available"}],
+            "regional_appeals": [],
+        },
+    )
+    tools = _tools(_available(calls, fts_get_funding_plan=partial))
+    out = json.loads(tools["get_funding"].invoke({"country_code": "SDN"}))
+    assert [s["source_tool"] for s in out["sources"]] == ["fts_get_funding_plan", "hdx_get_funding"]
+    assert "fallback" in out["note"] and "not additional money" in out["note"]
+    assert "same appeals" in out["note"] and "source" in out["note"]
 
 
 def test_missing_country_is_an_error_not_a_crash():

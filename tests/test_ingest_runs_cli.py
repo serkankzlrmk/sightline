@@ -22,6 +22,12 @@ RUN_KEY = f"fts:{SCOPE}:{WINDOW}"
 
 
 @pytest.fixture(autouse=True)
+def no_flow_points(monkeypatch):
+    """These tests cover the plan list; per-plan flow calls are tested in test_fts_flow_ingest.py."""
+    monkeypatch.setattr(ingest, "fts_flow_points", lambda *args, **kwargs: ([], [], ""))
+
+
+@pytest.fixture(autouse=True)
 def isolated_indicator_store(tmp_path, monkeypatch):
     db_path = tmp_path / "indicators.db"
     monkeypatch.setenv("INDICATORS_DB_PATH", str(db_path))

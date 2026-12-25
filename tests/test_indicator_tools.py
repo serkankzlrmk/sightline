@@ -201,3 +201,48 @@ def test_query_indicators_returns_provenance(store):
     for item in payload["points"]:
         assert {"source_url", "reference_period", "fetched_at", "provenance_complete"} <= set(item)
         assert item["source_url"].startswith("https://")
+
+
+def test_query_indicators_country_read_keeps_one_row_per_appeal(store):
+    from datetime import UTC, datetime
+
+    from reliefweb_api.indicator_tools import query_indicators
+
+    indicators = store
+    just_now = datetime.now(UTC).isoformat(timespec="seconds")
+    indicators.store_points(
+        [
+            indicators.IndicatorPoint(
+                source="fts",
+                indicator="fts_funding_received_usd",
+                country_iso3="SDN",
+                value=1000.0,
+                unit="USD",
+                measure_type="flow",
+                source_tier="tier_1_core",
+                as_of_date="2026-12-12",
+                round="HSDN26",
+                meta={"appeal_code": "HSDN26", "required_usd": 2000.0},
+                fetched_at=just_now,
+            ),
+            indicators.IndicatorPoint(
+                source="hdx",
+                indicator="hdx_funding_received_usd",
+                country_iso3="SDN",
+                value=400.0,
+                unit="USD",
+                measure_type="flow",
+                source_tier="tier_1_core",
+                as_of_date="2026-12-12",
+                round="HSDN26",
+                meta={"appeal_code": "HSDN26"},
+                fetched_at=just_now,
+            ),
+        ]
+    )
+    payload = _run(query_indicators, country_iso3="SDN")
+    funding = [p for p in payload["points"] if p["indicator"].endswith("_funding_received_usd")]
+    assert [(p["source"], p["value"]) for p in funding] == [("fts", 1000.0)]
+    # An explicit indicator filter still returns exactly what was asked.
+    explicit = _run(query_indicators, indicator="hdx_funding_received_usd", country_iso3="SDN")
+    assert [p["source"] for p in explicit["points"]] == ["hdx"]

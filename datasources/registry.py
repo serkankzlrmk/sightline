@@ -159,13 +159,17 @@ SOURCES: tuple[SourceSpec, ...] = (
         category="statistics",
         tier="tier_1_core",
         measure_type="flow",
-        docs_url="https://api.hpc.tools/docs/v2/",
+        docs_url="https://api.hpc.tools/docs/v1/",
         citation_url="https://fts.unocha.org/",
         freshness_ttl_s=86400,
         hard_max_age_s=259200,
         keyless=True,
-        rate_limit="generous public",
-        notes="Funding plans, requirements vs funded; funding-gap evidence.",
+        rate_limit="hourly keyless cap (unpublished)",
+        notes=(
+            "Primary funding source: per-appeal requirements, received, pledged and sector funding. "
+            "An optional client ID and password (FTS_CLIENT_ID, FTS_CLIENT_PASSWORD) may be sent as HTTP Basic; "
+            "the source works without them."
+        ),
     ),
     SourceSpec(
         key="unhcr",

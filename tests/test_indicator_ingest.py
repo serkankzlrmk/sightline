@@ -325,7 +325,8 @@ def test_fts_as_of_is_plan_period_end_not_edit_timestamp():
 
     assert rev.as_of_date == min(date.today().isoformat(), "2026-12-31")
     # round must be a short version label, never a serialized dict
-    assert rev.round in ("3", "8351")
+    # A dict planVersion without a code falls back to the plan id, never a dict.
+    assert rev.round == "plan-1001"
     assert "{" not in rev.round
 
 

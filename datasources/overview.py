@@ -211,7 +211,7 @@ def _sources() -> list[dict[str, Any]]:
     for entry in snapshot.get("sources", []):
         key = entry["source"]
         try:
-            state = source_runs.source_state(key) or {}
+            state = source_runs.source_state(key, source_runs.health_scope(key), fallback_to_any_scope=True) or {}
         except Exception:  # noqa: BLE001 — ledger trouble must not break the view
             state = {}
         last_run = state.get("last_run") or {}

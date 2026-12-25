@@ -182,7 +182,7 @@ def test_ledger_failure_overrides_fresh(stores, monkeypatch):
     monkeypatch.setattr(
         source_runs,
         "source_state",
-        lambda s, scope=None: (
+        lambda s, scope=None, **_kw: (
             {"last_attempt_status": "failed", "last_error_class": "rate_limit"} if s == "fts" else None
         ),
     )
@@ -195,7 +195,7 @@ def test_ledger_interrupted_overrides_fresh(stores, monkeypatch):
     monkeypatch.setattr(
         source_runs,
         "source_state",
-        lambda s, scope=None: (
+        lambda s, scope=None, **_kw: (
             {"last_attempt_status": source_runs.STATUS_INTERRUPTED, "last_error_class": ""} if s == "fts" else None
         ),
     )
@@ -234,7 +234,7 @@ def test_cached_snapshot_reuses_within_ttl(monkeypatch):
 
 
 def _ledger(status, error_class, accepted):
-    def state(source, scope=None):
+    def state(source, scope=None, **_kw):
         if source != "fts":
             return None
         return {
@@ -258,7 +258,7 @@ def test_partial_rerun_of_unchanged_rows_is_not_failing(stores, monkeypatch):
     # An annual dataset fetched weekly: every row is a duplicate, a few rejected.
     _put_point("fts", _iso(timedelta(hours=1)))
 
-    def state(source, scope=None):
+    def state(source, scope=None, **_kw):
         if source != "fts":
             return None
         return {
@@ -282,3 +282,50 @@ def test_partial_run_with_structural_fault_is_failing(stores, monkeypatch, error
     _put_point("fts", _iso(timedelta(hours=1)))
     monkeypatch.setattr(source_runs, "source_state", _ledger(source_runs.STATUS_PARTIAL, error_class, 810))
     assert _entry(_snap(stores), "fts")["status"] == "failing"
+
+
+# ── FTS: the current plan year's ledger scope decides health and age ──────
+
+CURRENT_SCOPE = f"year={NOW.year}"
+PREVIOUS_SCOPE = f"year={NOW.year - 1}"
+
+
+def _fts_run(scope, status, *, error_class="", accepted=0, when=None):
+    run = source_runs.begin_run("fts", scope, "2026-12-06", owner="worker-a")
+    source_runs.finish_run(run["run_key"], run["attempt"], status, error_class=error_class, error_detail=error_class)
+    conn = indicators.connect()
+    try:
+        conn.execute(
+            "UPDATE source_runs SET accepted=?, started_at=COALESCE(?, started_at), "
+            "finished_at=COALESCE(?, finished_at) WHERE run_key=?",
+            (accepted, when, when, run["run_key"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_current_scope_ok_then_previous_rate_limit_is_not_failing(stores):
+    _put_point("fts", _iso(timedelta(hours=1)))
+    _fts_run(CURRENT_SCOPE, source_runs.STATUS_OK)
+    _fts_run(PREVIOUS_SCOPE, source_runs.STATUS_FAILED, error_class="rate_limit")
+    fts = _entry(_snap(stores), "fts")
+    assert (fts["status"], fts["last_error_class"]) == ("fresh", "")
+
+
+def test_current_scope_failed_then_previous_ok_is_failing(stores):
+    _put_point("fts", _iso(timedelta(hours=1)))
+    _fts_run(CURRENT_SCOPE, source_runs.STATUS_FAILED, error_class="rate_limit")
+    _fts_run(PREVIOUS_SCOPE, source_runs.STATUS_OK)
+    fts = _entry(_snap(stores), "fts")
+    assert (fts["status"], fts["last_error_class"]) == ("failing", "rate_limit")
+
+
+def test_fts_age_follows_the_current_scope_when_the_closing_year_is_newer(stores):
+    # The closing year's rows were stored an hour ago; the current year last delivered five days ago.
+    _put_point("fts", _iso(timedelta(hours=1)))
+    _fts_run(CURRENT_SCOPE, source_runs.STATUS_OK, accepted=12, when=_iso(timedelta(days=5)))
+    _fts_run(PREVIOUS_SCOPE, source_runs.STATUS_OK, accepted=3, when=_iso(timedelta(hours=1)))
+    fts = _entry(_snap(stores), "fts")
+    assert fts["age_s"] == 5 * 86400
+    assert fts["fetched_at"] == _iso(timedelta(days=5))

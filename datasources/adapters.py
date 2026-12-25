@@ -56,6 +56,9 @@ class FetchedPage:
     # Upstream answered but legitimately had nothing to report (e.g. a new
     # plan year with no plans yet). Without this flag an empty page is failed.
     empty_ok: bool = False
+    # Error class for a partial page whose rejects came from upstream calls
+    # (e.g. a failed per-plan request); "" keeps the generic "validation".
+    reject_class: str = ""
 
 
 @dataclass(frozen=True)
@@ -72,6 +75,9 @@ class SourceAdapter:
     scope: str
     fetch: Callable[[str], FetchedPage]
     label: str = ""
+    # Runs once right after the page is committed. A failure is logged and
+    # never changes the run outcome (e.g. legacy-row cleanup).
+    after_store: Callable[[], Any] | None = None
 
 
 def _page_from_points(points: list[IndicatorPoint], *, rows_seen: int | None = None) -> FetchedPage:
@@ -92,25 +98,45 @@ def _env_countries(name: str, default: str) -> tuple[str, ...]:
 # ── Adapter factories ────────────────────────────────────────────────────────
 
 
-def fts_adapter(year: int | None = None, client=None) -> SourceAdapter:
+# A plan-list rate limit asking for longer than this is not retried in-run.
+FTS_MAX_RETRY_AFTER_S = 120.0
+
+
+def fts_adapter(year: int | None = None, client=None, sleep=time.sleep) -> SourceAdapter:
     from datasources import ingest
 
     year = year or datetime.now(UTC).year
 
     def fetch(window: str) -> FetchedPage:
         # No retry loop here: run_source wraps fetch in call_with_retries.
+        # Only the plan list may raise; per-plan flow failures become rejects.
         result = ingest._fetch_fts_page(year, client)
         error = source_runs.classify_result(result)
         if error is not None:
+            if error.error_class == "rate_limit" and (error.retry_after or 0) > FTS_MAX_RETRY_AFTER_S:
+                error.retryable = False
             raise error
         plans = result.get("data") or []
-        points, rejects = ingest.fts_points_and_rejects(plans, year, anchor_date=window)
+        points, plan_rejects = ingest.fts_points_and_rejects(plans, year, anchor_date=window)
+        flow_points, flow_failures, flow_class = ingest.fts_flow_points(
+            plans, year, anchor_date=window, client=client, sleep=sleep
+        )
+        points = points + flow_points
+        rejects = list(plan_rejects) + flow_failures
+        flow_total = len(ingest.fts_flow_candidates(plans, year, window))
+        failed = len(flow_failures)
+        reject_class = ""
+        if failed:
+            # Fewer than half failed: the rest of the country data is still good.
+            kind = "country_skipped" if failed * 2 < flow_total else flow_class
+            if not plan_rejects or failed * 2 >= flow_total:
+                reject_class = kind
         sha = source_runs.payload_sha256(plans)
         truncated = bool(result.get("may_be_truncated"))
         return FetchedPage(
             points=points,
             rows_seen=len(plans),
-            rejects=list(rejects),
+            rejects=rejects,
             truncated=truncated,
             upstream_status=str(result.get("status_code") or "200"),
             payload_sha256=sha,
@@ -121,11 +147,20 @@ def fts_adapter(year: int | None = None, client=None) -> SourceAdapter:
                 "plan_count": len(plans),
                 "may_be_truncated": truncated,
                 "payload_sha256": sha,
+                "flow_ok": flow_total - failed,
+                "flow_failed": failed,
             },
             empty_ok=True,
+            reject_class=reject_class,
         )
 
-    return SourceAdapter(key="fts", scope=f"year={year}", fetch=fetch, label="OCHA FTS plan requirements")
+    return SourceAdapter(
+        key="fts",
+        scope=f"year={year}",
+        fetch=fetch,
+        label="OCHA FTS plan requirements and funding",
+        after_store=ingest.reconcile_fts_rounds,
+    )
 
 
 def hdx_displacement_adapter(countries: tuple[str, ...] | None = None, client=None) -> SourceAdapter:
@@ -301,7 +336,11 @@ def _outcome(page: FetchedPage, counts: dict[str, Any]) -> tuple[str, str, str]:
         )
     if rejected:
         sample = "; ".join(page.rejects[:3]) if page.rejects else "invalid point(s)"
-        return source_runs.STATUS_PARTIAL, "validation", f"{rejected} provider row(s) rejected: {sample}"
+        return (
+            source_runs.STATUS_PARTIAL,
+            page.reject_class or "validation",
+            f"{rejected} provider row(s) rejected: {sample}",
+        )
     return source_runs.STATUS_OK, "", ""
 
 
@@ -357,6 +396,11 @@ def run_source(
             rejected_extra=len(page.rejects),
             rejected_extra_details=page.rejects,
         )
+        if adapter.after_store is not None:
+            try:
+                adapter.after_store()
+            except Exception:  # noqa: BLE001 — a hook must not change the run outcome
+                logger.warning("source %s/%s after-store hook failed", adapter.key, adapter.scope, exc_info=True)
         status, error_class, error_detail = _outcome(page, counts)
         finished = source_runs.finish_run(
             run_key,

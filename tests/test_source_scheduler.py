@@ -197,3 +197,43 @@ def test_status_cli(capsys):
     assert scheduler.main(["status"]) == 0
     out = capsys.readouterr().out
     assert "fts" in out and "wfp_prices" in out
+
+
+def _jobs_at(now):
+    return {job.name: job for job in scheduler.jobs(now=now)}
+
+
+def test_previous_year_fts_job_is_scheduled_only_from_january_to_march():
+    january = datetime(2026, 1, 15, tzinfo=UTC)
+    march = datetime(2026, 3, 31, 23, 0, tzinfo=UTC)
+    june = datetime(2026, 6, 15, tzinfo=UTC)
+
+    jan_jobs = _jobs_at(january)
+    assert jan_jobs["fts_previous_year"].source == "fts"
+    assert jan_jobs["fts_previous_year"].scope == "year=2025"
+    assert jan_jobs["fts"].scope == "year=2026"
+    assert "fts_previous_year" in _jobs_at(march)
+    assert "fts_previous_year" not in _jobs_at(june)
+
+
+def test_previous_year_job_reruns_the_closing_year_with_force(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ingest, "run_fts_source", lambda **kwargs: calls.append(kwargs) or {"status": "ok"})
+    _jobs_at(datetime(2026, 1, 15, tzinfo=UTC))["fts_previous_year"].run()
+    assert calls == [{"year": 2025, "force": True}]
+
+
+def test_previous_year_scope_keeps_its_own_failure_state(monkeypatch):
+    def down(year, client=None):  # noqa: ARG001 - matches _fetch_fts_page
+        return {"ok": False, "error": "down", "status_code": "503", "error_class": "server", "retry_after": None}
+
+    monkeypatch.setattr(ingest, "_fetch_fts_page", down)
+    adapters.run_named("fts", year=2025)
+
+    now = datetime(2026, 1, 15, tzinfo=UTC)
+    jobs_now = _jobs_at(now)
+    previous = scheduler.job_state(jobs_now["fts_previous_year"], now)
+    current = scheduler.job_state(jobs_now["fts"], now)
+    assert previous["consecutive_failures"] == 1
+    assert current["consecutive_failures"] == 0
+    assert current["due"] is True

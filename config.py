@@ -227,10 +227,14 @@ ACLED_RATE_LIMIT_REQUESTS: int = int(os.getenv("ACLED_RATE_LIMIT_REQUESTS", "10"
 ACLED_RATE_LIMIT_PERIOD: float = float(os.getenv("ACLED_RATE_LIMIT_PERIOD", "60.0"))
 
 # ============================================================================
-# OCHA FTS v2 — Humanitarian funding plans (free, keyless)
-# NOTE: public API'de flow (gerçekleşen fon) yok — plan/requirement verisi
+# OCHA FTS — humanitarian funding plans (free; optional HTTP Basic credentials)
+# Plan list: FTS_BASE_URL (v2). Per-plan funding flow: FTS_V1_BASE_URL (v1).
 # ============================================================================
 FTS_BASE_URL: str = os.getenv("FTS_BASE_URL", "https://api.hpc.tools/v2/public")
+FTS_V1_BASE_URL: str = os.getenv("FTS_V1_BASE_URL", "https://api.hpc.tools/v1/public")
+# Optional: set both or neither. Setting only one logs a warning and the client stays keyless.
+FTS_CLIENT_ID: str = os.getenv("FTS_CLIENT_ID", "")
+FTS_CLIENT_PASSWORD: str = os.getenv("FTS_CLIENT_PASSWORD", "")
 
 # ── Keyless data sources added with the core-focus pivot ───────────────────
 # Frankfurter (ECB reference FX) — tier_1 rate data for MPCA/procurement.
