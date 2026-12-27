@@ -227,7 +227,7 @@ mode 600) and `manifest_<run_id>.json` per run (90 kept). Manifest schema
 `finished_at`, `backup_dir`, `disk`, `stores`/`directories`/`files` (each with
 `artifact`, `status`, `required`, `bytes`, `sha256`, plus `integrity` and row
 `counts` for SQLite), `retention`, `offsite`, `offsite_state` and a `failures` list. Manifests
-contain paths and counts, never secret values. Retention: 14 newest artifacts per
+contain paths and counts, never secret values. Retention: 5 newest artifacts per
 family, 90 manifests, DB artifacts gzipped after one day.
 
 When `R2_BACKUP_ENABLED=true` and `BACKUP_ENCRYPTION_KEY` is set, the nightly run

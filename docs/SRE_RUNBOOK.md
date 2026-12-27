@@ -218,9 +218,11 @@ Stable schema, `schema: 1` — summary:
 
 `warn` means optional artifacts were missing or offsite is not configured; only
 `failed` is a broken recovery point (exit 1). Retention is per family: the newest
-14 entries of each family (`BACKUP_KEEP`) plus 90 manifests; DB artifacts older
+5 entries of each family (`BACKUP_KEEP`) plus 90 manifests; DB artifacts older
 than a day are gzipped (`BACKUP_GZIP_AFTER_DAYS`), old Chroma directory snapshots
-are tarred. `latest.json` and the lock file are never pruned.
+are tarred. `latest.json` and the lock file are never pruned. Pre-deploy backups
+count towards the 5, so several deploys in one day shorten the local history; the
+offsite copies (`R2_BACKUP_RETENTION_DAYS`) hold the older nights.
 
 Machine check (also used by alerting and the deploy gate):
 
@@ -341,8 +343,8 @@ sudo ./backup.sh    # latest.json must then show offsite.status="ok"
   can write the backup directory can rewrite the manifest and artifacts together.
 - Local artifacts share the host and disk with the live data. Only the encrypted
   offsite copy survives host/disk loss. An automated test covers upload, fetch and
-  restore; a **drill with production data is still outstanding** — run it before
-  treating offsite as a host-loss recovery medium.
+  restore, and a drill with production data passed on 2026-12-27 (fetch and isolated
+  restore, no row-count differences). Repeat it periodically.
 - The Chroma snapshot is a live directory copy, not crash-consistent, and has not
   been read back with the current image's ChromaDB (ARM64 crash risk). Corpus
   retrieval does not depend on Chroma (SQLite FTS), so restoring it is optional.
