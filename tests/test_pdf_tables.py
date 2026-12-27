@@ -772,3 +772,141 @@ def test_one_cell_with_values_on_two_lines_refuses_the_table(wrapped, ruled):
             _rule(c, y - 13)
 
     _assert_refused(_pdf(draw), "values on two lines")
+
+
+# --- drawn cells ---
+
+EDGES = (55, 255, 335, 415, 495)
+
+
+def _box(c, x0, y0, x1, y1, fill=None):
+    if fill:
+        c.setFillColorRGB(*fill)
+    c.rect(x0, HEIGHT - y1, x1 - x0, y1 - y0, fill=int(bool(fill)))
+    c.setFillColorRGB(0, 0, 0)
+
+
+def _cells(c, rows, top=130, pitch=20, edges=EDGES, header_fill=(0.8, 0.9, 1)):
+    """One drawn cell per text; ``(text, n)`` is a cell over n columns, None continues the cell above."""
+    for r, row in enumerate(rows):
+        column = 0
+        for cell in row:
+            text, width = cell if isinstance(cell, tuple) else (cell, 1)
+            y0 = top + r * pitch
+            if text is not None:
+                deep = 1
+                while r + deep < len(rows) and len(rows[r + deep]) == len(row) and rows[r + deep][column] is None:
+                    deep += 1
+                _box(c, edges[column], y0, edges[column + width], y0 + deep * pitch, None if r else header_fill)
+                _text(c, edges[column] + 4, y0 + 13, text)
+            column += width
+
+
+# The label of the last column is far from the numbers, which alignment alone does not accept.
+TEXT_BETWEEN = [
+    ["Sector", "Target", "Trend", "Reached"],
+    ["Health", "12,000", "rising", "9,000"],
+    ["Nutrition", "8,500", "stable", "4,250"],
+    ["Protection", "3,100", "falling", "2,790"],
+]
+
+
+def test_drawn_cells_with_text_between_values_are_read():
+    table = _only_table(_pdf(lambda c: _cells(c, TEXT_BETWEEN)))
+    assert [table.header, *table.rows] == TEXT_BETWEEN
+
+
+def test_drawn_group_header_is_given_to_its_columns():
+    rows = [["Sector", ("Reached in 2026", 2), "Trend"], ["", "Women", "Men", ""], *TEXT_BETWEEN[1:]]
+    rows[2:] = [[a, b, d, c] for a, b, c, d in rows[2:]]
+    table = _only_table(_pdf(lambda c: _cells(c, rows)))
+    assert table.header == ["Sector", "Reached in 2026 Women", "Reached in 2026 Men", "Trend"]
+    assert table.rows[0] == ["Health", "12,000", "9,000", "rising"]
+
+
+def test_text_row_below_a_drawn_header_stays_a_row():
+    rows = [TEXT_BETWEEN[0], ["Shelter", "TBD", "none", "TBD"], *TEXT_BETWEEN[1:]]
+    table = _only_table(_pdf(lambda c: _cells(c, rows)))
+    assert table.header == TEXT_BETWEEN[0]
+    assert table.rows[0] == rows[1]
+
+
+def test_drawn_title_row_is_the_title():
+    rows = [[("Results in the north", 4)], *TEXT_BETWEEN]
+    table = _only_table(_pdf(lambda c: _cells(c, rows)))
+    assert (table.title, table.header) == ("Results in the north", TEXT_BETWEEN[0])
+
+
+def test_label_shared_by_drawn_rows_is_repeated():
+    edges = (55, 155, 255, 335, 415)
+    rows = [
+        ["Region", "Test", "Severe", "Simple"],
+        ["North", "Rapid", "412", "1,722"],
+        [None, "Lab", "109", "162"],
+        ["South", "Rapid", "67", "146"],
+        [None, "Lab", "0", "3"],
+    ]
+    table = _only_table(_pdf(lambda c: _cells(c, rows, edges=edges)))
+    assert [row[:2] for row in table.rows] == [
+        ["North", "Rapid"],
+        ["North", "Lab"],
+        ["South", "Rapid"],
+        ["South", "Lab"],
+    ]
+
+
+def test_drawn_table_without_a_header_is_refused():
+    _assert_refused(_pdf(lambda c: _cells(c, TEXT_BETWEEN[1:])), "no header")
+
+
+def test_value_shared_by_drawn_rows_is_refused():
+    rows = [*TEXT_BETWEEN[:2], ["Nutrition", "8,500", "stable", None], TEXT_BETWEEN[3], ["Water", "1", "new", "2"]]
+    _assert_refused(_pdf(lambda c: _cells(c, rows)), "merged value")
+
+
+def test_page_number_inside_the_last_drawn_cell_is_refused():
+    def draw(c):
+        _cells(c, TEXT_BETWEEN)
+        _text(c, 480, 205, "33")
+
+    _assert_refused(_pdf(draw), "several values in a cell")
+
+
+def test_columns_without_a_line_between_them_are_refused():
+    def draw(c):
+        _cells(c, TEXT_BETWEEN)
+        for r in range(1, 4):
+            _text(c, 200, 143 + 20 * r, f"{r}7")
+
+    _assert_refused(_pdf(draw), "several values in a cell")
+
+
+def test_text_over_a_drawn_line_is_refused():
+    def draw(c):
+        _cells(c, TEXT_BETWEEN)
+        _text(c, 318, 163, "extraordinary")
+
+    _assert_refused(_pdf(draw), "text crosses a line")
+
+
+def test_number_beside_drawn_cells_is_refused():
+    def draw(c):
+        _cells(c, TEXT_BETWEEN)
+        for r in range(1, 4):
+            _text(c, 505, 143 + 20 * r, f"{r}00")
+
+    _assert_refused(_pdf(draw), "neighbouring column")
+
+
+def test_two_readings_that_differ_are_refused(monkeypatch):
+    data = _pdf(lambda c: _cells(c, PLAIN))
+    assert _only_table(data).rows == PLAIN[1:]
+    read = pdf_tables._read_boxes
+
+    def altered(*args):
+        table = read(*args)
+        table.rows[0][1] = "21,000"
+        return table
+
+    monkeypatch.setattr(pdf_tables, "_read_boxes", altered)
+    _assert_refused(data, "readings differ")
