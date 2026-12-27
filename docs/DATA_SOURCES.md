@@ -201,7 +201,9 @@ The contract:
 Most fetchers return an empty list when the upstream call fails, so an adapter
 fetch that yields no rows is recorded as `failed` with `error_class=no_data`
 instead of a quiet success. FTS is the exception: a plan year with no plans yet
-is a legitimate `empty`.
+is a legitimate `empty`. IOM DTM reports failed calls with their own class
+(`timeout`, `server`, `network`, `client`), so there `no_data` means that the
+server answered and had no figures.
 
 The existing quality report (`datasources/quality.py`), `/api/ingest/status`,
 `/api/admin/sources`, `/api/admin/sources/indicators`, the freshness view and the
