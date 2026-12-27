@@ -177,6 +177,91 @@ def test_dtm_adapter_uses_injected_tool_and_env_countries(monkeypatch):
     assert result["error_class"] == "no_data"
 
 
+DTM_OK = {"total": 10, "round": 1}
+DTM_NO_DATA = [{"type": "text", "text": '{"summary": "No DTM data for Sudan under these filters.", "value": null}'}]
+DTM_TIMEOUT = "Error: MCP tool get_current_caseload timed out after 120 seconds."
+
+
+def _dtm_tool(replies: dict, calls: list | None = None):
+    def call_tool(_name, args):
+        code = args["admin0_pcode"]
+        if calls is not None:
+            calls.append(code)
+        reply = replies[code]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    return call_tool
+
+
+@pytest.mark.parametrize(
+    ("reply", "error_class", "attempts"),
+    [
+        (DTM_TIMEOUT, "timeout", 3),
+        ("Error: unhandled errors in a TaskGroup (1 sub-exception)", "server", 3),
+        (ConnectionError("connection reset"), "network", 3),
+        # The server's own wording when a parameter is renamed: not worth a retry.
+        ([{"type": "text", "text": "Invalid arguments for get_current_caseload: admin0_pcode"}], "client", 1),
+    ],
+)
+def test_dtm_call_errors_keep_their_error_class(reply, error_class, attempts):
+    calls: list[str] = []
+    result = adapters.run_named(
+        "dtm", scheduled_for=WINDOW, countries=("SDN",), call_tool=_dtm_tool({"SDN": reply}, calls)
+    )
+    assert result["status"] == "failed"
+    assert result["error_class"] == error_class
+    assert "SDN" in result["error_detail"]
+    assert len(calls) == attempts
+
+
+def test_dtm_no_data_answer_stays_no_data_and_is_not_retried():
+    calls: list[str] = []
+    result = adapters.run_named(
+        "dtm", scheduled_for=WINDOW, countries=("SDN",), call_tool=_dtm_tool({"SDN": DTM_NO_DATA}, calls)
+    )
+    assert (result["status"], result["error_class"]) == ("failed", "no_data")
+    assert calls == ["SDN"]
+
+
+def test_dtm_passing_error_recovers_on_retry():
+    replies = iter([DTM_TIMEOUT, DTM_OK])
+    result = adapters.run_named(
+        "dtm", scheduled_for=WINDOW, countries=("SDN",), call_tool=lambda _name, _args: next(replies)
+    )
+    assert result["status"] == "ok"
+    assert [tuple(row) for row in _stored("iom_dtm")] == [("SDN", "dtm_idp_caseload", 10.0)]
+
+
+def test_dtm_one_failed_country_keeps_the_others():
+    replies = {"SDN": DTM_OK, "YEM": DTM_TIMEOUT, "SSD": DTM_OK}
+    result = adapters.run_named("dtm", scheduled_for=WINDOW, countries=tuple(replies), call_tool=_dtm_tool(replies))
+    assert (result["status"], result["error_class"]) == ("partial", "country_skipped")
+    assert [row[0] for row in _stored("iom_dtm")] == ["SDN", "SSD"]
+
+
+def test_dtm_mostly_failed_sweep_reports_the_call_error():
+    replies = {"SDN": DTM_OK, "YEM": DTM_TIMEOUT, "SSD": DTM_TIMEOUT}
+    result = adapters.run_named("dtm", scheduled_for=WINDOW, countries=tuple(replies), call_tool=_dtm_tool(replies))
+    assert (result["status"], result["error_class"]) == ("partial", "timeout")
+    assert [row[0] for row in _stored("iom_dtm")] == ["SDN"]
+
+
+def test_dtm_sweep_stops_calling_a_server_that_is_down():
+    codes = ("SDN", "YEM", "SSD", "SYR", "UKR")
+    calls: list[str] = []
+    result = adapters.run_named(
+        "dtm",
+        scheduled_for=WINDOW,
+        countries=codes,
+        max_attempts=1,
+        call_tool=_dtm_tool(dict.fromkeys(codes, DTM_TIMEOUT), calls),
+    )
+    assert result["error_class"] == "timeout"
+    assert calls == ["SDN", "YEM", "SSD"]
+
+
 def test_cli_routes_through_the_ledger(monkeypatch, capsys):
     monkeypatch.setattr(ingest, "idmc_displacement_points", lambda client=None: [_idmc_point()])
     rc = ingest.main(["--source", "idmc", "--scheduled-for", WINDOW, "--json"])
