@@ -328,3 +328,119 @@ def test_missing_env_file_optional_at_runtime(tmp_path: Path) -> None:
     manifest = _load_latest(backup_dir)
     assert manifest["status"] == "warn"
     assert manifest["files"]["env"]["status"] == "skipped"
+
+
+# ── offsite_state: last successful offsite copy and when offsite was enabled ──
+
+
+def _set_offsite_env(root: Path, enabled: bool) -> None:
+    (root / "prod.env").write_text(
+        "SECRET_KEY=test-secret\nCREDENTIAL_MASTER_KEY=test-master-key\n"
+        f"R2_BACKUP_ENABLED={'true' if enabled else 'false'}\nBACKUP_ENCRYPTION_KEY=test-key\n",
+        encoding="utf-8",
+    )
+
+
+def _offsite_run(
+    config_path: Path,
+    backup_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    upload: dict | None = None,
+    no_offsite: bool = False,
+) -> dict:
+    """Run one backup (uploader stubbed) and return the resulting latest.json."""
+    payload = json.loads(config_path.read_text(encoding="utf-8"))
+    payload["offsite"] = True
+    config_path.write_text(json.dumps(payload), encoding="utf-8")
+    result = upload or {"status": "ok", "objects": [], "bytes_uploaded": 1}
+    monkeypatch.setattr(
+        backup_run,
+        "load_offsite_uploader",
+        lambda: lambda manifest, backup_dir_arg, env: dict(result),
+    )
+    args = ["--config", str(config_path)] + (["--no-offsite"] if no_offsite else [])
+    backup_run.main(args)
+    return _load_latest(backup_dir)
+
+
+def test_successful_upload_then_no_offsite_run_keeps_last_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path, backup_dir = build_fixture(tmp_path)
+    _set_offsite_env(tmp_path / "host", enabled=True)
+    first = _offsite_run(config_path, backup_dir, monkeypatch)
+    state = first["offsite_state"]
+    assert state["enabled"] is True
+    assert state["since"] == first["started_at"]
+    assert state["last_success"] == {"run_id": first["run_id"], "finished_at": first["finished_at"]}
+
+    second = _offsite_run(config_path, backup_dir, monkeypatch, no_offsite=True)
+    assert second["offsite"]["status"] == "skipped"
+    assert second["offsite_state"]["enabled"] is True
+    assert second["offsite_state"]["since"] == state["since"]
+    assert second["offsite_state"]["last_success"] == state["last_success"]
+
+
+def test_failed_upload_keeps_previous_last_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config_path, backup_dir = build_fixture(tmp_path)
+    _set_offsite_env(tmp_path / "host", enabled=True)
+    first = _offsite_run(config_path, backup_dir, monkeypatch)
+    previous = first["offsite_state"]["last_success"]
+
+    failed = _offsite_run(
+        config_path,
+        backup_dir,
+        monkeypatch,
+        upload={"status": "failed", "reason": "upload refused", "objects": [], "bytes_uploaded": 0},
+    )
+    assert failed["offsite"]["status"] == "failed"
+    assert failed["offsite_state"]["last_success"] == previous
+
+
+def test_disable_then_reenable_resets_since(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config_path, backup_dir = build_fixture(tmp_path)
+    _set_offsite_env(tmp_path / "host", enabled=True)
+    enabled_run = _offsite_run(config_path, backup_dir, monkeypatch)
+    last_success = enabled_run["offsite_state"]["last_success"]
+
+    _set_offsite_env(tmp_path / "host", enabled=False)
+    disabled_run = _offsite_run(config_path, backup_dir, monkeypatch)
+    assert disabled_run["offsite_state"] == {
+        "enabled": False,
+        "since": None,
+        "last_success": last_success,
+    }
+
+    _set_offsite_env(tmp_path / "host", enabled=True)
+    reenabled = _offsite_run(config_path, backup_dir, monkeypatch)
+    assert reenabled["offsite_state"]["enabled"] is True
+    assert reenabled["offsite_state"]["since"] == reenabled["started_at"]
+    assert reenabled["offsite_state"]["last_success"] == {
+        "run_id": reenabled["run_id"],
+        "finished_at": reenabled["finished_at"],
+    }
+
+
+@pytest.mark.parametrize(
+    "previous",
+    [
+        "{not json",
+        "[]",
+        '{"schema": 1, "run_id": "old"}',
+        '{"schema": 1, "offsite_state": "garbage"}',
+        '{"schema": 1, "offsite_state": {"enabled": true, "since": "nope", "last_success": 7}}',
+    ],
+)
+def test_corrupt_or_old_latest_json_is_tolerated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previous: str
+) -> None:
+    config_path, backup_dir = build_fixture(tmp_path)
+    _set_offsite_env(tmp_path / "host", enabled=True)
+    (backup_dir / "latest.json").write_text(previous, encoding="utf-8")
+
+    manifest = _offsite_run(config_path, backup_dir, monkeypatch)
+    state = manifest["offsite_state"]
+    assert state["enabled"] is True
+    assert state["since"] == manifest["started_at"]
+    assert state["last_success"] == {"run_id": manifest["run_id"], "finished_at": manifest["finished_at"]}

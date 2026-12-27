@@ -31,6 +31,12 @@ exception: the previous nightly backup is the only recovery point, so "no manife
 means "no completed backup is known". A broken backup check must never take the
 other checks (or their delivery) down with it.
 
+The offsite rule (``backup_offsite``) reads the ``offsite_state`` block of the same
+manifest: while offsite backup is enabled, an alert fires when the last successful
+upload (or, if that is later, the moment offsite was enabled) is older than
+``ALERT_OFFSITE_MAX_AGE_HOURS`` (default 50). A manifest without that block, or
+with offsite disabled, raises no offsite alert.
+
 Sends to ALERT_WEBHOOK_URL (Slack/Discord/generic JSON) and/or Telegram
 (ALERT_TELEGRAM_BOT_TOKEN + ALERT_TELEGRAM_CHAT_ID). Cooldowns live in errors.db
 (alert_state) so a persistent problem does not spam.
@@ -45,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from datetime import UTC, datetime
@@ -354,6 +361,53 @@ def check_backup(manifest_path: str, max_age_hours: float) -> dict | None:
     return _backup_alert("critical" if critical else "warning", title, detail)
 
 
+DEFAULT_OFFSITE_MAX_AGE_HOURS = 50.0
+
+
+def offsite_max_age_hours() -> float:
+    try:
+        value = float(_setting("ALERT_OFFSITE_MAX_AGE_HOURS", str(DEFAULT_OFFSITE_MAX_AGE_HOURS)))
+    except (TypeError, ValueError):
+        return DEFAULT_OFFSITE_MAX_AGE_HOURS
+    if not math.isfinite(value) or value <= 0:
+        return DEFAULT_OFFSITE_MAX_AGE_HOURS
+    return value
+
+
+def check_offsite_age(manifest_path: str, max_age_hours: float, now: datetime | None = None) -> dict | None:
+    """Return a warning when the offsite copy is older than ``max_age_hours``, or None.
+
+    Applies only while ``offsite_state.enabled`` is true. The age runs from the later
+    of the last successful upload and the moment offsite was enabled, so re-enabling
+    after a pause does not alert on an old success. Returns None when the manifest is
+    unreadable or has no ``offsite_state``; malformed values never raise.
+    """
+    try:
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    state = manifest.get("offsite_state") if isinstance(manifest, dict) else None
+    if not isinstance(state, dict) or state.get("enabled") is not True:
+        return None
+    last = state.get("last_success")
+    last_success = _parse_timestamp(last.get("finished_at")) if isinstance(last, dict) else None
+    since = _parse_timestamp(state.get("since"))
+    anchors = [moment for moment in (last_success, since) if moment is not None]
+    age = None
+    if anchors:
+        age = max(0.0, ((now or datetime.now(UTC)) - max(anchors)).total_seconds() / 3600.0)
+    if age is not None and age <= max_age_hours:
+        return None
+    last_text = last_success.isoformat(timespec="seconds") if last_success else "never"
+    age_text = "unknown" if age is None else f"{age:.1f} h"
+    return {
+        "key": "backup_offsite",
+        "severity": "warning",
+        "title": "Offsite backup copy stale",
+        "detail": f"last successful offsite upload: {last_text} (age {age_text}, limit {max_age_hours:g} h)",
+    }
+
+
 DEFAULT_INGEST_MAX_AGE_HOURS = 30.0
 
 
@@ -566,6 +620,17 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
     if backup_alert:
         alerts.append(backup_alert)
     try:
+        offsite_alert = check_offsite_age(backup_manifest_path(), offsite_max_age_hours())
+    except Exception:  # the offsite rule must never take the other alerts down
+        offsite_alert = {
+            "key": "backup_offsite",
+            "severity": "warning",
+            "title": "Offsite backup check error",
+            "detail": "the offsite backup state could not be evaluated — inspect the alert_check output",
+        }
+    if offsite_alert:
+        alerts.append(offsite_alert)
+    try:
         from datasources import freshness
 
         freshness_alerts = check_source_freshness(freshness.source_freshness())
@@ -624,6 +689,7 @@ def run(dry_run: bool = False, test: bool = False, health_url: str = "", minutes
         "metrics": metrics,
         "health": health,
         "backup": backup_alert,
+        "backup_offsite": offsite_alert,
         "freshness": freshness_alerts,
         "ingest": ingest_alert,
         "source_failures": source_failure_alert,

@@ -175,12 +175,13 @@ creates backups.
   start when the backup directory has less than 4 GiB free
   (`BACKUP_MIN_FREE_BYTES`). Exit codes: `0` for `ok`/`warn`, `1` for `failed`,
   `2` for a config/preflight problem.
-- The pre-deploy gate inherits this exit-code contract: a failed offsite upload
-  (when `R2_BACKUP_ENABLED=true` and `BACKUP_ENCRYPTION_KEY` is set) turns the run
-  into `failed` and blocks the deploy. If offsite is broken during an incident,
-  fix it or temporarily export `BACKUP_OFFSITE=false` for the host cron (the
-  deploy gate runs with the host environment) — do not bypass the gate.
-- `scripts/alert_check.py` carries a backup rule (missing/failed/stale/offsite),
+- The pre-deploy gate inherits this exit-code contract but runs with
+  `--no-offsite`: only the nightly cron uploads, so an R2 outage does not fail the
+  gate. A deploy that starts while the nightly run is still uploading waits up to
+  600 s for the backup lock and then aborts; re-run it after the backup finishes.
+- To pause offsite uploads, set `R2_BACKUP_ENABLED=false` in the live `.env`. Do not
+  edit the cron entry: every deploy rewrites it.
+- `scripts/alert_check.py` carries two backup rules (local run and offsite age),
   but the deploy installs only the backup cron. Schedule `alert_check.py` (and
   health/monitoring) separately on the host or an external monitor; see
   [Monitoring](#monitoring).
@@ -212,6 +213,7 @@ Stable schema, `schema: 1` — summary:
 | `directories`, `files` | Chroma/output/proposal/eval snapshots and env/Firebase/usage/state files |
 | `retention` | `deleted`, `kept`, `errors` |
 | `offsite` | `status` (`ok` / `failed` / `skipped` / `not_configured`), `reason`, uploaded `objects`, `bytes_uploaded` |
+| `offsite_state` | `enabled`, `since`, `last_success` (`run_id`, `finished_at`); carried across runs, so a local-only deploy run does not hide an old offsite copy |
 | `failures` | `{store, stage, error}` for every entry that did not complete |
 
 `warn` means optional artifacts were missing or offsite is not configured; only
@@ -269,16 +271,18 @@ The same nightly run hands its artifacts to `scripts/backup_offsite.py`, which:
 - encrypts every artifact with GPG symmetric AES256 (`BACKUP_ENCRYPTION_KEY` on
   stdin, no plaintext temp file left behind) and verifies a decrypt round-trip on
   one object before uploading;
-- uploads to `<R2_BACKUP_PREFIX>/<run_id>/<artifact>.gpg`, plus the manifest as
-  plaintext `<R2_BACKUP_PREFIX>/<run_id>/manifest.json` (the manifest has no
-  secrets);
+- uploads to `<R2_BACKUP_PREFIX>/<run_id>/<artifact>.gpg` (directory snapshots
+  become `<artifact>.tar.gz.gpg`). The manifest follows last, as plaintext
+  `<R2_BACKUP_PREFIX>/<run_id>/manifest.json` (it has no secrets), and only when
+  every artifact was uploaded: a run without `manifest.json` is incomplete;
 - records per-object `sha256`/bytes and the total under `offsite` in
   `latest.json`;
-- prunes run-id prefixes older than `R2_BACKUP_RETENTION_DAYS` (default 30) in
-  the same nightly call when the upload phase succeeds (the CLI `--prune` exists
-  for manual runs as well), never the newest run. Confirm that the offsite
-  retention step is run/scheduled for your bucket — the nightly job always
-  uploads, but pruning is an explicit invocation.
+- prunes run-id prefixes older than `R2_BACKUP_RETENTION_DAYS` (default 30) after a
+  complete upload in the same nightly call, never the newest run. A failed run
+  prunes nothing. Keys outside a run-id prefix (for example `source-pdfs/`) are
+  never touched.
+
+Deploy runs are local only.
 
 Configuration is read from the live `.env` (never from the repo):
 `R2_BACKUP_ENABLED=true`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
@@ -293,6 +297,39 @@ or secret vault). Without it the offsite objects are unreadable; with it alone,
 whoever reaches the bucket can decrypt every object. Rotating `.env` keys does not
 re-encrypt existing offsite objects — plan key rotation as its own step.
 
+**Source PDFs are not part of the backup.** `SOURCE_PDF_ARCHIVE_ENABLED` (default
+`false`) separately controls whether ingest stores each source PDF, unencrypted and
+without expiry, under `<R2_BACKUP_PREFIX>/source-pdfs/`.
+
+#### Setup
+
+1. Deploy a release that contains this section before setting `BACKUP_ENCRYPTION_KEY`:
+   once the key and the `R2_*` values are present, the next nightly run uploads.
+2. Check the host tools: `python3 -c "import boto3"` and `gpg --version`. If one is
+   missing, install the `python3-boto3` / `gnupg` system packages.
+3. Create a private bucket for backups only, with a token limited to object
+   read/write on that bucket. For an EU-jurisdiction bucket the endpoint is
+   `https://<account-id>.eu.r2.cloudflarestorage.com`.
+4. Add a bucket lock of 7 days on the backup prefix, so that a compromised host cannot
+   delete the newest copies. The lock must stay shorter than
+   `R2_BACKUP_RETENTION_DAYS`; otherwise pruning fails and marks the run `failed`.
+5. Generate `BACKUP_ENCRYPTION_KEY` (`openssl rand -base64 48`), store it outside the
+   host first, then add it and the `R2_*` values to the live `.env`. The host job reads
+   the file on every run, so no restart is needed.
+6. Check the plan without uploading, then run a full backup instead of waiting for the
+   night. If an upload fails partway, run `backup.sh` again: it creates a new run id,
+   so it does not collide with locked objects.
+
+```bash
+cd /opt/reliefagent/current/deploy
+sudo python3 backup_offsite.py --dry-run --manifest /opt/reliefagent/backups/latest.json \
+  --backup-dir /opt/reliefagent/backups --env-file /opt/reliefagent/data/.env
+sudo ./backup.sh    # latest.json must then show offsite.status="ok"
+```
+
+   The dry run fails when boto3 or gpg is missing.
+7. Run the [offsite restore drill](#offsite-restore-drill).
+
 ### Hard limits
 
 - **Nightly copies only** — no point-in-time recovery, no WAL archiving. The RPO
@@ -303,9 +340,9 @@ re-encrypt existing offsite objects — plan key rotation as its own step.
 - `sha256` proves *integrity against corruption*, not *authenticity*: anyone who
   can write the backup directory can rewrite the manifest and artifacts together.
 - Local artifacts share the host and disk with the live data. Only the encrypted
-  offsite copy survives host/disk loss, and a **restore from offsite has not been
-  drilled end-to-end** — run that drill before treating offsite as a host-loss
-  recovery medium.
+  offsite copy survives host/disk loss. An automated test covers upload, fetch and
+  restore; a **drill with production data is still outstanding** — run it before
+  treating offsite as a host-loss recovery medium.
 - The Chroma snapshot is a live directory copy, not crash-consistent, and has not
   been read back with the current image's ChromaDB (ARM64 crash risk). Corpus
   retrieval does not depend on Chroma (SQLite FTS), so restoring it is optional.
@@ -329,12 +366,13 @@ fail. The only supported source is a manifest produced by `backup_run.py`.
 ls -t /opt/reliefagent/backups/manifest_*.json | head -3
 sudo python3 /opt/reliefagent/current/deploy/backup_status.py \
   --manifest /opt/reliefagent/backups/latest.json --json
-# require: exit 0, "ok": true, a fresh age_hours, offsite=ok when configured
+# require: exit 0, "ok": true, a fresh age_hours. offsite=skipped is normal after a
+# deploy: offsite_state.last_success in latest.json names the newest offsite copy
 ```
 
-For an offsite restore, download `<R2_BACKUP_PREFIX>/<run_id>/` from the bucket,
-decrypt the artifacts with `BACKUP_ENCRYPTION_KEY`, and use that run's
-`manifest.json`; the sha256 checks below then apply unchanged.
+For an offsite restore, fetch the run first (see the
+[offsite restore drill](#offsite-restore-drill)) and use the fetched
+`manifest.json` in the steps below; the same sha256 checks apply.
 
 **2. Prove the restore into an isolated directory first**
 
@@ -492,11 +530,32 @@ cadence) and RTO 30 min for data + service.
   `1` missing/stale/failed, `2` usage error).
 - Offline integrity check (no network): `restore_backup.py --verify-only` against
   the manifest re-hashes every artifact — `ls -t` alone proves nothing.
-- Offsite check: list the prefix in R2, confirm the newest
-  `<run_id>/manifest.json` and the `.gpg` objects exist and that the manifest
-  records `offsite.status="ok"`; decrypt one object with `BACKUP_ENCRYPTION_KEY`
-  (GPG symmetric) and compare its sha256 with the `offsite.objects[]` entry.
-  A full restore from offsite is still a drill to plan, not a routine step.
+- Offsite age: the separate rule `backup_offsite` (`warning`) fires when offsite is
+  enabled and the last successful upload, or the moment offsite was enabled if none
+  succeeded, is older than `ALERT_OFFSITE_MAX_AGE_HOURS` (default 50).
+- Offsite check: `backup_offsite.py --list-runs` shows the runs in the bucket; the
+  newest should have `has_manifest: true`.
+
+### Offsite restore drill
+
+Run it after setup and repeat it periodically. It writes only to the two directories
+named here and needs free space for the decrypted run twice.
+
+```bash
+cd /opt/reliefagent/current/deploy
+sudo python3 backup_offsite.py --list-runs --env-file /opt/reliefagent/data/.env
+sudo python3 backup_offsite.py --fetch latest --output-dir /root/offsite-fetch \
+  --env-file /opt/reliefagent/data/.env
+sudo python3 restore_backup.py --manifest /root/offsite-fetch/manifest.json \
+  --output-dir /root/offsite-restore
+```
+
+Pass: exit 0, and every row count in `restore_report.json` equals the one under
+`stores.*.rows` in that run's manifest (the report covers only the main tables). Then delete both directories: they hold decrypted secrets and
+personal data. `--fetch` also accepts a run id, does not need
+`R2_BACKUP_ENABLED=true`, and works on a new host with only the `R2_*` values and
+`BACKUP_ENCRYPTION_KEY`. `latest` is the newest complete run whose status is not
+`failed`.
 
 ### Source freshness alert
 
