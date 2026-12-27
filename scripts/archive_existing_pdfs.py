@@ -16,6 +16,9 @@ log = logging.getLogger("archive_existing_pdfs")
 
 
 def main() -> None:
+    if not config.SOURCE_PDF_ARCHIVE_ENABLED:
+        log.error("SOURCE_PDF_ARCHIVE_ENABLED is not true; refusing to archive source PDFs")
+        raise SystemExit(2)
     conn = sqlite3.connect(config.DB_PATH)
     rows = conn.execute(
         "SELECT report_id FROM reports WHERE has_pdf = 1 AND (source_object_key IS NULL OR source_object_key = '')"

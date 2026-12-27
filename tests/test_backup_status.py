@@ -75,3 +75,18 @@ def test_non_object_manifest_fails(tmp_path: Path) -> None:
     path = tmp_path / "latest.json"
     path.write_text("[]", encoding="utf-8")
     assert backup_status.main(["--manifest", str(path)]) == 1
+
+
+def test_very_old_offsite_last_success_does_not_fail_status(tmp_path: Path) -> None:
+    """offsite_state age is alerting's job; the deploy status gate still passes on a fresh run."""
+    path = _manifest(tmp_path, status="ok", age_hours=2)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    old = (datetime.now(UTC) - timedelta(days=400)).isoformat(timespec="seconds")
+    payload["offsite_state"] = {
+        "enabled": True,
+        "since": old,
+        "last_success": {"run_id": "20251101T030000Z", "finished_at": old},
+    }
+    payload["offsite"] = {"status": "skipped", "reason": "not attempted", "objects": [], "bytes_uploaded": 0}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert backup_status.main(["--manifest", str(path)]) == 0

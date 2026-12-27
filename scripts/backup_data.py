@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Create consistent SQLite/Chroma backups locally and optionally upload to R2.
+"""Create consistent SQLite/Chroma backups locally.
 
 DEPRECATED for production: the nightly host job now runs ``scripts/backup_run.py``
 (SQLite online backups + checksummed manifest + encrypted offsite upload; see
 docs/SRE_RUNBOOK.md). This script keeps the older manifest format for local/dev
 use and is not scheduled anywhere. Do not wire it into cron alongside backup_run.py.
+For offsite copies use ``scripts/backup_run.py``; this script never uploads anything.
 """
 
 from __future__ import annotations
@@ -53,24 +54,6 @@ def chroma_archive(source: Path, target: Path) -> dict:
     return {"source": str(source), "size": target.stat().st_size, "sha256": checksum(target)}
 
 
-def upload_r2(files: list[Path], object_prefix: str) -> None:
-    if not config.R2_BACKUP_ENABLED:
-        return
-    required = (config.R2_ACCESS_KEY_ID, config.R2_SECRET_ACCESS_KEY, config.R2_BUCKET, config.R2_ENDPOINT_URL)
-    if not all(required):
-        raise RuntimeError("R2_BACKUP_ENABLED=true requires R2 credentials, bucket, and endpoint")
-    import boto3
-
-    client = boto3.client(
-        "s3",
-        endpoint_url=config.R2_ENDPOINT_URL,
-        aws_access_key_id=config.R2_ACCESS_KEY_ID,
-        aws_secret_access_key=config.R2_SECRET_ACCESS_KEY,
-    )
-    for path in files:
-        client.upload_file(str(path), config.R2_BUCKET, f"{object_prefix}/{path.name}")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", default="backups")
@@ -94,8 +77,7 @@ def main() -> None:
         output.mkdir(parents=True, exist_ok=True)
         for path in files:
             shutil.copy2(path, output / path.name)
-        upload_r2(files, f"{config.R2_BACKUP_PREFIX}/daily/{backup_id}")
-        print(json.dumps({"backup_id": backup_id, "local_path": str(output), "r2": config.R2_BACKUP_ENABLED}))
+        print(json.dumps({"backup_id": backup_id, "local_path": str(output)}))
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 

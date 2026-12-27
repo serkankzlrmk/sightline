@@ -433,3 +433,123 @@ def test_post_deploy_small_corpus_artifact_blocks(tmp_path, monkeypatch):
     corpus = next(entry for entry in checks if entry["name"] == "backup:corpus")
     assert corpus["ok"] is False
     assert corpus["blocking"] is True
+
+
+# ── offsite copy age: offsite_state in latest.json (rule key backup_offsite) ──
+
+
+def _offsite_manifest(tmp_path: Path, state: object, name: str = "latest.json") -> str:
+    path = tmp_path / name
+    payload = {"schema": 1, "run_id": "20261206T030000Z", "finished_at": _iso(1), "status": "ok"}
+    if state is not _ABSENT:
+        payload["offsite_state"] = state
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return str(path)
+
+
+_ABSENT = object()
+
+
+def test_offsite_fresh_success_has_no_alert(tmp_path):
+    from scripts.alert_check import check_offsite_age
+
+    state = {"enabled": True, "since": _iso(100), "last_success": {"run_id": "r", "finished_at": _iso(2)}}
+    assert check_offsite_age(_offsite_manifest(tmp_path, state), 50.0) is None
+
+
+def test_offsite_success_51_hours_old_alerts(tmp_path):
+    from scripts.alert_check import check_offsite_age
+
+    state = {"enabled": True, "since": _iso(100), "last_success": {"run_id": "r", "finished_at": _iso(51)}}
+    alert = check_offsite_age(_offsite_manifest(tmp_path, state), 50.0)
+    assert alert is not None
+    assert alert["key"] == "backup_offsite"
+    assert alert["severity"] == "warning"
+    assert "50" in alert["detail"] or "51" in alert["detail"]
+    assert "never" not in alert["detail"]
+
+
+def test_offsite_never_succeeded_alerts_with_never(tmp_path):
+    from scripts.alert_check import check_offsite_age
+
+    state = {"enabled": True, "since": _iso(60), "last_success": None}
+    alert = check_offsite_age(_offsite_manifest(tmp_path, state), 50.0)
+    assert alert is not None
+    assert alert["key"] == "backup_offsite"
+    assert "never" in alert["detail"]
+
+
+def test_offsite_disabled_has_no_alert(tmp_path):
+    from scripts.alert_check import check_offsite_age
+
+    state = {"enabled": False, "since": None, "last_success": {"run_id": "r", "finished_at": _iso(400)}}
+    assert check_offsite_age(_offsite_manifest(tmp_path, state), 50.0) is None
+
+
+def test_offsite_key_absent_has_no_alert(tmp_path):
+    from scripts.alert_check import check_offsite_age
+
+    assert check_offsite_age(_offsite_manifest(tmp_path, _ABSENT), 50.0) is None
+
+
+def test_offsite_reenabled_with_old_success_has_no_alert(tmp_path):
+    from scripts.alert_check import check_offsite_age
+
+    state = {"enabled": True, "since": _iso(1), "last_success": {"run_id": "r", "finished_at": _iso(60)}}
+    assert check_offsite_age(_offsite_manifest(tmp_path, state), 50.0) is None
+
+
+def test_offsite_unreadable_or_malformed_manifest_does_not_raise(tmp_path):
+    from scripts.alert_check import check_offsite_age
+
+    assert check_offsite_age(str(tmp_path / "missing.json"), 50.0) is None
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert check_offsite_age(str(bad), 50.0) is None
+
+    malformed = {"enabled": True, "since": "nope", "last_success": {"finished_at": 7}}
+    alert = check_offsite_age(_offsite_manifest(tmp_path, malformed, "malformed.json"), 50.0)
+    assert alert is not None
+    assert alert["key"] == "backup_offsite"
+
+
+def test_offsite_max_age_setting_falls_back_on_bad_value(monkeypatch):
+    from scripts import alert_check as ac
+
+    monkeypatch.delenv("ALERT_OFFSITE_MAX_AGE_HOURS", raising=False)
+    assert ac.offsite_max_age_hours() == 50.0
+    monkeypatch.setenv("ALERT_OFFSITE_MAX_AGE_HOURS", "12")
+    assert ac.offsite_max_age_hours() == 12.0
+    for bad in ("abc", "nan", "-3", ""):
+        monkeypatch.setenv("ALERT_OFFSITE_MAX_AGE_HOURS", bad)
+        assert ac.offsite_max_age_hours() == 50.0, bad
+
+
+def test_run_appends_offsite_alert_and_reports_it(alert_env, monkeypatch):
+    import scripts.alert_check as ac
+
+    _patch_alert_inputs(monkeypatch)
+    offsite_alert = {"key": "backup_offsite", "severity": "warning", "title": "t", "detail": "d"}
+    monkeypatch.setattr(ac, "check_offsite_age", lambda path, age: offsite_alert)
+
+    report = ac.run(dry_run=True)
+
+    assert report["backup_offsite"] == offsite_alert
+    assert offsite_alert in report["alerts"]
+
+
+def test_run_crashed_offsite_check_does_not_break_alerting(alert_env, monkeypatch):
+    import scripts.alert_check as ac
+
+    _patch_alert_inputs(monkeypatch)
+
+    def boom(path, age):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(ac, "check_offsite_age", boom)
+
+    report = ac.run(dry_run=True)
+
+    assert report["backup_offsite"]["key"] == "backup_offsite"
+    assert report["backup_offsite"]["severity"] == "warning"
+    assert report["dry_run"] is True

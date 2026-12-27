@@ -759,6 +759,61 @@ def summarize(manifest: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _previous_offsite_state(latest_path: Path) -> dict[str, Any]:
+    """``offsite_state`` from the previous latest.json.
+
+    A missing, unreadable, non-JSON or older-format file yields no previous state
+    (an empty dict), never an error.
+    """
+    try:
+        payload = json.loads(latest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    state = payload.get("offsite_state") if isinstance(payload, dict) else None
+    return state if isinstance(state, dict) else {}
+
+
+def _is_iso_timestamp(value: object) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _carried_last_success(value: object) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    run_id = value.get("run_id")
+    finished_at = value.get("finished_at")
+    if isinstance(run_id, str) and isinstance(finished_at, str):
+        return {"run_id": run_id, "finished_at": finished_at}
+    return None
+
+
+def build_offsite_state(previous: dict[str, Any], enabled: bool, now_iso: str) -> dict[str, Any]:
+    """Offsite state for this run.
+
+    ``since`` is kept while offsite stays enabled, set to ``now_iso`` when it is
+    newly enabled, and null while disabled. ``last_success`` is always carried
+    forward; the caller updates it after a successful upload.
+    """
+    previous_since = previous.get("since")
+    if not enabled:
+        since = None
+    elif previous.get("enabled") is True and _is_iso_timestamp(previous_since):
+        since = previous_since
+    else:
+        since = now_iso
+    return {
+        "enabled": enabled,
+        "since": since,
+        "last_success": _carried_last_success(previous.get("last_success")),
+    }
+
+
 def run(config: BackupConfig) -> dict[str, Any]:
     started = utcnow()
     run_id = run_id_for(started)
@@ -787,6 +842,13 @@ def run(config: BackupConfig) -> dict[str, Any]:
         if status == "ok" and failures:
             status = "warn"
 
+        # Read the previous offsite state before the first latest.json write below.
+        offsite_state = build_offsite_state(
+            _previous_offsite_state(latest_path),
+            enabled=merged_env.get("R2_BACKUP_ENABLED", "").lower() == "true",
+            now_iso=iso(started),
+        )
+
         finished = utcnow()
         manifest: dict[str, Any] = {
             "schema": SCHEMA_VERSION,
@@ -804,6 +866,7 @@ def run(config: BackupConfig) -> dict[str, Any]:
             "files": files,
             "retention": {"deleted": [], "kept": {}, "errors": []},
             "offsite": {"status": "skipped", "reason": "not attempted", "objects": [], "bytes_uploaded": 0},
+            "offsite_state": offsite_state,
             "failures": failures,
         }
         # Write the manifest first so a crash mid-retention still leaves a
@@ -830,6 +893,8 @@ def run(config: BackupConfig) -> dict[str, Any]:
         if config.offsite and merged_env.get("R2_BACKUP_ENABLED", "").lower() == "true":
             offsite = run_offsite(config, manifest_path, manifest)
             manifest["offsite"] = offsite
+            if offsite["status"] == "ok" and manifest["status"] != "failed":
+                offsite_state["last_success"] = {"run_id": run_id, "finished_at": iso(utcnow())}
             if offsite["status"] == "failed":
                 manifest["status"] = "failed"
                 if not any(item.get("stage") == "offsite" for item in manifest["failures"]):

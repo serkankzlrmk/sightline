@@ -611,6 +611,8 @@ R2_BUCKET: str = os.getenv("R2_BUCKET", "")
 R2_ENDPOINT_URL: str = os.getenv("R2_ENDPOINT_URL", "")
 R2_BACKUP_PREFIX: str = os.getenv("R2_BACKUP_PREFIX", "sightline-backups")
 R2_BACKUP_RETENTION_DAYS: int = int(os.getenv("R2_BACKUP_RETENTION_DAYS", "30"))
+# Source-PDF archive to R2 is controlled separately from the backup flag.
+SOURCE_PDF_ARCHIVE_ENABLED: bool = os.getenv("SOURCE_PDF_ARCHIVE_ENABLED", "false").lower() == "true"
 
 # DESKTOP_MODE: bypass Firebase auth for local desktop use (loopback only).
 # When true, all requests get a mock admin user — no Firebase SA file needed.

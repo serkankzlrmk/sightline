@@ -194,8 +194,9 @@ deleting. WFP market prices have their own 365-day purge in
 `datasources/wfp_markets.py`.
 
 There is **no stored report body**. `chunks.content` is the only copy of the
-extracted text, and `reports.source_object_key` is NULL for every ingested row
-(ingest is in-memory; the source-PDF archive path is not in use). Chunks therefore
+extracted text. Ingest is in-memory; `reports.source_object_key` is set only when the
+optional source-PDF archive is on (`SOURCE_PDF_ARCHIVE_ENABLED`, default off), and
+nothing reads the archived files. Chunks therefore
 cannot be regenerated locally: a rebuild means re-fetching each report from
 ReliefWeb by `report_id` and re-running extraction. Treat `chunks` as the
 authoritative retrieval corpus, not as a rebuildable cache.
@@ -225,15 +226,16 @@ mode 600) and `manifest_<run_id>.json` per run (90 kept). Manifest schema
 (`schema: 1`): run `status` (`ok`/`warn`/`failed`), `run_id`, `started_at`/
 `finished_at`, `backup_dir`, `disk`, `stores`/`directories`/`files` (each with
 `artifact`, `status`, `required`, `bytes`, `sha256`, plus `integrity` and row
-`counts` for SQLite), `retention`, `offsite` and a `failures` list. Manifests
+`counts` for SQLite), `retention`, `offsite`, `offsite_state` and a `failures` list. Manifests
 contain paths and counts, never secret values. Retention: 14 newest artifacts per
 family, 90 manifests, DB artifacts gzipped after one day.
 
-When `R2_BACKUP_ENABLED=true` and `BACKUP_ENCRYPTION_KEY` is set, the same run
+When `R2_BACKUP_ENABLED=true` and `BACKUP_ENCRYPTION_KEY` is set, the nightly run
 GPG-encrypts the artifacts (AES256) and uploads them to
 `<R2_BACKUP_PREFIX>/<run_id>/…`; `offsite.status` records
 `ok`/`failed`/`skipped`/`not_configured` and `R2_BACKUP_RETENTION_DAYS` (default
-30) governs pruning (`backup_offsite.py --prune`). Backups contain secrets and
+30) governs pruning, which follows each complete nightly upload. Backups taken
+before a deploy stay local; `offsite_state.last_success` names the newest offsite copy. Backups contain secrets and
 PII, so the backup directory is root-only and offsite objects are encrypted.
 
 ### Derived and disposable data

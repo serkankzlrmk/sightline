@@ -44,11 +44,11 @@ logger = logging.getLogger(__name__)
 
 def _archive_pdf_to_r2(report_id: int, pdf_bytes: bytes) -> str | None:
     """Archive a source PDF off-server without making R2 part of live ingest."""
-    if not config.R2_BACKUP_ENABLED:
+    if not config.SOURCE_PDF_ARCHIVE_ENABLED:
         return None
     required = (config.R2_ACCESS_KEY_ID, config.R2_SECRET_ACCESS_KEY, config.R2_BUCKET, config.R2_ENDPOINT_URL)
     if not all(required):
-        logger.warning("R2 backup enabled but credentials are incomplete; continuing without archive")
+        logger.warning("Source PDF archive enabled but R2 credentials are incomplete; continuing without archive")
         return None
     try:
         import boto3

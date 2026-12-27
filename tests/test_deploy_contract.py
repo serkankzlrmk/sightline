@@ -226,7 +226,7 @@ def test_pre_deploy_backup_gate_runs_before_anything_is_replaced():
         "the backup gate must run as root with RELEASE_SHA for manifest provenance"
     )
     gate = re.compile(
-        rf"if\s+!\s+sudo\s+env\s+RELEASE_SHA=[^;]*?\s+bash\s+{re.escape(HOST_DEPLOY_DIR)}/backup\.sh\s*;\s*then\s*\n"
+        rf"if\s+!\s+sudo\s+env\s+RELEASE_SHA=[^;]*?\s+bash\s+{re.escape(HOST_DEPLOY_DIR)}/backup\.sh\s+--no-offsite\s*;\s*then\s*\n"
         r"(?:\s*echo\s+\"[^\n]*\"\s*\n)+\s*exit\s+1\s*\n\s*fi"
     )
     match = gate.search(text)
