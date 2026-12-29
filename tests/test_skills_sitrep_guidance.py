@@ -93,6 +93,22 @@ def test_skill_outside_context_guidance():
         assert phrase in guidance, phrase
 
 
+def test_evidence_coverage_is_explained_to_the_writing_model():
+    for label, text in (("draft prompt", prompts._SITREP_PROMPT), ("skill", _skill())):
+        assert "evidence_coverage" in text, label
+        assert "not severity" in text, label
+        assert "evidence is limited" in " ".join(text.split()), label
+
+
+def test_bundle_doc_names_every_evidence_coverage_column():
+    from sightline_read.evidence_coverage import evidence_coverage
+
+    doc = _read("docs/MCP_SITREP_BUNDLE.md")
+    row = evidence_coverage(None, countries=[], country_name="", figure_dates=None, now=TODAY)[0]
+    for column in row.keys() - {"topic"}:
+        assert f"`{column}`" in doc, column
+
+
 def test_client_docs_teach_the_gate_in_short_form():
     gemini = _read("GEMINI.md")
     bundle_doc = _read("docs/MCP_SITREP_BUNDLE.md")

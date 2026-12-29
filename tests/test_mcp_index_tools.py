@@ -2153,3 +2153,113 @@ def test_funding_tool_carries_the_donor_block_and_hides_the_donor_point(app_with
         assert indicators.FTS_DONOR_INDICATOR not in raw
     finally:
         indicators.configure("")
+
+
+# ── Evidence coverage rows in build_sitrep_bundle ─────────────────────────
+
+
+@pytest.fixture()
+def isolated_indicator_store(tmp_path):
+    from datasources import indicators as ind_store
+
+    ind_store.configure(str(tmp_path / "indicators_coverage.db"))
+    yield
+    ind_store.configure("")
+
+
+def test_build_sitrep_bundle_places_ten_evidence_coverage_rows_after_gaps(
+    app_with_sudan_corpus, isolated_indicator_store
+):
+    from sightline_read import evidence_coverage
+
+    bundle = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})["data"][0]
+    rows = bundle["evidence_coverage"]
+    assert [row["topic"] for row in rows] == [topic.key for topic in evidence_coverage.EVIDENCE_TOPICS]
+    assert len(rows) == 10
+    keys = list(bundle)
+    assert keys.index("evidence_coverage") == keys.index("coverage_gaps") + 1
+    assert keys.index("evidence_coverage") < keys.index("evidence")
+
+
+def test_build_sitrep_bundle_unresolved_country_rates_every_topic_unknown(app_with_corpus, isolated_indicator_store):
+    bundle = _call(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "QQQ"})["data"][0]
+    assert bundle["evidence_coverage"]
+    assert all(row["status"] == "unknown" for row in bundle["evidence_coverage"])
+    steps = {step["step"]: step for step in bundle["pipeline"]}
+    assert steps["rate evidence coverage"]["detail"] == "coverage could not be checked for 10 of 10 topics"
+
+
+def test_build_sitrep_bundle_instructions_describe_evidence_coverage(app_with_sudan_corpus, isolated_indicator_store):
+    bundle = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})["data"][0]
+    sentence = (
+        "evidence_coverage rates the evidence held per topic before writing, by fixed rules; it is not a severity "
+        "rating. Where status is weak or none, say in that section that Sightline's evidence is limited; where it "
+        "is unknown, say coverage could not be checked. Describe this in words: do not quote the table's counts. "
+    )
+    text = bundle["instructions"]
+    assert sentence in text
+    assert text.index("coverage_gaps lists") < text.index(sentence) < text.index("external_context describes")
+
+
+def test_build_sitrep_bundle_loads_reports_once(app_with_sudan_corpus, isolated_indicator_store, monkeypatch):
+    from sightline_read import external_context
+
+    real_load = external_context.load_reports
+    calls = []
+
+    def counting_load(countries, conn=None):
+        calls.append(list(countries))
+        return real_load(countries, conn)
+
+    monkeypatch.setattr(external_context, "load_reports", counting_load)
+    _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})
+    assert len(calls) == 1
+
+
+def test_build_sitrep_bundle_rate_step_detail_counts_weak_or_none_topics(
+    app_with_sudan_corpus, isolated_indicator_store
+):
+    bundle = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})["data"][0]
+    steps = {s["step"]: s for s in bundle["pipeline"]}
+    weak = sum(1 for row in bundle["evidence_coverage"] if row["status"] in ("weak", "none"))
+    assert steps["rate evidence coverage"]["detail"] == f"{weak} of 10 topics weak or none"
+
+
+def test_build_sitrep_bundle_rate_step_says_when_official_figures_are_unavailable(
+    app_with_sudan_corpus, isolated_indicator_store, monkeypatch
+):
+    from sightline_read import indicators as read_indicators
+
+    monkeypatch.setattr(read_indicators, "newest_core_dates", lambda country_iso3, names: None)
+    bundle = _call(app_with_sudan_corpus, "build_sitrep_bundle", {"country_iso3": "SDN"})["data"][0]
+    steps = {s["step"]: s for s in bundle["pipeline"]}
+    assert steps["rate evidence coverage"]["detail"].endswith("topics weak or none; official figures unavailable")
+    assert all(row["official_figures"] is None for row in bundle["evidence_coverage"])
+
+
+def test_build_sitrep_bundle_evidence_coverage_survives_fit_with_long_sections(
+    app_with_corpus, isolated_indicator_store, monkeypatch
+):
+    from sightline_read import sitrep_bundle
+
+    def heavy_section(topic, *, focus, countries, now):
+        return [
+            {
+                "title": f"{topic} report {n} " + "t" * 230,
+                "url": f"https://example.org/{topic[-2:]}/{n}",
+                "date": "2026-12-01",
+                "source": "ReliefWeb",
+                "snippet": "s" * 400,
+                "report_id": n,
+                "chunk_id": n,
+            }
+            for n in range(5)
+        ]
+
+    monkeypatch.setattr(sitrep_bundle, "gather_section", heavy_section)
+    sections = "; ".join(f"section {n:02d} " + "word " * 19 for n in range(12))
+    text = _raw(app_with_corpus, "build_sitrep_bundle", {"country_iso3": "SDN", "sections": sections})
+    assert len(text) <= 24_000
+    bundle = json.loads(text)["data"][0]
+    assert len(bundle["evidence_coverage"]) == 10
+    assert bundle["omitted"]["evidence_passages"] > 0

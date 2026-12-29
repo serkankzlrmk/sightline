@@ -10,10 +10,12 @@ it never writes text that tells the reader what to do.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import sqlite3
 from dataclasses import dataclass
-from typing import Any
+from functools import lru_cache
+from typing import Any, NamedTuple
 
 from sightline_read import corpus
 
@@ -116,6 +118,7 @@ TOPICS: tuple[TopicRule, ...] = (
 LATEST_RULE = TopicRule("last_72_hours", (), (), "latest news humanitarian")
 
 
+@lru_cache(maxsize=32)
 def _title_pattern(rule: TopicRule) -> re.Pattern[str] | None:
     if not rule.title_terms:
         return None
@@ -138,10 +141,30 @@ def _day(raw: Any) -> dt.date | None:
         return None
 
 
-def _load_reports(
-    countries: list[str], conn: sqlite3.Connection | None
-) -> list[tuple[str, str, dt.date | None]] | None:
-    """(title, source, day) for every report of the country, newest first.
+class Report(NamedTuple):
+    title: str
+    source: str
+    day: dt.date | None
+    countries: tuple[str, ...]
+    themes: tuple[str, ...]
+
+
+def _str_tuple(raw: Any) -> tuple[str, ...]:
+    """A JSON list column as strings; () when empty, malformed or not a list."""
+    try:
+        values = json.loads(raw) if raw else []
+    except (ValueError, TypeError):
+        return ()
+    if not isinstance(values, list):
+        return ()
+    return tuple(value for value in values if isinstance(value, str))
+
+
+_UNSET: Any = object()
+
+
+def load_reports(countries: list[str], conn: sqlite3.Connection | None) -> list[Report] | None:
+    """Every report of the country, newest first.
 
     Returns None when the corpus cannot be read. Closes only the connection it opened.
     """
@@ -156,10 +179,12 @@ def _load_reports(
             # No country means no reports, never every report.
             where, params = "WHERE 0", []
         rows = conn.execute(
-            f"SELECT r.title, r.source, r.date FROM reports r {where} ORDER BY r.date DESC",
+            f"SELECT r.title, r.source, r.date, r.countries, r.themes FROM reports r {where} ORDER BY r.date DESC",
             params,
         ).fetchall()
-        return [(row[0] or "", row[1] or "", _day(row[2])) for row in rows]
+        return [
+            Report(row[0] or "", row[1] or "", _day(row[2]), _str_tuple(row[3]), _str_tuple(row[4])) for row in rows
+        ]
     except sqlite3.Error:
         return None
     finally:
@@ -196,30 +221,33 @@ def coverage_gaps(
     now: dt.date | dt.datetime,
     empty_sections: tuple[str, ...] | list[str] = (),
     conn: sqlite3.Connection | None = None,
+    reports: list[Report] | None | Any = _UNSET,
 ) -> list[dict[str, Any]]:
     """Topics the local corpus covers poorly for one country.
 
     `countries` are names or ISO codes (see corpus._country_clause); `country_name`
-    is the display name, or "" when it could not be resolved. Never raises for a
-    missing or unreadable corpus: every topic then reports `corpus_unavailable`.
+    is the display name, or "" when it could not be resolved. Pass `reports` from
+    load_reports to skip the read; None means the corpus was unreadable. Never raises
+    for a missing or unreadable corpus: every topic then reports `corpus_unavailable`.
     """
     today = now.date() if isinstance(now, dt.datetime) else now
     label = country_name or (countries[0] if countries else "")
     rules = (*TOPICS, LATEST_RULE)
     gaps: list[dict[str, Any]] = []
 
-    reports = _load_reports(list(countries), conn)
+    if reports is _UNSET:
+        reports = load_reports(list(countries), conn)
     if reports is None or (not reports and not country_name):
         reason = "corpus_unavailable" if reports is None else "country_name_unresolved"
         for rule in rules:
             gaps.append(_gap(rule.key, reason, None if reports is None else 0, None, label, rule.query, today))
     else:
         for rule in TOPICS:
-            matching = [r for r in reports if _matches(rule, r[0], r[1])]
+            matching = [r for r in reports if _matches(rule, r.title, r.source)]
             if not matching:
                 gaps.append(_gap(rule.key, "no_indexed_source", 0, None, label, rule.query, today))
                 continue
-            dated = [day for _, _, day in matching if day is not None]
+            dated = [r.day for r in matching if r.day is not None]
             newest = max(dated) if dated else None
             if newest is not None and (today - newest).days > STALE_DAYS:
                 gaps.append(_gap(rule.key, "stale", len(matching), newest, label, rule.query, today))
@@ -228,7 +256,7 @@ def coverage_gaps(
             if recent < THIN_REPORTS:
                 gaps.append(_gap(rule.key, "thin_coverage", len(matching), newest, label, rule.query, today))
 
-        dated_all = [day for _, _, day in reports if day is not None]
+        dated_all = [r.day for r in reports if r.day is not None]
         newest_any = max(dated_all) if dated_all else None
         if not reports:
             gaps.append(_gap(LATEST_RULE.key, "no_indexed_source", 0, None, label, LATEST_RULE.query, today))

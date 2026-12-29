@@ -28,7 +28,16 @@ from mcp_server.identity import context_identity as resolve_identity
 from mcp_server.settings import Settings
 from mcp_server.tools._params import describe_params
 from sightline_read import briefs as brief_mod
-from sightline_read import corpus, external_context, indicators, reports, response, sitrep_bundle, tables
+from sightline_read import (
+    corpus,
+    evidence_coverage,
+    external_context,
+    indicators,
+    reports,
+    response,
+    sitrep_bundle,
+    tables,
+)
 from sightline_read import verify as verify_mod
 
 TierName = Literal["tier_1_core", "tier_2_context", "tier_3_telemetry"]
@@ -760,12 +769,39 @@ def register(app, settings: Settings) -> None:
 
             evidence = step("retrieve section evidence", gather_evidence)
 
-            def check_gaps() -> list:
+            def check_gaps() -> tuple:
                 empty = [topic for topic in topics if not evidence[topic]]
-                gaps = external_context.coverage_gaps(countries, country_name=name, now=now, empty_sections=empty)
-                return gaps, f"{len(gaps)} topics with gaps"
+                # One read of the corpus serves both the gap check and the evidence rating.
+                corpus_reports = external_context.load_reports(countries, None)
+                gaps = external_context.coverage_gaps(
+                    countries, country_name=name, now=now, empty_sections=empty, reports=corpus_reports
+                )
+                return (gaps, corpus_reports), f"{len(gaps)} topics with gaps"
 
-            gaps = step("check coverage gaps", check_gaps)
+            gaps, corpus_reports = step("check coverage gaps", check_gaps)
+
+            def rate_evidence() -> list:
+                from sightline_read import indicators as _ind
+
+                names = sorted({figure for topic in evidence_coverage.EVIDENCE_TOPICS for figure in topic.figures})
+                figure_dates = _ind.newest_core_dates(iso, names)
+                rows = evidence_coverage.evidence_coverage(
+                    corpus_reports,
+                    countries=countries,
+                    country_name=name,
+                    figure_dates=figure_dates,
+                    now=now,
+                )
+                weak = sum(1 for row in rows if row["status"] in ("weak", "none"))
+                unknown = sum(1 for row in rows if row["status"] == "unknown")
+                detail = f"{weak} of {len(rows)} topics weak or none"
+                if unknown:
+                    detail = f"coverage could not be checked for {unknown} of {len(rows)} topics"
+                if figure_dates is None:
+                    detail += "; official figures unavailable"
+                return rows, detail
+
+            coverage_rows = step("rate evidence coverage", rate_evidence)
 
             def gather_indicators() -> dict:
                 from sightline_read import indicators as _ind
@@ -803,7 +839,11 @@ def register(app, settings: Settings) -> None:
                 "A passage with "
                 "primary_country comes from a report that also covers other countries: check that it is "
                 "about this country before using it. coverage_gaps lists "
-                "topics Sightline covers poorly for this country. external_context describes a separate "
+                "topics Sightline covers poorly for this country. "
+                "evidence_coverage rates the evidence held per topic before writing, by fixed rules; it is not a severity "
+                "rating. Where status is weak or none, say in that section that Sightline's evidence is limited; where it "
+                "is unknown, say coverage could not be checked. Describe this in words: do not quote the table's counts. "
+                "external_context describes a separate "
                 "section for anything taken from outside Sightline: keep it apart from the other sections, "
                 "under its title and notice. The section is always required, even when nothing was searched; "
                 "leave its status as not_searched when no search was made. "
@@ -821,6 +861,7 @@ def register(app, settings: Settings) -> None:
                 "focus": focus_text,
                 "pipeline": pipeline,
                 "coverage_gaps": gaps,
+                "evidence_coverage": coverage_rows,
                 "external_context": external_context.build_slot(gaps),
                 "evidence": evidence,
                 "indicators": [sitrep_bundle.compact_indicator(row) for row in indicator_data.get("points", [])],

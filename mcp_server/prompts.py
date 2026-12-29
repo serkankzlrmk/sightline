@@ -20,14 +20,18 @@ _SITREP_PROMPT = """You are drafting a humanitarian situation report (SITREP) fo
 
 Follow this workflow with the Sightline tools (read-only; Sightline never writes):
 1. `build_sitrep_bundle` for {country_iso3} — one call returns the pipeline steps, cited
-   section evidence (URLs), tiered indicator rows, coverage_gaps, the SITREP format guide and the
+   section evidence (URLs), tiered indicator rows, coverage_gaps, evidence_coverage (how much
+   evidence Sightline holds per topic), the SITREP format guide and the
    citation contract. The bundle is capped at one per day on the free tier.
 2. Read the bundle and tell the user what each pipeline step produced (evidence counts,
    indicator rows) — the steps are visible by design.
 3. If a section is empty in the bundle, run `search_evidence` yourself for that angle and
    cite what you find. You may also call `list_reports`, `get_report`, `get_report_passages`, `browse_corpus`,
    `list_indicators` and `get_country_brief` as much as needed — reading is generous.
-4. Only if indexed evidence is genuinely missing: say so explicitly; do not invent data.
+4. Only if indexed evidence is genuinely missing: say so explicitly; do not invent data. Where
+   evidence_coverage rates a topic weak or none, say in that section that Sightline's evidence is
+   limited; where it is unknown, say coverage could not be checked. It rates evidence, not severity:
+   describe it in words and do not quote its counts.
 5. Outside context: the section is always required, even when nothing was searched. If the user has
    not restricted sources and web search is available, search only for the topics in coverage_gaps.
    Open each page before you cite it, and prefer primary sources over news reports. Put web findings

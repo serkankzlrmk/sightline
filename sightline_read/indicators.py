@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -825,3 +826,31 @@ def country_layer_summary(
         "no_observation_note": _NO_OBS_NOTE,
         "tier_note": _TIER_NOTE,
     }
+
+
+def newest_core_dates(country_iso3: str, names: tuple[str, ...] | list[str]) -> list[tuple[str, str, str]] | None:
+    """(indicator, source, newest as_of_date) for tier-1 values of one country.
+
+    Only `tier_1_core` rows with a value count. None when the indicator store
+    cannot be read.
+    """
+    if not names:
+        return []
+    from datasources import indicators as store
+
+    marks = ",".join("?" for _ in names)
+    conn = None
+    try:
+        conn = store.connect()
+        rows = conn.execute(
+            "SELECT indicator, source, MAX(as_of_date) FROM indicator_points "
+            "WHERE country_iso3 = ? AND source_tier = 'tier_1_core' AND value IS NOT NULL "
+            f"AND indicator IN ({marks}) GROUP BY indicator, source",
+            (country_iso3, *names),
+        ).fetchall()
+        return [(row[0], row[1], row[2]) for row in rows]
+    except (sqlite3.Error, OSError):
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
