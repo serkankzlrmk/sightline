@@ -1264,3 +1264,32 @@ def test_url_in_corpus_without_corpus_is_unknown(tmp_path):
         assert verify.url_in_corpus("https://example.org/x") is None
     finally:
         corpus.configure("")
+
+
+# ── Claim session: one connection and one budget shared by several checks ──
+
+
+def test_claim_session_shares_the_scan_budget_across_checks(scan_db, monkeypatch):
+    monkeypatch.setattr(verify, "MAX_SCAN_CHUNKS_PER_CALL", 2)
+    with verify.claim_session() as session:
+        assert session.available is True
+        first = session.check(0, {"text": "Relief kits reached 5,000 households.", "url": "https://rw.test/21"})
+        second = session.check(1, {"text": "Shelters reached 7,000 families.", "url": "https://rw.test/22"})
+        third = session.check(2, {"text": "Figure 7,007 people in district 7.", "url": "https://reliefweb.int/node/20"})
+    assert first["status"] == "supported"
+    assert "scan_truncated" not in first["citation"]
+    assert second["status"] == "supported"
+    assert "scan_truncated" not in second["citation"]
+    assert third["citation"]["scan_truncated"] is True
+
+
+def test_claim_session_without_corpus_is_unavailable(tmp_path):
+    corpus.configure(str(tmp_path / "missing.db"))
+    try:
+        with verify.claim_session() as session:
+            assert session.available is False
+            item = session.check(0, {"text": "Coverage was 8%.", "chunk_id": 1})
+    finally:
+        corpus.configure("")
+    assert item["status"] == "citation_not_found"
+    assert item["reason"] == "corpus unavailable"

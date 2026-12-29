@@ -63,7 +63,10 @@ Then write the report using the Sightline SITREP format:
 7. Last, run `score_sitrep_draft` on the final draft with sources_json holding the URLs you used
    (item n of the list is [n]),
    and fix every problem it reports (uncited sentences, Key Figures citing sources outside Sightline,
-   and any outside-context item it flags) before you deliver the report.
+   and any outside-context item it flags) before you deliver the report. Its figure_check counts, per
+   section, the figures found in the source they cite: correct the ones listed as conflicting, not_found
+   or uncited. not_checked means unknown, not wrong: do not delete a figure only for that. Do not quote
+   these counts in the report.
 
 Use the resource `sightline://guides/sitrep-format` for the exact format and the
 SMART rubric only if you also propose indicators.

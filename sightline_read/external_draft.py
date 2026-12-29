@@ -622,6 +622,28 @@ def _cap(failures: list[dict[str, str]], rule: str, messages: list[str]) -> None
         failures.append(_fail(rule, f"{extra} more item(s) with the same problem not listed."))
 
 
+def citation_lookup(
+    sections: list[Section], sources: dict[str, str] | None, items: list[_Item]
+) -> Callable[[str], str | None]:
+    """The [n] resolver for a draft: the draft's Sources list, then the external items, then `sources`."""
+    draft_sources = _draft_sources(sections)
+    caller = _caller_sources(sources)
+    defined: dict[str, str] = {}
+    for item in items:
+        if item.url:
+            for number in item.markers:
+                defined.setdefault(number, item.url)
+
+    def lookup(number: str) -> str | None:
+        for mapping in (draft_sources, defined, caller):
+            url = mapping.get(number)
+            if url:
+                return url
+        return None
+
+    return lookup
+
+
 def check_draft(
     text: str,
     *,
@@ -640,8 +662,6 @@ def check_draft(
     `is_outside(url)` returns True for a source outside Sightline, False for one inside, None when unknown.
     """
     sections = split_draft(text)
-    draft_sources = _draft_sources(sections)
-    caller = _caller_sources(sources)
     failures: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
 
@@ -662,18 +682,7 @@ def check_draft(
             failures.append(_fail("notice_missing", f'The section must contain the notice: "{SECTION_NOTICE}"'))
         status, items = _read_external(body, today)
 
-    defined: dict[str, str] = {}
-    for item in items:
-        if item.url:
-            for number in item.markers:
-                defined.setdefault(number, item.url)
-
-    def lookup(number: str) -> str | None:
-        for mapping in (draft_sources, defined, caller):
-            url = mapping.get(number)
-            if url:
-                return url
-        return None
+    lookup = citation_lookup(sections, sources, items)
 
     if external:
         if status is None:

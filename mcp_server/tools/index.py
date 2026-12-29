@@ -852,7 +852,8 @@ def register(app, settings: Settings) -> None:
                 "reports. Put web findings only in that section, never in Key Figures; never overwrite a Sightline "
                 "figure with a web figure (show both, with dates, when they differ); attribute claims made by "
                 "conflict parties. Last, call score_sitrep_draft with the draft and sources_json (the URLs used; "
-                "item n of the list is [n]) and fix what it reports."
+                "item n of the list is [n]) and fix what it reports, including the figures its figure_check lists as "
+                "conflicting, not_found or uncited (not_checked means unknown, not wrong)."
             )
 
             payload = {

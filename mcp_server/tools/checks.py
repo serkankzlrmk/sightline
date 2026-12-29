@@ -19,7 +19,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import Context
 from mcp.types import ToolAnnotations
@@ -28,8 +27,9 @@ from mcp_server import audit, quota
 from mcp_server.identity import context_identity
 from mcp_server.settings import Settings
 from mcp_server.tools._params import describe_params
-from sightline_read import verify
+from sightline_read import figure_check, verify
 from sightline_read.external_draft import check_draft, strip_external
+from sightline_read.indicator_match import _same_source, _url_key
 
 logger = logging.getLogger(__name__)
 
@@ -320,25 +320,6 @@ def _registry_urls() -> list[str]:
     return [url for spec in registry.all_sources() for url in (spec.citation_url, spec.docs_url) if url]
 
 
-def _url_key(url: str) -> tuple[str, str, str] | None:
-    """(host without www., path without trailing slash, query) of a URL; None when it has no host."""
-    try:
-        parts = urlsplit(url.strip())
-        host = (parts.hostname or "").lower()
-    except ValueError:
-        return None
-    if not host:
-        return None
-    if host.startswith("www."):
-        host = host[4:]
-    return host, parts.path.rstrip("/"), parts.query
-
-
-def _same_source(draft: tuple[str, str, str], stored: tuple[str, str, str]) -> bool:
-    # A stored query string is significant; a stored URL without one matches any query.
-    return draft[0] == stored[0] and draft[1] == stored[1] and (not stored[2] or stored[2] == draft[2])
-
-
 def make_outside_checker(known_urls: list[str], *, complete: bool = True) -> Callable[[str], bool | None]:
     """is_outside for check_draft: True for a source outside Sightline, False inside, None when unknown.
 
@@ -428,8 +409,9 @@ def register(app, settings: Settings) -> None:
             "(>=70, citations >=80 and a valid 'Context from outside Sightline' section). Pass sources_json with the URLs you used so the citation "
             "checks can verify them; item n of the list is [n]. Use this for the final quality gate on a finished draft; "
             "for a quick citations-only pass while drafting, use check_sitrep_citations. "
-            "The tool returns advice only; it does not change any data. It does not check that a cited "
-            "source contains the figure; use verify_claims for that."
+            "figure_check counts, per section, the figures found in the source they cite; it does not affect the "
+            "score, and verify_claims shows the excerpt behind a figure. "
+            "The tool returns advice only; it does not change any data."
         ),
     )
     @describe_params
@@ -470,14 +452,11 @@ def register(app, settings: Settings) -> None:
             report = evaluate(artifact)
             audit = citation_audit(body)
             indicator_urls = _indicator_source_urls()
-            external = check_draft(
-                text,
-                sources=numbered,
-                is_outside=make_outside_checker(
-                    (indicator_urls or []) + _registry_urls(), complete=indicator_urls is not None
-                ),
-                today=datetime.now(UTC).date(),
+            is_outside = make_outside_checker(
+                (indicator_urls or []) + _registry_urls(), complete=indicator_urls is not None
             )
+            today = datetime.now(UTC).date()
+            external = check_draft(text, sources=numbered, is_outside=is_outside, today=today)
             harness_score = round(float(report.score), 1)
             citation_score = float(audit["score"])
             final = round(0.5 * harness_score + 0.5 * citation_score, 1)
@@ -495,6 +474,11 @@ def register(app, settings: Settings) -> None:
                 )
             except Exception as exc:  # noqa: BLE001 — scoring must not fail on logging
                 logger.warning("quality score not stored: %s", exc)
+            try:
+                figures = figure_check.check_figures(text, sources=numbered, is_outside=is_outside, today=today)
+            except Exception as exc:  # noqa: BLE001 — advice must not break the score
+                logger.warning("figure check failed: %s", type(exc).__name__)
+                figures = {"status": "unavailable"}
             return json.dumps(
                 {
                     "ok": True,
@@ -508,6 +492,7 @@ def register(app, settings: Settings) -> None:
                     "numeric_sentences": audit["numeric_sentences"],
                     "structure": report.as_dict(),
                     "external_context": external,
+                    "figure_check": figures,
                     "note": "Deterministic scoring of the submitted text; advice only.",
                 },
                 ensure_ascii=False,

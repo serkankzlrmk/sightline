@@ -1460,6 +1460,36 @@ def test_gate_missing_section_fails_and_names_the_title(app_with_corpus, quality
         assert key in payload
 
 
+def test_gate_reports_figures_found_in_their_source(app_with_corpus, quality_tmp, indicator_tmp):
+    payload = _score(app_with_corpus, GATE_BODY, REL_SOURCES)
+    check = payload["figure_check"]
+    assert check["status"] == "ok"
+    assert check["totals"]["figures"] == sum(row["figures"] for row in check["sections"]) > 0
+
+
+def test_gate_figure_check_failure_changes_nothing_else(
+    app_with_corpus, quality_tmp, indicator_tmp, monkeypatch, caplog
+):
+    from mcp_server import quality_log
+    from mcp_server.tools import checks
+
+    recorded = []
+    monkeypatch.setattr(quality_log, "record", lambda **kwargs: recorded.append(kwargs))
+    before = _score(app_with_corpus, GATE_BODY, REL_SOURCES)
+
+    def broken(text, **_kwargs):
+        raise RuntimeError(text)
+
+    monkeypatch.setattr(checks.figure_check, "check_figures", broken)
+    after = _score(app_with_corpus, GATE_BODY, REL_SOURCES)
+    assert after.pop("figure_check") == {"status": "unavailable"}
+    before.pop("figure_check")
+    assert after == before
+    assert recorded[0] == recorded[1]
+    assert "figure check failed: RuntimeError" in caplog.text
+    assert GATE_BODY[:40] not in caplog.text
+
+
 def test_gate_not_searched_section_passes(app_with_corpus, quality_tmp):
     payload = _score(app_with_corpus, GATE_BODY + "\n" + EXTERNAL_OK, REL_SOURCES)
     assert payload["external_context"]["passed"] is True, payload["external_context"]
