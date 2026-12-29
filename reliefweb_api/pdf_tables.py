@@ -64,6 +64,7 @@ _YEAR = re.compile(r"^(?:19|20)\d\d$")
 _ICON = re.compile(r"[\ue000-\uf8ff]")  # private-use glyphs: icon fonts
 _HEADER_WORD = re.compile(r"(?!(?:to|and|or|à|et|a|y)\b)[^\W\d_]+")
 _CAPTION = re.compile(r"(?:table|tableau|tabla|cuadro|figure|figura|graphique|gráfico)\s*\d", re.IGNORECASE)
+_RANGE = re.compile(r"^\d+\s*(?:[-–]\s*\d+|\+)$")
 _SHARE = re.compile(r"^(?:\(.*\)|[\d.,]+\s*%)$")
 _CONTENTS = re.compile(r"\b(?:contents|sommaire|table des matières|contenido|índice)\b", re.IGNORECASE)
 _UNREADABLE = "\ufffd"
@@ -1033,7 +1034,10 @@ def _rows_above(grid: list[list[_Box | None]], first: int, columns: list[int]) -
         others = [b for b in (grid[r][c] for c in columns[1:]) if b and b.text and b is not label]
         if named and not others and label is not above:
             start = start or r
-        elif start or (named and label is not above and above and above.text):
+            continue
+        upper = [grid[r - 1][c] for c in columns[1:]]
+        merged = any(a and a.text and a is b for a, b in zip(upper, upper[1:], strict=False))
+        if start or (named and label is not above and (not merged or (above and above.text))):
             raise _Reject("text rows above the numbers")
     head = list(range(start or first))
     for r in head[:-1]:
@@ -1069,6 +1073,12 @@ def _box_value(box: _Box) -> str:
     if not words and not numbers and box.text not in _NO_VALUE and re.search(r"\d\s+\d", box.text):
         raise _Reject("several values in a cell")
     return box.text
+
+
+def _names_columns(texts: list[str]) -> bool:
+    """Whether the filled cells of number columns are years or ranges, as in a second header."""
+    texts = [text for text in texts if text and text not in _NO_VALUE]
+    return bool(texts) and (all(_YEAR.match(text) for text in texts) or any(_RANGE.match(text) for text in texts))
 
 
 def _check_row(row: list[_Box | None], numeric: list[int]) -> None:
@@ -1114,7 +1124,8 @@ def _check_column(boxes: list[_Box | None]) -> None:
 
 def _may_be_labels(texts: list[str]) -> bool:
     """Whether a text column between numbers could name the rows of a second table."""
-    return len(set(texts)) == len(texts) and all(_HEADER_WORD.search(text) for text in texts)
+    texts = [text for text in texts if text and text not in _NO_VALUE]
+    return bool(texts) and len(set(texts)) == len(texts) and all(_HEADER_WORD.search(text) for text in texts)
 
 
 def _check_phrases(boxes: list[_Box]) -> None:
@@ -1171,6 +1182,8 @@ def _read_boxes(
                 title = title or above.text
             elif j in numeric and _is_plain_number(above):
                 raise _Reject("numbers in the header")
+            elif j in numeric and above.text in _NO_VALUE:
+                raise _Reject("text rows above the numbers")
             else:
                 parts.append(above.text)
         header.append(parts)
@@ -1219,7 +1232,8 @@ def _read_boxes(
     for r in range(start, len(grid)):
         row = boxes(r)
         found = _distinct(row)
-        if len(found) == 1 and any(len(line.cells) > 1 for line in found[0].lines):
+        spread = len(found) == 1 and any(len(line.cells) > 1 for line in found[0].lines)
+        if spread or _names_columns([row[j].text if row[j] else "" for j in numeric]):
             raise _Reject("second header")
         if (
             r < data[-1]
@@ -1273,6 +1287,9 @@ def _read_boxes(
         near = [c for c in lines[i].cells if _overlap(c.x0, c.x1, x0, x1) > 0]
         pitch = (bottom - grid[data[0]][columns[0]].top) / (len(grid) - data[0])
         if top - lines[i].bottom < max(2.2 * near[0].size, pitch):
+            if len(near) == 1:
+                if not _CAPTION.match(_title(lines, i, near[0])):
+                    _check_title(near[0], [[b.x0, b.x1] for b in _distinct(boxes(data[0]))])
             if len(near) == 1 or _CAPTION.match(near[0].text):
                 title = title or (_title(lines, i, near[0]) if len(near) == 1 else " ".join(c.text for c in near))
             else:
@@ -1319,7 +1336,7 @@ def _facts(table: PdfTable) -> Counter:
     """(row label, column header, value) of every number, without spaces and signs in the names."""
 
     def name(text: str) -> str:
-        return re.sub(r"\W", "", text)
+        return re.sub(r"[^\w<>≤≥+%-]", "", text)
 
     return Counter(
         (name(row[0]), name(header), value)

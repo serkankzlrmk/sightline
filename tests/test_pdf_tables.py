@@ -906,6 +906,40 @@ def test_second_header_inside_a_drawn_table_is_not_a_row(header):
     assert all("Aden" not in [row[0] for row in table.rows] for table in result.tables)
 
 
+@pytest.mark.parametrize(
+    "header",
+    [["District", "2025", "Trend", "2026"], ["District", "<5", "5-17", "18+"], ["District", "5 - 9", "", "10+"]],
+)
+def test_second_header_of_years_or_ages_is_not_a_row(header):
+    result = extract_tables(_pdf(lambda c: _cells(c, [*TEXT_BETWEEN, header, *OTHER_TABLE])))
+    assert all("Aden" not in [row[0] for row in table.rows] for table in result.tables)
+
+
+@pytest.mark.parametrize("values", [["-", "-", "-"], ["TBD", "new", "planned"]])
+def test_first_row_below_an_empty_corner_is_not_part_of_the_header(values):
+    rows = [["", *TEXT_BETWEEN[0][1:]], ["Shelter", *values], *TEXT_BETWEEN[1:]]
+    _assert_refused(_pdf(lambda c: _cells(c, rows)), "text rows above the numbers")
+
+
+@pytest.mark.parametrize("rest", ["", "-"])
+def test_two_drawn_lists_of_different_length_are_refused(rest):
+    rows = [
+        ["Origin", "IDPs", "Destination", "Arrivals"],
+        ["Aden", "51", "Marib", "95"],
+        ["Taiz", "42", "Hajjah", "80"],
+    ]
+    rows += [["Ibb", "33", "Dhamar", "12"], ["Lahj", "21", rest, rest]]
+    _assert_refused(_pdf(lambda c: _cells(c, rows)), "text column between values")
+
+
+def test_group_header_above_the_drawn_cells_is_refused():
+    def draw(c):
+        _text(c, 275, 124, "Reached in 2026")
+        _cells(c, TEXT_BETWEEN)
+
+    _assert_refused(_pdf(draw), "unclear group header")
+
+
 def test_second_header_in_one_wide_cell_keeps_both_tables():
     def draw(c):
         _cells(c, PLAIN[:4])
