@@ -387,10 +387,10 @@ def test_running_text_is_not_a_table():
 def test_failing_page_is_skipped(monkeypatch):
     read_page = pdf_tables.read_page
 
-    def fail_on_first(page, number):
+    def fail_on_first(page, number, *rest):
         if number == 1:
             raise ValueError("malformed")
-        return read_page(page, number)
+        return read_page(page, number, *rest)
 
     monkeypatch.setattr(pdf_tables, "read_page", fail_on_first)
     result = extract_tables(_pdf(lambda c: _table(c, PLAIN), lambda c: _table(c, PLAIN)))
@@ -856,11 +856,6 @@ def test_drawn_table_without_a_header_is_refused():
     _assert_refused(_pdf(lambda c: _cells(c, TEXT_BETWEEN[1:])), "no header")
 
 
-def test_value_shared_by_drawn_rows_is_refused():
-    rows = [*TEXT_BETWEEN[:2], ["Nutrition", "8,500", "stable", None], TEXT_BETWEEN[3], ["Water", "1", "new", "2"]]
-    _assert_refused(_pdf(lambda c: _cells(c, rows)), "merged value")
-
-
 def test_page_number_inside_the_last_drawn_cell_is_refused():
     def draw(c):
         _cells(c, TEXT_BETWEEN)
@@ -1063,7 +1058,8 @@ def test_two_readings_that_differ_are_refused(change, monkeypatch):
     read = pdf_tables._read_boxes
 
     def altered(*args):
-        table = read(*args)
+        reading = read(*args)
+        table = reading.table
         if change == "value":
             table.rows[0][1] = "21,000"
         elif change == "headers":
@@ -1072,7 +1068,386 @@ def test_two_readings_that_differ_are_refused(change, monkeypatch):
             table.rows = [[a, c, b, d] for a, b, c, d in table.rows]
         else:
             table.rows[:2] = [["Health Nutrition", "x 12", "9,000", "75%"]]
-        return table
+        return reading
 
     monkeypatch.setattr(pdf_tables, "_read_boxes", altered)
     _assert_refused(data, "readings differ")
+
+
+# --- row numbers, years, shading and tables that go on over a page break -------
+
+
+def _footer(c, number):
+    _text(c, 60, 700, f"Situation report 12 | {number}")
+
+
+NUMBERED = [
+    ["No.", "District", "Need", "Reached"],
+    ["1", "Swat", "30,957", "6,191"],
+    ["2", "Dir", "29,310", "5,862"],
+    ["3", "Hunza", "16,374", "3,275"],
+]
+
+
+@pytest.mark.parametrize("numbers", [("1", "2", "3"), ("2", "3", "8"), ("1.", "2.", "3.")])
+def test_a_column_that_counts_the_rows_is_left_out(numbers):
+    rows = [NUMBERED[0], *([n, *row[1:]] for n, row in zip(numbers, NUMBERED[1:], strict=True))]
+    rows.append([("Total", 2), "76,641", "15,328"])
+    table = _only_table(_pdf(lambda c: _cells(c, rows, edges=(55, 95, 255, 375, 495))))
+    assert table.header == NUMBERED[0][1:]
+    assert table.rows == [*(row[1:] for row in NUMBERED[1:]), ["Total", "76,641", "15,328"]]
+
+
+@pytest.mark.parametrize(
+    ("header", "numbers"),
+    [("Round", ("1", "2", "3")), ("No.", ("3", "1", "2")), ("No.", ("400", "500", "1,200"))],
+)
+def test_a_first_column_with_a_meaning_is_not_dropped(header, numbers):
+    rows = [[header, *NUMBERED[0][1:]], *([n, *row[1:]] for n, row in zip(numbers, NUMBERED[1:], strict=True))]
+    assert extract_tables(_pdf(lambda c: _cells(c, rows, edges=(55, 95, 255, 375, 495)))).tables == []
+
+
+def test_a_total_named_only_in_the_number_column_is_refused():
+    rows = [*NUMBERED, ["Total", "", "76,641", "15,328"]]
+    assert extract_tables(_pdf(lambda c: _cells(c, rows, edges=(55, 95, 255, 375, 495)))).tables == []
+
+
+YEARS = [
+    ["Year", "Affected", "Displaced"],
+    ["2024", "3,546", "357"],
+    ["2025", "5,593", "696"],
+    ["2026*", "5,705", "529"],
+]
+
+
+def test_years_can_name_the_rows():
+    table = _only_table(_pdf(lambda c: _cells(c, YEARS)))
+    assert (table.header, table.rows) == (YEARS[0], YEARS[1:])
+
+
+def test_years_under_another_name_are_no_labels():
+    rows = [["Target", *YEARS[0][1:]], *YEARS[1:]]
+    assert extract_tables(_pdf(lambda c: _cells(c, rows))).tables == []
+
+
+def test_a_total_without_a_name_in_the_last_row_is_left_out():
+    table = _only_table(_pdf(lambda c: _cells(c, [*PLAIN, ["", "", "", "64,800"]])))
+    assert table.rows == PLAIN[1:]
+
+
+REST = [
+    ["Shelter", "4,100", "3,900", "95%"],
+    ["Protection", "7,300", "2,200", "30%"],
+    ["Total", "61,400", "31,100", "51%"],
+]
+
+
+def _two_pages(first, second, below=None, above=None, edges=EDGES, top=60):
+    def one(c):
+        _cells(c, first, top=560)
+        _footer(c, 4)
+        if below:
+            _text(c, 60, 680, below)
+
+    def two(c):
+        if above:
+            _text(c, 60, 45, above)
+        _cells(c, second, top=top, edges=edges, header_fill=None)
+        _footer(c, 5)
+
+    return extract_tables(_pdf(one, two))
+
+
+@pytest.mark.parametrize("rows_before", [1, 3])
+@pytest.mark.parametrize("rows_after", [1, 3])
+def test_a_table_goes_on_after_a_page_break(rows_before, rows_after):
+    result = _two_pages(PLAIN[: 1 + rows_before], REST[:rows_after])
+    found = {t.page: t for t in result.tables}
+    assert (1 in found) == (rows_before == 3)  # a single row is not trusted alone
+    assert (found[2].header, found[2].rows) == (PLAIN[0], REST[:rows_after])
+
+
+def test_a_table_goes_on_over_two_page_breaks():
+    def page(rows, header, number):
+        def draw(c):
+            _cells(c, rows, top=600 if header else 60, header_fill=(0.8, 0.9, 1) if header else None)
+            _footer(c, number)
+
+        return draw
+
+    result = extract_tables(_pdf(page(PLAIN[:3], True, 1), page(REST, False, 2), page(REST[::-1], False, 3)))
+    assert [(t.page, t.header, t.rows) for t in result.tables] == [(2, PLAIN[0], REST), (3, PLAIN[0], REST[::-1])]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"below": "* Figures up to 12 December"},
+        {"above": "Table 7: Partners"},
+        {"edges": (55, 235, 335, 415, 495)},
+        {"edges": (55, 255, 335, 415, 465)},
+    ],
+)
+def test_rows_that_may_belong_to_another_table_get_no_header(change):
+    result = _two_pages(PLAIN, REST, **change)
+    assert [t.page for t in result.tables] == [1]
+
+
+def test_rows_of_a_group_get_no_header_after_a_page_break():
+    first = [PLAIN[0], [("Camp 5", 4)], *PLAIN[1:4]]
+    assert [t.page for t in _two_pages(first, REST).tables] == [1]
+
+
+def test_a_short_table_alone_is_not_returned():
+    assert extract_tables(_pdf(lambda c: _cells(c, PLAIN[:2]))).tables == []
+
+
+def test_a_value_shared_by_several_rows_is_left_empty():
+    rows = [PLAIN[0], ["Health", "12,000", "9,000", "75%"], ["Nutrition", "8,000", "6,100", None], *PLAIN[3:]]
+    table = _only_table(_pdf(lambda c: _cells(c, rows)))
+    assert table.rows[:2] == [["Health", "12,000", "9,000", ""], ["Nutrition", "8,000", "6,100", ""]]
+    assert table.rows[2:] == PLAIN[3:]
+
+
+def test_a_total_may_be_named_over_several_text_columns():
+    rows = [
+        ["State", "Locality", "Sites", "People"],
+        ["Gezira", "Kamlin", "12", "4,500"],
+        [None, "Managil", "14", "1,850"],
+        ["White Nile", "Tendalti", "2", "1,010"],
+        [("Grand total", 2), "28", "7,360"],
+    ]
+    table = _only_table(_pdf(lambda c: _cells(c, rows, edges=(55, 175, 295, 375, 495))))
+    assert table.rows[1] == ["Gezira", "Managil", "14", "1,850"]
+    assert table.rows[-1] == ["Grand total", "", "28", "7,360"]
+
+
+def test_a_value_between_the_two_lines_of_its_label():
+    def draw(c):
+        _text(c, 60, 120, "Sector")
+        _text(c, 300, 120, "Requirements")
+        _text(c, 60, 139, "Health (including public")
+        _text(c, 300, 145.4, "5,133,234")
+        _text(c, 60, 151.8, "health emergencies)")
+        for i, (label, value) in enumerate(
+            [("Nutrition", "55,027,251"), ("Education", "8,508,000"), ("Total", "68,668,485")]
+        ):
+            _text(c, 60, 165.4 + 13.5 * i, label)
+            _text(c, 300, 165.4 + 13.5 * i, value)
+
+    assert _only_table(_pdf(draw)).rows[:2] == [
+        ["Health (including public health emergencies)", "5,133,234"],
+        ["Nutrition", "55,027,251"],
+    ]
+
+
+def test_severity_levels_can_name_the_rows():
+    rows = [
+        ["Severity", "Townships", "Target"],
+        ["2", "10", "-"],
+        ["3", "117", "3.6M"],
+        ["4", "65", "7.1M"],
+        ["Total", "192", "10.7M"],
+    ]
+    assert _only_table(_pdf(lambda c: _cells(c, rows))).rows == rows[1:]
+
+
+def test_years_with_a_note_mark_are_a_header():
+    rows = [
+        ["Cluster", "2024", "2025*", "2026"],
+        ["Education", "69", "71", "80"],
+        ["Health", "48", "51", "46"],
+        ["WASH", "63", "64", "50"],
+    ]
+    table = _only_table(_pdf(lambda c: _table(c, rows)))
+    assert (table.header, table.rows) == (rows[0], rows[1:])
+
+
+def test_header_of_single_letters_is_refused():
+    rows = [["Sector", "n i h C", "h c a e R", "Share"], *PLAIN[1:]]
+    _assert_refused(_pdf(lambda c: _cells(c, rows)), "rotated header")
+
+
+# TEXT_BETWEEN has a text column between its numbers, so only the drawn cells can be read.
+def _shaded(c):
+    """Word shades a cell, and again every line of text in it."""
+
+    def fill(x0, y0, x1, y1):
+        c.setFillColorRGB(*((0.4, 0.6, 1) if y0 < 172 else (0.8, 0.9, 1)))
+        c.rect(x0, HEIGHT - y1, x1 - x0, y1 - y0, fill=1, stroke=0)
+        c.setFillColorRGB(0, 0, 0)
+
+    for j, lines in enumerate((["Sector"], ["Target", "for 2026"], ["Trend"], ["Reached", "until", "June"])):
+        fill(EDGES[j] + 0.3, 130, EDGES[j + 1] - 0.3, 172)
+        c.line(EDGES[j], HEIGHT - 130, EDGES[j], HEIGHT - 172)
+        for i, text in enumerate(lines):
+            fill(EDGES[j] + 5, 130 + 12 * i, EDGES[j + 1] - 5, 142 + 12 * i)
+            _text(c, EDGES[j] + 6, 140 + 12 * i, text)
+    c.line(EDGES[-1], HEIGHT - 130, EDGES[-1], HEIGHT - 172)
+    for r, row in enumerate(TEXT_BETWEEN[1:]):
+        y = 172 + 20 * r
+        for j, text in enumerate(row):
+            if r != 1:  # every other row
+                fill(EDGES[j] + 0.3, y, EDGES[j + 1] - 0.3, y + 20)
+                fill(EDGES[j] + 5, y + 1.5, EDGES[j + 1] - 5, y + 18.5)
+            _text(c, EDGES[j] + 6, y + 13, text)
+        for x in EDGES:
+            c.line(x, HEIGHT - y, x, HEIGHT - y - 20)
+        _rule(c, y, EDGES[0], EDGES[-1])
+    _rule(c, 232, EDGES[0], EDGES[-1])
+
+
+def test_shading_behind_the_text_is_not_a_cell():
+    table = _only_table(_pdf(_shaded))
+    assert table.header == ["Sector", "Target for 2026", "Trend", "Reached until June"]
+    assert table.rows == TEXT_BETWEEN[1:]
+
+
+@pytest.mark.parametrize("limit", ["MAX_SHADED_BOXES", "MAX_SHADING_PAIRS"])
+def test_a_page_with_very_many_boxes_is_not_searched_for_shading(limit, monkeypatch):
+    monkeypatch.setattr(pdf_tables, limit, 3)
+    assert extract_tables(_pdf(_shaded)).tables == []
+
+
+@pytest.mark.parametrize(("corner", "found"), [("", 1), ("Sector", 0)])
+def test_only_a_header_with_an_empty_corner_may_look_like_the_rows(corner, found):
+    rows = [[corner, *TEXT_BETWEEN[0][1:]], *TEXT_BETWEEN[1:]]
+    tables = extract_tables(_pdf(lambda c: _cells(c, rows, header_fill=None))).tables
+    assert [(t.header, t.rows) for t in tables] == [(rows[0], rows[1:])] * found
+
+
+def test_uneven_cell_borders_make_no_extra_rows():
+    def draw(c):
+        for r, row in enumerate(TEXT_BETWEEN):
+            for j, text in enumerate(row):
+                y = 130 + r * 20
+                _box(c, EDGES[j], y, EDGES[j + 1], y + (16 if r and not j else 20), None if r else (0.8, 0.9, 1))
+                _text(c, EDGES[j] + 4, y + 13, text)
+
+    assert _only_table(_pdf(draw)).rows == TEXT_BETWEEN[1:]
+
+
+def test_a_title_inside_the_table_is_no_group_name():
+    def draw(c):
+        _box(c, EDGES[0], 130, EDGES[-1], 150, (0.8, 0.9, 1))
+        _text(c, 262, 143, "Reach in May")
+        _cells(c, TEXT_BETWEEN, top=150)
+
+    table = _only_table(_pdf(draw))
+    assert (table.title, table.rows) == ("Reach in May", TEXT_BETWEEN[1:])
+
+
+def test_a_plain_grid_settles_what_text_below_it_leaves_open():
+    def draw(c):
+        _cells(c, PLAIN)
+        for x, text in ((60, "Source"), (263, "12"), (320, "4")):
+            _text(c, x, 243, text)
+
+    result = extract_tables(_pdf(draw))
+    assert result.rejected["cell outside columns"] == 1
+    assert [t.rows for t in result.tables] == [PLAIN[1:]]
+
+
+@pytest.mark.parametrize("x", [259, 300])
+def test_a_group_name_inside_the_header_cells_is_refused(x):
+    def draw(c):
+        for j, text in enumerate(("Sector", "Women", "Men", "Share")):
+            _box(c, EDGES[j], 130, EDGES[j + 1], 160, (0.8, 0.9, 1))
+            _text(c, EDGES[j] + 4, 154, text)
+        _text(c, x, 141, "Reached in 2026" if x == 300 else "Reached 2026")
+        _cells(c, PLAIN[1:], top=160, header_fill=None)
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+def test_a_group_name_over_a_text_column_is_refused():
+    def draw(c):
+        for j, text in enumerate(("Sector", "Women", "Trend", "Men")):
+            _box(c, EDGES[j], 130, EDGES[j + 1], 160, (0.8, 0.9, 1))
+            _text(c, EDGES[j] + 4, 154, text)
+        _text(c, 300, 141, "Reached in 2026")
+        _cells(c, TEXT_BETWEEN[1:], top=160, header_fill=None)
+
+    _assert_refused(_pdf(draw), "text crosses a line")
+
+
+def test_a_first_column_of_wrapped_sentences_is_kept():
+    rows = [["Activity", "Unit", "Target", "Reached"]]
+    texts = ["Households receive emergency", "Children attend learning spaces", "Families receive shelter kits"]
+    values = [["Households", "1,200", "900"], ["Children", "800", "300"], ["Families", "44", "20"]]
+
+    def draw(c):
+        _cells(c, rows, edges=(55, 215, 335, 415, 495))
+        for r, (text, row) in enumerate(zip(texts, values, strict=True)):
+            y = 150 + r * 39
+            for x, cell in zip((219, 339, 419), row, strict=True):
+                _text(c, x, y + 23, cell)
+            for i, line in enumerate((text, "to cover the most urgent needs", "during the coming winter")):
+                _text(c, 59, y + 10 + 13 * i, line)
+            _rule(c, y + 39, 55, 495)
+
+    for table in extract_tables(_pdf(draw)).tables:
+        assert table.header[0] == "Activity"
+
+
+@pytest.mark.parametrize("name", ["Table 8: People in need by district", "Camp 6"])
+def test_a_name_above_the_rows_after_a_page_break_starts_something_new(name):
+    assert [t.page for t in _two_pages(PLAIN, [[(name, 4)], *REST]).tables] == [1]
+
+
+def test_headings_that_differ_in_their_numbers_are_no_page_header():
+    def page(rows, heading, header):
+        def draw(c):
+            _text(c, 60, 45, heading)
+            _cells(c, rows, top=60, header_fill=(0.8, 0.9, 1) if header else None)
+
+        return draw
+
+    data = _pdf(page(PLAIN, "Table 1: Reached in Camp 5", True), page(REST, "Table 2: Reached in Camp 6", False))
+    assert [t.page for t in extract_tables(data).tables] == [1]
+
+
+def test_a_second_header_after_a_page_break_is_refused():
+    def two(c):
+        _cells(c, [REST[0], REST[1]], top=60, header_fill=None)
+        _cells(c, [["Sector", "Women", "Men", "Share"]], top=100)
+        _cells(c, [REST[2]], top=120, header_fill=None)
+
+    result = extract_tables(_pdf(lambda c: _cells(c, PLAIN, top=560), two))
+    assert [t.page for t in result.tables] == [1]
+
+
+def test_text_in_a_number_column_after_a_page_break_is_no_value():
+    rows = [["Shelter", "4,100", "3,900", "95%"], ["Camps", "12", "14", "9"]]
+    first = [[*row[:3], text] for row, text in zip(PLAIN, ("Trend", "up", "down", "up", "up"), strict=True)]
+    assert [t.page for t in _two_pages(first, rows).tables] == [1]
+
+
+def test_a_row_cut_by_the_page_break_is_no_header():
+    rest = [["", "people", "households", "of target"], *REST]
+    assert [t.page for t in _two_pages(PLAIN, rest).tables] == [1]
+
+
+def test_a_value_shared_with_a_row_without_a_name_is_left_empty():
+    rows = [*PLAIN, ["Water", "1,000", "900", "7%"], ["", "5", "6", None]]
+    table = _only_table(_pdf(lambda c: _cells(c, rows)))
+    assert table.rows[-1] == ["Water", "1,000", "900", ""]
+
+
+def test_a_chart_legend_far_above_the_columns_is_no_group_name():
+    def draw(c):
+        _text(c, 275, 96, "Funding gap")
+        _text(c, 60, 118, "Contributions")
+        _table(c, [["", *PLAIN[0][1:]], *PLAIN[1:]], top=132)
+
+    assert _only_table(_pdf(draw)).rows == PLAIN[1:]
+
+
+def test_a_row_with_the_look_of_the_header_after_a_page_break_is_refused():
+    def two(c):
+        _cells(c, REST[:1], top=60, header_fill=None)
+        _cells(c, [["Age", "18", "59", "60"]], top=80)
+        _cells(c, REST[1:], top=100, header_fill=None)
+
+    result = extract_tables(_pdf(lambda c: _cells(c, PLAIN, top=560), two))
+    assert [t.page for t in result.tables] == [1]
