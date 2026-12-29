@@ -420,11 +420,11 @@ def test_adversarial_input_finishes_quickly():
     ]
     for payload in payloads:
         text = (prefix + payload)[:size]
-        started = time.perf_counter()
+        started = time.thread_time()  # processor time: a busy test machine must not count
         check_draft(text, sources={}, is_outside=lambda url: None, today=TODAY)
         split_draft(text)
         strip_external(text)
-        elapsed = time.perf_counter() - started
+        elapsed = time.thread_time() - started
         assert elapsed < 1.0, (payload[:20], elapsed)
 
 
