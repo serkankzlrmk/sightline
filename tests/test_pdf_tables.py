@@ -908,10 +908,23 @@ def test_second_header_inside_a_drawn_table_is_not_a_row(header):
 
 @pytest.mark.parametrize(
     "header",
-    [["District", "2025", "Trend", "2026"], ["District", "<5", "5-17", "18+"], ["District", "5 - 9", "", "10+"]],
+    [
+        ["District", "2025", "Trend", "2026"],
+        ["District", "2026", "Trend", "Change"],
+        ["District", "2025", "Trend", "Target 2026"],
+        ["District", "<5", "5-17", "18+"],
+        ["District", "<5", "5-17 years", "18+ years"],
+        ["District", "<5", "5 to 17", "Over 18"],
+        ["District", "5 - 9", "", "10+"],
+    ],
 )
-def test_second_header_of_years_or_ages_is_not_a_row(header):
-    result = extract_tables(_pdf(lambda c: _cells(c, [*TEXT_BETWEEN, header, *OTHER_TABLE])))
+@pytest.mark.parametrize("shaded", [True, False])
+def test_second_header_of_years_or_ages_is_not_a_row(header, shaded):
+    def draw(c):
+        _cells(c, TEXT_BETWEEN if header[2] == "Trend" else PLAIN[:4])
+        _cells(c, [header, *OTHER_TABLE], top=210, header_fill=(0.8, 0.9, 1) if shaded else None)
+
+    result = extract_tables(_pdf(draw))
     assert all("Aden" not in [row[0] for row in table.rows] for table in result.tables)
 
 
@@ -940,13 +953,14 @@ def test_group_header_above_the_drawn_cells_is_refused():
     _assert_refused(_pdf(draw), "unclear group header")
 
 
-def test_second_header_with_the_look_of_the_first_is_not_a_row():
+def test_shaded_section_name_over_all_columns_is_kept():
     def draw(c):
-        _cells(c, TEXT_BETWEEN)
-        _cells(c, [["District", "<5", "Trend", "Change"], *OTHER_TABLE], top=210)
+        _cells(c, TEXT_BETWEEN[:3])
+        _box(c, 55, 190, 495, 210, (0.8, 0.9, 1))
+        _text(c, 59, 203, "Camps")
+        _cells(c, [["Water", "310", "rising", "270"], ["Roads", "4", "rising", "3"]], top=210, header_fill=None)
 
-    result = extract_tables(_pdf(draw))
-    assert all("Aden" not in [row[0] for row in table.rows] for table in result.tables)
+    assert [row[0] for row in _only_table(_pdf(draw)).rows] == ["Health", "Nutrition", "Camps", "Water", "Roads"]
 
 
 def test_second_header_in_one_wide_cell_keeps_both_tables():

@@ -1076,12 +1076,14 @@ def _box_value(box: _Box) -> str:
 
 
 def _names_columns(texts: list[str]) -> bool:
-    """Whether the filled cells of number columns are years or ranges, as in a second header."""
-    texts = [text for text in texts if text and text not in _NO_VALUE]
-    years = [bool(_YEAR.match(text)) for text in texts]
-    if any(years) and all(year or not re.search(r"\d", text) for year, text in zip(years, texts, strict=True)):
+    """Whether these texts from number columns may be column names, as in a second header."""
+    texts = [text for text in texts if text not in _NO_VALUE]
+    if any(_RANGE.match(text) for text in texts):
         return True
-    return any(_RANGE.match(text) for text in texts)
+    # Years and "<5" may stand in a header as well as in a row.
+    if any(_NUMBER.match(text) and not _YEAR.match(text) and text[0] not in "<>≤≥" for text in texts):
+        return False
+    return any(_YEAR.match(text) or not _NUMBER.match(text) for text in texts)
 
 
 def _check_row(row: list[_Box | None], numeric: list[int]) -> None:
@@ -1231,7 +1233,8 @@ def _read_boxes(
     if alike > len(data) / 3:  # a total may look like the header
         raise _Reject("header looks like a row")
     marked = [looks(r) for r in head if rows_look.count(looks(r)) <= len(data) / 3]
-    if any(look in marked for look in rows_look[:-1]):
+    sections = [r for r in range(start, len(grid)) if len(_distinct(boxes(r))) == 1]
+    if any(looks(r) in marked for r in range(start, data[-1]) if r not in sections):
         raise _Reject("second header")  # or a subtotal with the same shading
 
     body: list[list[str]] = []
@@ -1239,17 +1242,10 @@ def _read_boxes(
         row = boxes(r)
         found = _distinct(row)
         spread = len(found) == 1 and any(len(line.cells) > 1 for line in found[0].lines)
-        if spread or _names_columns([row[j].text if row[j] else "" for j in numeric]):
+        values = [row[j].text for j in numeric if row[j] and row[j] is not row[0] and row[j].text]
+        unnamed = not values and any(b is not row[0] for b in found)
+        if spread or (r < data[-1] and (unnamed or _names_columns(values))):
             raise _Reject("second header")
-        if (
-            r < data[-1]
-            and any(b in row[1:] for b in found)
-            and not any(
-                b and any(cell.is_value for line in b.lines for cell in line.cells) for b in (row[j] for j in numeric)
-            )
-        ):
-            if len(found) > 1 or found[0] is not row[0]:
-                raise _Reject("second header")
         if (
             len(found) == 1
             and r + 1 in data
