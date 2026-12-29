@@ -64,7 +64,7 @@ _YEAR = re.compile(r"^(?:19|20)\d\d$")
 _ICON = re.compile(r"[\ue000-\uf8ff]")  # private-use glyphs: icon fonts
 _HEADER_WORD = re.compile(r"(?!(?:to|and|or|à|et|a|y)\b)[^\W\d_]+")
 _CAPTION = re.compile(r"(?:table|tableau|tabla|cuadro|figure|figura|graphique|gráfico)\s*\d", re.IGNORECASE)
-_RANGE = re.compile(r"^\d+\s*(?:[-–]\s*\d+|\+)$")
+_RANGE = re.compile(r"^\d+\s*(?:[-–]\s*\d+|\+)(?:\s+[^\W\d_]+)*$")
 _SHARE = re.compile(r"^(?:\(.*\)|[\d.,]+\s*%)$")
 _CONTENTS = re.compile(r"\b(?:contents|sommaire|table des matières|contenido|índice)\b", re.IGNORECASE)
 _UNREADABLE = "\ufffd"
@@ -1078,7 +1078,10 @@ def _box_value(box: _Box) -> str:
 def _names_columns(texts: list[str]) -> bool:
     """Whether the filled cells of number columns are years or ranges, as in a second header."""
     texts = [text for text in texts if text and text not in _NO_VALUE]
-    return bool(texts) and (all(_YEAR.match(text) for text in texts) or any(_RANGE.match(text) for text in texts))
+    years = [bool(_YEAR.match(text)) for text in texts]
+    if any(years) and all(year or not re.search(r"\d", text) for year, text in zip(years, texts, strict=True)):
+        return True
+    return any(_RANGE.match(text) for text in texts)
 
 
 def _check_row(row: list[_Box | None], numeric: list[int]) -> None:
@@ -1227,6 +1230,9 @@ def _read_boxes(
     alike = min(rows_look.count(looks(r)) for r in head)
     if alike > len(data) / 3:  # a total may look like the header
         raise _Reject("header looks like a row")
+    marked = [looks(r) for r in head if rows_look.count(looks(r)) <= len(data) / 3]
+    if any(look in marked for look in rows_look[:-1]):
+        raise _Reject("second header")  # or a subtotal with the same shading
 
     body: list[list[str]] = []
     for r in range(start, len(grid)):

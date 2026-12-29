@@ -940,6 +940,15 @@ def test_group_header_above_the_drawn_cells_is_refused():
     _assert_refused(_pdf(draw), "unclear group header")
 
 
+def test_second_header_with_the_look_of_the_first_is_not_a_row():
+    def draw(c):
+        _cells(c, TEXT_BETWEEN)
+        _cells(c, [["District", "<5", "Trend", "Change"], *OTHER_TABLE], top=210)
+
+    result = extract_tables(_pdf(draw))
+    assert all("Aden" not in [row[0] for row in table.rows] for table in result.tables)
+
+
 def test_second_header_in_one_wide_cell_keeps_both_tables():
     def draw(c):
         _cells(c, PLAIN[:4])
