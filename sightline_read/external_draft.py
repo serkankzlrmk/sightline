@@ -159,7 +159,7 @@ def _recognised(title: str) -> bool:
 
 def _label_line(line: str) -> tuple[str, str] | None:
     """(normalised label, value) of a "Label: value" line; a list marker before it is allowed."""
-    if len(line) - len(line.lstrip(" ")) > 3:
+    if ":" not in line or len(line) - len(line.lstrip(" ")) > 3:
         return None
     text = line.lstrip(" ")
     marked = _LIST_MARK.match(text)
@@ -193,6 +193,8 @@ def _field_name(label: str) -> str | None:
 
 
 def _atx(line: str) -> tuple[int, str] | None:
+    if "#" not in line:
+        return None
     stripped = line.lstrip(" ")
     if len(line) - len(stripped) > 3:
         return None
@@ -206,6 +208,8 @@ def _atx(line: str) -> tuple[int, str] | None:
 
 
 def _bold(line: str) -> str | None:
+    if "**" not in line:
+        return None
     text = _strip_number(line.strip())
     if text.endswith(":"):
         text = text[:-1].rstrip()
@@ -219,6 +223,8 @@ def _bold(line: str) -> str | None:
 
 def _fence_run(line: str) -> tuple[str, int, str] | None:
     """(marker character, run length, rest of line) for a line that may open or close a fence."""
+    if "`" not in line and "~" not in line:
+        return None
     stripped = line.lstrip(" ")
     if len(line) - len(stripped) > 3 or not stripped or stripped[0] not in "`~":
         return None
@@ -269,12 +275,10 @@ def _fence_mask(lines: list[str]) -> list[bool]:
 
 
 def _setext(line: str, next_line: str) -> tuple[int, str] | None:
-    if not line.strip() or _LIST_ITEM.match(line) or _status_line(line) is not None:
+    underline = _SETEXT_UNDERLINE.fullmatch(next_line)
+    if underline is None or not line.strip() or _LIST_ITEM.match(line) or _status_line(line) is not None:
         return None
     if _SETEXT_UNDERLINE.fullmatch(line) or _atx(line) or _bold(line):
-        return None
-    underline = _SETEXT_UNDERLINE.fullmatch(next_line)
-    if underline is None:
         return None
     level = 1 if underline.group(1)[0] == "=" else 2
     return level, _clean_title(line.strip())

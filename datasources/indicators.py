@@ -841,7 +841,7 @@ def source_stale_thresholds(default_days: int = 30) -> dict[str, int]:
     if raw:
         try:
             merged.update({str(k): int(v) for k, v in _json.loads(raw).items()})
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, AttributeError):
             pass
     return merged
 

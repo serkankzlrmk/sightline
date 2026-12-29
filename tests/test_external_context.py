@@ -296,3 +296,72 @@ def test_topic_rules_are_frozen_and_complete():
     assert keys == ["political_developments", "front_lines", "civilian_harm", "people_reached"]
     with pytest.raises(AttributeError):
         external_context.TOPICS[0].query = "changed"
+
+
+def test_load_reports_returns_countries_and_themes(use_corpus):
+    use_corpus([_report("Ceasefire talks resume", "2026-12-18", source="UN SG", themes=("Health", "Food"))])
+    [report] = external_context.load_reports(["Sudan"], None)
+    assert report.title == "Ceasefire talks resume"
+    assert report.source == "UN SG"
+    assert report.day == dt.date(2026, 12, 18)
+    assert report.countries == ("Sudan",)
+    assert report.themes == ("Health", "Food")
+
+
+def test_load_reports_malformed_json_gives_empty_tuples(tmp_path, monkeypatch):
+    path = tmp_path / "broken_fields.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE reports (report_id INTEGER PRIMARY KEY, title TEXT, date TEXT, source TEXT, "
+        "countries TEXT, themes TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO reports (title, date, source, countries, themes) VALUES (?,?,?,?,?)",
+        ("Clashes near El Fasher", "2026-12-19", "ACLED", '["Sudan"]', "{not json"),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(corpus, "_DB_OVERRIDE", str(path))
+    [report] = external_context.load_reports(["Sudan"], None)
+    assert report.themes == ()
+    assert report.countries == ("Sudan",)
+
+
+def test_malformed_themes_do_not_raise_in_coverage_gaps(tmp_path, monkeypatch):
+    path = tmp_path / "bad_themes.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE reports (report_id INTEGER PRIMARY KEY, title TEXT, date TEXT, source TEXT, "
+        "countries TEXT, themes TEXT)"
+    )
+    for _ in range(6):
+        conn.execute(
+            "INSERT INTO reports (title, date, source, countries, themes) VALUES (?,?,?,?,?)",
+            ("Maternal health clinic opens", "2026-12-19", "OCHA", '["Sudan"]', "[oops"),
+        )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(corpus, "_DB_OVERRIDE", str(path))
+    gaps = coverage_gaps(["Sudan"], country_name="Sudan", now=NOW)
+    assert _gap(gaps, "front_lines")["reason"] == "no_indexed_source"
+
+
+def test_passed_reports_give_identical_gaps_without_opening_a_connection(use_corpus, monkeypatch):
+    use_corpus([_report("Maternal health clinic opens", "2026-12-19") for _ in range(6)])
+    expected = coverage_gaps(["Sudan"], country_name="Sudan", now=NOW)
+    assert expected
+
+    reports = external_context.load_reports(["Sudan"], None)
+
+    def no_connect(readonly=True):
+        raise AssertionError("coverage_gaps opened a connection although reports were passed")
+
+    monkeypatch.setattr(corpus, "connect", no_connect)
+    assert coverage_gaps(["Sudan"], country_name="Sudan", now=NOW, reports=reports) == expected
+
+
+def test_passed_none_reports_mean_corpus_unavailable(use_corpus):
+    use_corpus(_covered_sudan_reports())
+    gaps = coverage_gaps(["Sudan"], country_name="Sudan", now=NOW, reports=None)
+    assert len(gaps) == 5
+    assert all(g["reason"] == "corpus_unavailable" and g["matching_reports"] is None for g in gaps)

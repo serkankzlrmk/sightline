@@ -16,18 +16,20 @@ work through the returned `pipeline` array:
    date, URL and snippet
 3. **check coverage gaps** — topics the local corpus covers poorly for this country
    (see below), returned as `coverage_gaps`
-4. **attach tiered indicators** — funding requirements, IDPs, refugees
+4. **rate evidence coverage** — how much evidence Sightline holds per topic (see
+   below), returned as `evidence_coverage`
+5. **attach tiered indicators** — funding requirements, IDPs, refugees
    hosted/origin, returnees, each with `source_tier` and `as_of_date`. Up to 200 `tier_1_core` rows are read, and up to 50 rows each for `tier_2_context` and `tier_3_telemetry`
-5. **load SITREP format** — the format guide used in the app ("format guide")
-6. **write** — by the assistant's model, following the citation contract
-7. **check_sitrep_citations(draft)** — deterministic scan for numeric sentences
+6. **load SITREP format** — the format guide used in the app ("format guide")
+7. **write** — by the assistant's model, following the citation contract
+8. **check_sitrep_citations(draft)** — deterministic scan for numeric sentences
    without a citation; score ≥80 passes
-8. **verify_claims(claims)** — each figure with the chunk_id or url it cites (and the
+9. **verify_claims(claims)** — each figure with the chunk_id or url it cites (and the
    page, when it cites one); the source must contain it (textual presence, rounding
    tolerated) and the words next to it must agree with the claim. A `context_conflict`
    figure is not supported: check its row. Only figures cited to Sightline are checked
    here: `citation_not_found` is expected for URLs outside Sightline
-9. **score_sitrep_draft(text, sources_json?)** — the final gate: structure, citations and
+10. **score_sitrep_draft(text, sources_json?)** — the final gate: structure, citations and
    the outside-context section (see below)
 
 The bundle carries `citation_required: true`, `server_llm_used: false` and
@@ -84,6 +86,40 @@ the passages and indicator rows removed (market prices are included in
 `list_indicators`. More than 12 requested sections are not searched: `omitted.sections`
 lists the first five of their names, `omitted.sections_count` gives the total, and a
 note says that at most 12 sections are kept.
+
+## Evidence coverage per topic
+
+`evidence_coverage` is a table with one row per topic, always in the same order:
+food security, health, nutrition, WASH, shelter and NFI, protection, displacement,
+education, funding, access and security. It shows how much evidence Sightline holds
+before the report is written. A report matches a topic by its ReliefWeb theme, by words
+in its title or, for some topics, by its publisher. Fixed rules in `sightline_read/evidence_coverage.py`
+set the status; no model is involved. It rates evidence, not how severe a situation is.
+
+| Column | Meaning |
+|---|---|
+| `reports_30d` | matching reports of the last 30 days that list the country first |
+| `focused_30d` | those of them that are mainly about the topic: a title or publisher match, or a theme match on a report with at most two themes (not for food security, whose theme also covers nutrition) |
+| `shared_30d` | matching reports that list another country first |
+| `publishers` | distinct publishers of `reports_30d` |
+| `newest` | date of the newest matching report that lists the country first |
+| `official_figures` | number of indicators with a recent `tier_1_core` value; `null` when the topic has no such indicator or the store cannot be read |
+
+The first rule that holds sets `status`:
+
+1. `unknown`: the corpus cannot be read, or the country code has no known name and no reports.
+2. `strong`: at least 10 reports, 3 publishers and 3 focused reports.
+3. `partial`: at least 5 reports from 2 publishers, or a recent report plus an official figure.
+4. `weak`: any report of any date, a shared report of the last 30 days, or an official figure.
+5. `none`: nothing found.
+
+A topic that rests on one publisher is therefore never `strong`. Only three
+topics have official figures: food security (IPC phase 3 and above), displacement
+(IOM DTM, HDX, IDMC, UNHCR) and funding (FTS, HDX). A figure counts as recent for the same
+number of days as in the stale-source check (45 for FTS, 420 for the annual and HDX
+sources, `DQ_SOURCE_STALE_DAYS`) and for 180 days otherwise. WFP market prices do not count. `coverage_gaps` stays separate: it covers politics, front
+lines, civilian harm and people reached, and suggests searches. The table is never cut to
+fit the response size limit.
 
 ## The citation contract (anti-hallucination)
 
