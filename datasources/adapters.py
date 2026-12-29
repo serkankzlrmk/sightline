@@ -202,6 +202,29 @@ def idmc_adapter(client=None) -> SourceAdapter:
 DEFAULT_DTM_COUNTRIES = "AFG,SDN,SSD,UKR,SYR,YEM,COD,ETH,NGA,SOM,PAK,HTI,MLI,NER,TCD,KEN"
 
 
+# After this many failed calls in a row the server counts as down and the rest of
+# the sweep is not attempted: each call can take up to 120 s to time out.
+DTM_MAX_CONSECUTIVE_FAILURES = 3
+
+
+def _dtm_reply_error(payload: Any) -> source_runs.SourceFetchError | None:
+    """Classify a DTM reply that carries an error as text instead of raising.
+
+    ``mcp_integration`` returns ``"Error: ..."`` for a timeout or a failed call
+    (the chat agent needs text), and the server answers a rejected request with
+    "Invalid arguments for ...". Neither means that DTM has no data.
+    """
+    from datasources import ingest
+
+    text = ingest._payload_text(payload).strip()
+    if text.startswith("Invalid arguments for"):
+        return source_runs.SourceFetchError("client", text[:300])
+    if text.startswith("Error:"):
+        error_class = "timeout" if "timed out" in text.lower() else "server"
+        return source_runs.SourceFetchError(error_class, text[:300])
+    return None
+
+
 def dtm_adapter(countries: tuple[str, ...] | None = None, as_of: str = "", call_tool=None) -> SourceAdapter:
     codes = countries or _env_countries("DTM_INGEST_COUNTRIES", DEFAULT_DTM_COUNTRIES)
 
@@ -221,9 +244,42 @@ def dtm_adapter(countries: tuple[str, ...] | None = None, as_of: str = "", call_
             def tool(name, call_args):
                 return by_name[name].invoke(call_args)
 
-        points = ingest.dtm_caseload_points(tool, list(codes), as_of or window)
+        failures: list[tuple[str, source_runs.SourceFetchError]] = []
+        streak = 0
+
+        def checked(name, call_args):
+            """Call the tool, turn error replies into exceptions and remember them."""
+            nonlocal streak
+            code = call_args["admin0_pcode"]
+            if streak >= DTM_MAX_CONSECUTIVE_FAILURES:
+                error = failures[-1][1]
+                failures.append((code, error))
+                raise error
+            try:
+                payload = tool(name, call_args)
+                error = _dtm_reply_error(payload)
+            except Exception as exc:  # noqa: BLE001 — classified and re-raised below
+                error = source_runs.classify_exception(exc)
+            if error is None:
+                streak = 0
+                return payload
+            streak += 1
+            failures.append((code, error))
+            raise error
+
+        points = ingest.dtm_caseload_points(checked, list(codes), as_of or window)
+        if failures and not points:
+            code, error = failures[0]
+            raise source_runs.SourceFetchError(
+                error.error_class, f"{code}: {error.detail} ({len(failures)}/{len(codes)} countries failed)"
+            )
         page = _page_from_points(points, rows_seen=len(codes))
         page.cursor["countries"] = len(codes)
+        if failures:
+            page.rejects = [f"{code}: {error}" for code, error in failures]
+            # Fewer than half failed: the rest of the country data is still good.
+            minority = len(failures) * 2 < len(codes)
+            page.reject_class = "country_skipped" if minority else failures[0][1].error_class
         return page
 
     return SourceAdapter(key="iom_dtm", scope="global", fetch=fetch, label="IOM DTM caseload")
