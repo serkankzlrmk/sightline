@@ -183,7 +183,7 @@ def _build_data_narrative(
     hdx_figures = (hdx_data or {}).get("key_figures", [])
     if hdx_figures:
         fig_text = "; ".join(f"{f.get('label', '')} {f.get('value', '')}" for f in hdx_figures[:3])
-        bits.append(f"HDX: {fig_text}")
+        bits.append(f"Key figures: {fig_text}")
     if gdacs_alerts:
         alert_text = "; ".join(f"{a['alert_level']} {a['event_type']}" for a in gdacs_alerts[:2])
         bits.append(f"Alerts: {alert_text}")
@@ -398,6 +398,10 @@ def generate_country_summary(country: str, force_hdx: bool = False, local_only: 
     min_date = date_range.get("min_date") or date_range.get("min") or ""
     max_date = date_range.get("max_date") or date_range.get("max") or ""
     date_str = f"{min_date or '?'} to {max_date or '?'}"
+    # Funding comes from the indicator store, per appeal; cached summaries lose their summed figure here.
+    from sitrep.hdx_enrichment import refresh_bulletin_funding
+
+    hdx_data = refresh_bulletin_funding(hdx_data, iso3)
     narrative = _build_data_narrative(country, report_count, top_themes, top_sources, hdx_data, gdacs_alerts, date_str)
 
     # 7. Check for existing SITREP reports

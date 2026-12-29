@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from datasources import indicators, ingest, source_runs
+from datasources import adapters, indicators, ingest, source_runs
 
 YEAR = 2026
 SCOPE = f"year={YEAR}"
@@ -36,6 +36,7 @@ def isolated_indicator_store(tmp_path, monkeypatch):
     monkeypatch.setenv("SOURCE_RUN_LEASE_TTL_SECONDS", "900")
     monkeypatch.delenv("SOURCE_RUN_INSTRUMENTED", raising=False)
     monkeypatch.setattr(ingest, "datetime", _frozen_datetime())
+    monkeypatch.setattr(adapters, "datetime", _frozen_datetime())
     indicators.configure(str(db_path))
     yield db_path
     indicators.configure("")
@@ -45,9 +46,9 @@ def isolated_indicator_store(tmp_path, monkeypatch):
 def _frozen_datetime():
     """A datetime shim whose ``now()`` is pinned to the A04 pilot window."""
 
-    class FrozenDateTime:
-        @staticmethod
-        def now(tz=None):
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
             return datetime(2026, 12, 5, 6, 0, tzinfo=tz or UTC)
 
     return FrozenDateTime

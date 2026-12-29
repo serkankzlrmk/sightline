@@ -192,3 +192,44 @@ def test_verified_figures_keep_displacement_and_drop_shadowed_hdx_funding(store)
     assert ("iom_dtm", "dtm_idp_caseload") in names
     assert ("fts", "fts_funding_received_usd") in names
     assert ("hdx", "hdx_funding_received_usd") not in names
+
+
+def test_exclude_funding_drops_appeal_funding_and_keeps_displacement(store):
+    from sitrep.tiered_context import _verified_figures, format_tiered_for_prompt
+
+    store.store_points(
+        [
+            _point(store, value=3_000_000),
+            _point(
+                store,
+                source="fts",
+                indicator="fts_funding_received_usd",
+                measure_type="flow",
+                unit="USD",
+                value=1000.0,
+                round="HSDN26",
+                meta={"appeal_code": "HSDN26", "required_usd": 2000.0},
+            ),
+        ]
+    )
+    names = {(f["source"], f["indicator"]) for f in _verified_figures("SDN", 20, exclude_funding=True)}
+    assert ("iom_dtm", "dtm_idp_caseload") in names
+    assert ("fts", "fts_funding_received_usd") not in names
+
+    prompt = format_tiered_for_prompt(
+        {
+            "verified_figures": [
+                {
+                    "source": "iom_dtm",
+                    "indicator": "dtm_idp_caseload",
+                    "value": 3e6,
+                    "unit": "individuals",
+                    "measure_type": "stock",
+                    "as_of_date": "2026-10-31",
+                    "round": "",
+                }
+            ],
+            "live_signals": [],
+        }
+    )
+    assert "Together with any appeal funding lines above, these are the ONLY figures" in prompt

@@ -246,3 +246,43 @@ def test_query_indicators_country_read_keeps_one_row_per_appeal(store):
     # An explicit indicator filter still returns exactly what was asked.
     explicit = _run(query_indicators, indicator="hdx_funding_received_usd", country_iso3="SDN")
     assert [p["source"] for p in explicit["points"]] == ["hdx"]
+
+
+def _donor_point(indicators, as_of: str, round_: str = "HSDN26"):
+    return indicators.IndicatorPoint(
+        source="fts",
+        indicator=indicators.FTS_DONOR_INDICATOR,
+        country_iso3="SDN",
+        value=1000.0,
+        unit="USD",
+        measure_type="flow",
+        source_tier="tier_1_core",
+        as_of_date=as_of,
+        round=round_,
+        meta={"appeal_code": round_, "donors": [{"name": "UK", "amount_usd": 1000.0}]},
+    )
+
+
+def test_query_indicators_never_returns_the_donor_breakdown_as_a_figure(store):
+    from reliefweb_api.indicator_tools import query_indicators
+
+    store.store_points([_donor_point(store, "2026-12-20")])
+
+    country = _run(query_indicators, country_iso3="SDN")
+    assert all(p["indicator"] != store.FTS_DONOR_INDICATOR for p in country["points"])
+    filtered = _run(query_indicators, indicator=store.FTS_DONOR_INDICATOR)
+    assert filtered["ok"] is True and filtered["points"] == []
+    everything = _run(query_indicators)
+    assert all(p["indicator"] != store.FTS_DONOR_INDICATOR for p in everything["points"])
+
+
+def test_query_indicators_hides_donors_before_applying_the_cap(store):
+    from reliefweb_api.indicator_tools import query_indicators
+
+    store.store_points([_donor_point(store, f"2026-12-{day:02d}", round_=f"HC{day:02d}") for day in range(1, 26)])
+
+    data = _run(query_indicators, limit=5)
+    assert data["ok"] is True
+    assert all(p["indicator"] != store.FTS_DONOR_INDICATOR for p in data["points"])
+    assert "dtm_idp_caseload" in {p["indicator"] for p in data["points"]}
+    assert len(data["points"]) <= 5

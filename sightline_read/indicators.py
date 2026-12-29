@@ -9,8 +9,13 @@ point keeps its tier and as-of date, and callers can filter explicitly.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
+
+from datasources.indicators import FTS_DONOR_INDICATOR
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -55,11 +60,14 @@ def series(query: SeriesQuery) -> dict:
                     limit=limit,
                 )
             )
+        rows = hide_donor_rows(rows)
     else:
-        rows = latest_indicators(
-            country_iso3=query.country_iso3 or None,
-            tier=query.tier or None,
-            limit=1000,
+        rows = hide_donor_rows(
+            latest_indicators(
+                country_iso3=query.country_iso3 or None,
+                tier=query.tier or None,
+                limit=1000,
+            )
         )
         if query.country_iso3:
             # One appeal, one row: the FTS point replaces HDX's copy while it is fresh.
@@ -159,6 +167,7 @@ FUNDING_INDICATORS: tuple[str, ...] = (
     "fts_funding_coverage_pct",
     "fts_requirements_revised",
     "fts_requirements_original",
+    FTS_DONOR_INDICATOR,
 )
 _FTS_FUNDING = (
     "fts_funding_received_usd",
@@ -167,7 +176,10 @@ _FTS_FUNDING = (
     "fts_funding_coverage_pct",
 )
 _FTS_REQUIREMENTS = ("fts_requirements_revised", "fts_requirements_original")
-_FTS_NAMES = _FTS_FUNDING + _FTS_REQUIREMENTS
+_FTS_NAMES = _FTS_FUNDING + _FTS_REQUIREMENTS + (FTS_DONOR_INDICATOR,)
+# Reader windows in seconds (freshness target, hard max age). A closed plan year (before the
+# current UTC year) and the donor breakdown stay usable for 10 days, with an 8-day target.
+_EXTENDED_WINDOW_S = (8 * 86400, 10 * 86400)
 _HDX_FUNDING = (
     "hdx_funding_required_usd",
     "hdx_funding_received_usd",
@@ -185,6 +197,7 @@ _VALUE_KEYS = {
     "fts_funding_coverage_pct": "coverage_pct",
 }
 _SECTOR_CAP = 10
+_DONOR_TOP_N = 10
 _SECTOR_KEYS = ("sectors", "sectors_omitted", "sectors_shared_usd", "sectors_not_specified_usd")
 _NOT_AVAILABLE = "received not available"
 
@@ -217,17 +230,49 @@ def _parse_ts(value) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _funding_window(source: str, indicator: str, year, now: datetime) -> tuple[int, int]:
+    """(freshness target, hard max age) in seconds for one funding row.
+
+    FTS donor rows and FTS rows of a plan year before the current UTC year use the
+    extended window; everything else takes the registry values, as does an FTS row
+    whose plan year cannot be read.
+    """
+    from datasources.registry import get_source
+
+    spec = get_source(source or "")
+    registry = (spec.freshness_ttl_s, spec.hard_max_age_s) if spec else (0, 0)
+    if source != "fts":
+        return registry
+    if indicator == FTS_DONOR_INDICATOR:
+        return _EXTENDED_WINDOW_S
+    try:
+        plan_year = int(year)
+    except (TypeError, ValueError):
+        return registry
+    return _EXTENDED_WINDOW_S if plan_year < now.astimezone(UTC).year else registry
+
+
+def _row_year(row: dict) -> int | None:
+    try:
+        return int(_ref_year(row))
+    except (TypeError, ValueError):
+        return None
+
+
 def _fresh(row: dict, now: datetime) -> bool:
     """Inside the source's hard max age, measured from when the row was fetched."""
     from datasources.provenance import provenance_block
-    from datasources.registry import get_source
 
-    spec = get_source(row.get("source") or "")
-    max_age = spec.hard_max_age_s if spec else 0
+    _target, max_age = _funding_window(row.get("source") or "", row.get("indicator") or "", _row_year(row), now)
     if not max_age:
         return True
     fetched = _parse_ts(provenance_block(row).get("fetched_at"))
     return fetched is not None and (now - fetched).total_seconds() < max_age
+
+
+def hide_donor_rows(rows: list[dict]) -> list[dict]:
+    """Drop the FTS donor breakdown: donors are served only inside a funding answer, never as a figure."""
+    return [r for r in rows if r.get("indicator") != FTS_DONOR_INDICATOR]
 
 
 def _ref_year(row: dict) -> str:
@@ -294,6 +339,43 @@ def _mark_regional(row: dict, countries: list[str]) -> dict:
     return row
 
 
+def _is_amount(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _donor_block(point: dict) -> dict | None:
+    """Compact donor breakdown of one FTS donor point.
+
+    Shares are percentages of the donor point's own total (not of received), one
+    decimal. Zero or null remainders are omitted; a negative shared amount is kept.
+    """
+    from datasources.provenance import provenance_block
+
+    total = point.get("value")
+    if not _is_amount(total) or total <= 0:
+        return None
+    meta = _meta_of(point)
+    top = []
+    for donor in (meta.get("donors") or [])[:_DONOR_TOP_N]:
+        if not isinstance(donor, dict) or not _is_amount(donor.get("amount_usd")):
+            continue
+        amount = float(donor["amount_usd"])
+        top.append(
+            {"name": str(donor.get("name") or ""), "amount_usd": amount, "share_pct": round(amount / total * 100, 1)}
+        )
+    block: dict = {
+        "total_usd": total,
+        "as_of_date": point.get("as_of_date"),
+        "fetched_at": provenance_block(point).get("fetched_at"),
+        "top": top,
+        "donor_count": meta.get("donor_count"),
+    }
+    for key in ("others_usd", "shared_usd", "not_specified_usd"):
+        if _is_amount(meta.get(key)) and meta[key] != 0:
+            block[key] = meta[key]
+    return {k: v for k, v in block.items() if v not in (None, "")}
+
+
 def _fts_funding_row(code: str, fts: dict, received: dict, regional: bool, iso: str) -> dict:
     meta = _meta_of(received)
     as_of = received.get("as_of_date")
@@ -312,6 +394,10 @@ def _fts_funding_row(code: str, fts: dict, received: dict, regional: bool, iso: 
     for key in ("sectors_shared_usd", "sectors_not_specified_usd"):
         if meta.get(key) is not None:
             row[key] = meta[key]
+    donor = fts.get(FTS_DONOR_INDICATOR)
+    donors = _donor_block(donor) if donor is not None else None
+    if donors is not None:
+        row["donors"] = donors
     return _mark_regional(row, _countries_of(received)) if regional else row
 
 
@@ -429,6 +515,7 @@ def drop_shadowed_funding(rows: list[dict], country_iso3: str, now: datetime | N
     fresh HDX row exists, the FTS funding rows of that appeal are removed. Other
     indicators are never touched.
     """
+    rows = hide_donor_rows(rows)
     iso = (country_iso3 or "").strip().upper()
     if not iso:
         return list(rows)
@@ -461,6 +548,104 @@ def drop_shadowed_funding(rows: list[dict], country_iso3: str, now: datetime | N
             continue
         kept.append(r)
     return kept
+
+
+_SITREP_HIDDEN_KEYS = ("donors", "sectors", "sectors_omitted", "sectors_shared_usd", "sectors_not_specified_usd")
+
+
+def _year_of(text) -> int | None:
+    head = str(text or "")[:4]
+    return int(head) if head.isdigit() else None
+
+
+def _sitrep_row(row: dict) -> dict:
+    return {k: v for k, v in row.items() if k not in _SITREP_HIDDEN_KEYS}
+
+
+def _hdx_appeal_rows(iso: str, rows: list[dict], now: datetime) -> list[dict]:
+    """Per-appeal rows from HDX HAPI funding rows, used when the store has no fresh appeal.
+
+    Skipped: requirements of zero or less, plans starting after the current UTC year, and
+    codes the store holds as regional plans. A row's plan year is its end year (else its
+    start year), capped at the current year. Only the newest year is kept, one row per
+    appeal, and the duplicate with the most funding reported wins.
+    """
+    current = now.astimezone(UTC).year
+    today = now.astimezone(UTC).date().isoformat()
+    try:
+        regional = {_code_of(r) for r in _regional_rows(iso)}
+    except Exception as exc:
+        logger.warning("Appeal funding: regional plans unavailable for %s: %s", iso, exc)
+        regional = set()
+    candidates: list[dict] = []
+    for raw in rows:
+        if not isinstance(raw, dict):
+            continue
+        required = raw.get("requirements_usd")
+        if not _is_amount(required) or required <= 0:
+            continue
+        start_year = _year_of(raw.get("reference_period_start"))
+        if start_year is not None and start_year > current:
+            continue
+        end_text = str(raw.get("reference_period_end") or "")[:10]
+        plan_year = _year_of(end_text) or start_year
+        if plan_year is None:
+            continue
+        code = str(raw.get("appeal_code") or "").strip()
+        if code and code in regional:
+            continue
+        funding = raw.get("funding_usd")
+        received = max(0.0, float(funding)) if _is_amount(funding) else None
+        year = min(plan_year, current)
+        row = {
+            "appeal_code": code,
+            "appeal_name": str(raw.get("appeal_name") or ""),
+            "appeal_type": str(raw.get("appeal_type") or ""),
+            "year": year,
+            "source": "hdx",
+            "as_of_date": min(today, end_text or f"{year}-12-31"),
+            "required_usd": required,
+            "received_usd": received,
+            "gap_usd": None if received is None else max(0.0, required - received),
+            "coverage_pct": None if received is None else round(received / required * 100, 1),
+        }
+        candidates.append({k: v for k, v in row.items() if v not in (None, "")})
+    if not candidates:
+        return []
+    newest = max(c["year"] for c in candidates)
+    best: dict[str, dict] = {}
+    for c in candidates:
+        if c["year"] != newest:
+            continue
+        key = c.get("appeal_code") or c.get("appeal_name")
+        if not key:
+            continue
+        prev = best.get(key)
+        if prev is None or c.get("received_usd", -1.0) > prev.get("received_usd", -1.0):
+            best[key] = c
+    return sorted(best.values(), key=lambda r: -r["required_usd"])
+
+
+def current_funding(country_iso3: str, hdx_rows: list[dict] | None = None, now: datetime | None = None) -> list[dict]:
+    """Funding per appeal for a SITREP: one row per appeal, never summed.
+
+    Country appeals come from appeal_funding (FTS first, HDX fallback) for plan years up
+    to the current UTC year, without donor or sector detail. When the store has none,
+    the HDX HAPI funding rows in ``hdx_rows`` stand in. A store error is logged and
+    treated as an empty store.
+    """
+    iso = (country_iso3 or "").strip().upper()
+    now = now or datetime.now(UTC)
+    current = now.astimezone(UTC).year
+    try:
+        stored = appeal_funding(iso, now=now)["appeals"]
+    except Exception as exc:
+        logger.warning("Appeal funding: indicator store unavailable for %s: %s", iso, exc)
+        stored = []
+    appeals = [_sitrep_row(r) for r in stored if r["year"] <= current]
+    if appeals or not hdx_rows:
+        return appeals
+    return _hdx_appeal_rows(iso, hdx_rows, now)
 
 
 def discrepancies(country_iso3: str) -> list[dict]:

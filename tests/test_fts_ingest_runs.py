@@ -66,17 +66,47 @@ def _flow(received=1_716_000.0):
     }
 
 
+def _donors(total=1_716_000.0):
+    """A minimal organization flow: two named donors and no shared money."""
+    return {
+        "ok": True,
+        "data": {
+            "report1": {
+                "fundingTotals": {
+                    "total": total,
+                    "objects": [
+                        {
+                            "type": "Organization",
+                            "direction": "source",
+                            "singleFundingObjects": [
+                                {"id": 1, "name": "United Kingdom", "totalFunding": 1_000_000.0},
+                                {"id": 2, "name": "Germany", "totalFunding": total - 1_000_000.0},
+                            ],
+                            "sharedFundingTotal": None,
+                        }
+                    ],
+                },
+            }
+        },
+        "status_code": 200,
+        "error_class": "",
+        "retry_after": None,
+    }
+
+
 class FakeFTSClient:
     """Injected client: returns queued responses and counts fetches.
 
-    ``flows`` maps a plan id to queued flow responses (the last one repeats).
+    ``flows`` and ``donors`` map a plan id to queued responses (the last one repeats).
     """
 
-    def __init__(self, responses, flows=None):
+    def __init__(self, responses, flows=None, donors=None):
         self._responses = list(responses)
         self._flows = flows or {}
+        self._donors = donors or {}
         self.calls = 0
         self.flow_calls = []
+        self.donor_calls = []
 
     def get_plans(self, year, limit=300):  # noqa: ARG002 - fixed adapter call shape
         index = min(self.calls, len(self._responses) - 1)
@@ -88,6 +118,13 @@ class FakeFTSClient:
         queue = self._flows.get(plan_id)
         if not queue:
             return _flow()
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def get_plan_donors(self, plan_id):
+        self.donor_calls.append(plan_id)
+        queue = self._donors.get(plan_id)
+        if not queue:
+            return _donors()
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
 
@@ -715,6 +752,7 @@ def test_real_flow_run_stores_plan_round_and_all_funding_indicators(real_flows):
         ("fts_funding_pledged_usd", "HSDN26"): 0.0,
         ("fts_funding_gap_usd", "HSDN26"): 0.0,
         ("fts_funding_coverage_pct", "HSDN26"): 171.6,
+        ("fts_funding_donors_usd", "HSDN26"): 1_716_000.0,
     }
 
 
@@ -797,3 +835,143 @@ def test_after_store_hook_failure_is_logged_and_does_not_change_the_outcome(monk
 
     assert result["status"] == "ok"
     assert result["points"] == 4
+
+
+# ── Donor rotation and closing-year flow rotation ─────────────────────────────
+
+
+def _coded_plans(count: int, year: int = YEAR):
+    """``count`` single-country SDN plans, each with its own appeal code (HC01, HC02, ...)."""
+    return [
+        _plan(
+            id=1000 + index,
+            planVersion={
+                "id": index,
+                "name": f"Sudan plan {index}",
+                "code": f"HC{index:02d}",
+                "startDate": f"{year}-01-01T00:00:00.000Z",
+                "endDate": f"{year}-12-31T00:00:00.000Z",
+            },
+            categories=[{"name": "Humanitarian Response Plan", "group": "planType"}],
+            locations=[{"iso3": "SDN"}],
+            revisedRequirements=1_000_000.0,
+            origRequirements=1_000_000.0,
+        )
+        for index in range(1, count + 1)
+    ]
+
+
+def _donor_rows():
+    return {key[4]: value for key, value in _stored().items() if key[0] == "fts" and key[1] == "fts_funding_donors_usd"}
+
+
+def _cursor():
+    return json.loads(source_runs.source_state("fts", SCOPE)["cursor"])
+
+
+def test_eight_coded_plans_get_two_donor_calls_and_donor_rows():
+    plans = _coded_plans(8)
+    fake = FakeFTSClient([_page(plans)])
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "ok"
+    assert fake.donor_calls == [1001, 1002]  # all missing: ties break by plan id
+    assert set(_donor_rows()) == {"HC01", "HC02"}
+    assert _cursor()["donors_ok"] == 2
+    assert _cursor()["donors_failed"] == 0
+
+
+def test_second_forced_run_the_same_day_picks_the_next_two_plans():
+    plans = _coded_plans(8)
+    fake = FakeFTSClient([_page(plans)])
+    _run_fts(fake)
+    first = list(fake.donor_calls)
+
+    _run_fts(fake, force=True)
+
+    second = fake.donor_calls[len(first) :]
+    assert len(second) == 2
+    assert set(first).isdisjoint(second)
+    assert len(_donor_rows()) == 4
+
+
+def test_replayed_run_makes_no_donor_calls():
+    fake = FakeFTSClient([_page(_coded_plans(8))])
+    _run_fts(fake)
+    calls_after_first = list(fake.donor_calls)
+
+    replay = _run_fts(fake)
+
+    assert replay["replayed"] is True
+    assert fake.donor_calls == calls_after_first
+
+
+def test_donor_failure_keeps_the_run_ok_and_is_recorded_for_the_rotation():
+    plans = _coded_plans(8)  # two donor calls: the first fails, the second succeeds
+    donors = {plans[0]["id"]: [_error(503, "server")]}
+    fake = FakeFTSClient([_page(plans)], donors=donors)
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "ok"
+    assert result["rejected"] == 0
+    assert set(_donor_rows()) == {"HC02"}
+    cursor = _cursor()
+    assert cursor["donors_failed"] == 1
+    assert cursor["donors_ok"] == 1
+    assert list(cursor["donor_failed_at"]) == [str(plans[0]["id"])]
+
+
+def test_donor_rate_limit_stops_donor_calls_without_failing_the_run():
+    plans = _coded_plans(8)
+    fake = FakeFTSClient([_page(plans)], donors={plans[0]["id"]: [_error(429, "rate_limit", retry_after=0)]})
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "ok"
+    assert fake.donor_calls == [plans[0]["id"]]
+    assert _cursor()["donors_failed"] == 0
+    assert _cursor()["donor_failed_at"] == {}
+
+
+def test_closing_year_flows_only_the_rotation_and_stays_ok(real_flows):
+    plans = _coded_plans(8, year=2026)
+    fake = FakeFTSClient([_page(plans)])
+
+    result = _run_fts(fake, year=2026, scheduled_for="2027-01-05")
+
+    assert result["status"] == "ok"
+    assert len(fake.flow_calls) == 2
+    assert len(set(fake.flow_calls)) == 2
+    assert len(fake.donor_calls) == 2
+
+
+def test_current_year_flows_every_plan(real_flows):
+    plans = _coded_plans(8)
+    fake = FakeFTSClient([_page(plans)])
+
+    result = _run_fts(fake)
+
+    assert result["status"] == "ok"
+    assert len(fake.flow_calls) == 8
+
+
+def test_closing_year_flow_failure_is_remembered_in_the_cursor(real_flows):
+    plans = _coded_plans(1, year=2026)
+    fake = FakeFTSClient([_page(plans)], flows={plans[0]["id"]: [_error(404, "client")]})
+
+    result = _run_fts(fake, year=2026, scheduled_for="2027-01-05")
+
+    assert result["status"] == "partial"
+    assert list(_cursor()["flow_failed_at"]) == [str(plans[0]["id"])]
+
+
+def test_current_year_flow_failure_is_not_remembered(real_flows):
+    plans = _coded_plans(1, year=2026)
+    fake = FakeFTSClient([_page(plans)], flows={plans[0]["id"]: [_error(404, "client")]})
+
+    result = _run_fts(fake, year=2026, scheduled_for="2026-12-29")
+
+    assert result["status"] == "partial"
+    assert _cursor()["flow_failed_at"] == {}

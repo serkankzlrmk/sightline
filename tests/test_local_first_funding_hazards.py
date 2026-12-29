@@ -112,18 +112,34 @@ def test_all_three_funding_tools_serve_fts_appeals_locally(store, monkeypatch):
 
 
 def test_hdx_answers_an_appeal_when_its_fts_received_point_is_expired(store, monkeypatch):
-    _seed_funding(years=(2026,))
-    indicators.store_points(
-        [_point("hdx", "hdx_funding_received_usd", 250.0, 2026, "HSDN26", {"appeal_code": "HSDN26"})]
-    )
+    year = datetime.now(UTC).year  # the current plan year: its FTS window is 72 hours
+    code = f"HSDN{str(year)[2:]}"
+    _seed_funding(years=(year,))
+    indicators.store_points([_point("hdx", "hdx_funding_received_usd", 250.0, year, code, {"appeal_code": code})])
     _refresh_fetched_at()
     stale = (datetime.now(UTC) - timedelta(hours=73)).isoformat(timespec="seconds")
     _refresh_fetched_at(source="fts", fetched_at=stale)
     monkeypatch.setattr(fts_tools, "get_fts_client", lambda: None)
-    body = json.loads(fts_tools.fts_get_funding_plan.invoke({"country_code": "SDN", "year": 2026}))
+    body = json.loads(fts_tools.fts_get_funding_plan.invoke({"country_code": "SDN", "year": year}))
     assert body["served_from"] == "local"
-    hrp = next(a for a in body["appeals"] if a["appeal_code"] == "HSDN26")
+    hrp = next(a for a in body["appeals"] if a["appeal_code"] == code)
     assert hrp["source"] == "hdx" and hrp["received_usd"] == 250.0
+
+
+def test_closing_year_fts_row_five_days_old_is_served_locally(store, monkeypatch):
+    closed = datetime.now(UTC).year - 1  # a closed plan year keeps its FTS rows for 10 days
+    code = f"HSDN{str(closed)[2:]}"
+    indicators.store_points(
+        [_point("fts", "fts_funding_received_usd", 400.0, closed, code, {"appeal_code": code, "required_usd": 1000.0})]
+    )
+    five_days = (datetime.now(UTC) - timedelta(days=5)).isoformat(timespec="seconds")
+    _refresh_fetched_at(source="fts", fetched_at=five_days)
+    monkeypatch.setattr(fts_tools, "get_fts_client", lambda: pytest.fail("live FTS called"))
+    body = json.loads(fts_tools.fts_get_funding_plan.invoke({"country_code": "SDN", "year": closed}))
+    assert body["served_from"] == "local"
+    assert body["warnings"] == []
+    assert body["freshness"]["ttl_s"] == 8 * 86400
+    assert body["freshness"]["hard_max_age_s"] == 10 * 86400
 
 
 def test_requirement_only_appeal_is_marked_as_received_not_available(store, monkeypatch):
@@ -379,3 +395,17 @@ def test_eonet_days_filter(store, monkeypatch):
     assert body["served_from"] == "local" and body["count"] == 0
     body = json.loads(eonet_tools.eonet_events.invoke({"days": 30, "category": "wildfires"}))
     assert body["count"] == 1
+
+
+def test_donors_are_in_the_stored_answer_without_a_live_call(store, monkeypatch):
+    _seed_funding()
+    donor_meta = {"appeal_code": "HSDN26", "donors": [{"name": "Donor A", "amount_usd": 200.0}], "donor_count": 1}
+    indicators.store_points([_point("fts", indicators.FTS_DONOR_INDICATOR, 400.0, 2026, "HSDN26", donor_meta)])
+    _refresh_fetched_at()
+    monkeypatch.setattr(hdx_tools, "get_hdx_client", lambda: pytest.fail("live HDX called"))
+    monkeypatch.setattr(fts_tools, "get_fts_client", lambda: pytest.fail("live FTS called"))
+    hdx = json.loads(hdx_tools.hdx_get_funding.invoke({"country_code": "SDN"}))
+    hrp = next(a for a in hdx["appeals"] if a["appeal_code"] == "HSDN26")
+    assert hrp["donors"]["total_usd"] == 400.0
+    assert hrp["donors"]["top"] == [{"name": "Donor A", "amount_usd": 200.0, "share_pct": 50.0}]
+    assert "own date" in hdx["note"] and "whole plan" in hdx["note"]

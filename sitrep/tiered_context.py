@@ -37,12 +37,18 @@ def _iso3_for(country: str) -> str:
         return ""
 
 
-def _verified_figures(iso3: str, limit: int) -> list[dict[str, Any]]:
-    """Newest national tier-1 point per (source, indicator)."""
+def _verified_figures(iso3: str, limit: int, exclude_funding: bool = False) -> list[dict[str, Any]]:
+    """Newest national tier-1 point per (source, indicator).
+
+    With ``exclude_funding`` the appeal funding indicators are dropped before the limit,
+    because the SITREP already carries them as per-appeal lines.
+    """
     from datasources import indicators as ind
-    from sightline_read.indicators import drop_shadowed_funding
+    from sightline_read.indicators import FUNDING_INDICATORS, drop_shadowed_funding
 
     rows = drop_shadowed_funding(ind.latest(country_iso3=iso3, tier="tier_1_core", limit=500), iso3)
+    if exclude_funding:
+        rows = [r for r in rows if r.get("indicator") not in FUNDING_INDICATORS]
     newest: dict[tuple[str, str], dict[str, Any]] = {}
     for r in rows:
         if r.get("source_tier") != "tier_1_core":  # defensive: never blend tiers
@@ -107,14 +113,18 @@ def _live_signals(iso3: str, limit: int) -> list[dict[str, Any]]:
 
 
 def fetch_tiered_context(
-    country: str, *, max_figures: int = _MAX_FIGURES, max_signals: int = _MAX_SIGNALS
+    country: str,
+    *,
+    max_figures: int = _MAX_FIGURES,
+    max_signals: int = _MAX_SIGNALS,
+    exclude_funding: bool = False,
 ) -> dict[str, Any] | None:
     """Tier-1 figures and tier-3 signals for ``country``, or None if neither."""
     iso3 = _iso3_for(country)
     if not iso3:
         return None
     try:
-        figures = _verified_figures(iso3, max_figures)
+        figures = _verified_figures(iso3, max_figures, exclude_funding=exclude_funding)
     except Exception as exc:
         logger.info("Tiered context: indicator store unavailable for %s: %s", iso3, exc)
         figures = []
@@ -158,7 +168,8 @@ def format_tiered_for_prompt(ctx: dict[str, Any] | None) -> str:
     if figures:
         lines.append(f"## {VERIFIED_HEADING}")
         lines.append(
-            "These are the ONLY figures you may state as exact numbers. Quote them with their source and "
+            "Together with any appeal funding lines above, these are the ONLY figures you may state as exact numbers. "
+            "Quote them with their source and "
             "as-of date. Do not add, average or convert them (stocks and flows, rounds and units never combine)."
         )
         lines.extend(_figure_line(f) for f in figures)

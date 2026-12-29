@@ -264,6 +264,8 @@ _FUNDING_NOTE = (
     "and unspecified sector money is not split across sectors, and regional amounts are not the country's "
     "share. Each row names its plan year. From January to March the closing year can appear beside the new "
     "one, so rows of two plan years must not be added together. Appeals are never added together."
+    + " Top donors per appeal carry their own date and are usable for 10 days; donor shares are percentages "
+    "of the donor total, not of received. On a regional plan the donors describe the whole plan, not the country."
 )
 
 
@@ -287,7 +289,7 @@ def funding_local(
     if not _ISO3.match(code):
         return None
     try:
-        from sightline_read.indicators import appeal_funding
+        from sightline_read.indicators import _funding_window, appeal_funding
 
         now = now or datetime.now(UTC)
         found = appeal_funding(code, year=year, now=now)
@@ -302,9 +304,10 @@ def funding_local(
             spec = get_source(row.get("source") or "")
             if fetched is None or spec is None:
                 continue
+            ttl_s, hard_s = _funding_window(row.get("source") or "", "", row.get("year"), now)
             if not oldest or fetched < _parse_utc(oldest["fetched_at"]):
-                oldest = {"fetched_at": row["fetched_at"], "spec": spec}
-            if (now - fetched).total_seconds() >= spec.freshness_ttl_s:
+                oldest = {"fetched_at": row["fetched_at"], "ttl_s": ttl_s, "hard_s": hard_s}
+            if (now - fetched).total_seconds() >= ttl_s:
                 stale.append(str(row.get("appeal_code") or row.get("source")))
         warnings = []
         if stale:
@@ -315,13 +318,12 @@ def funding_local(
             )
         freshness = {"fetched_at": "", "age_s": None, "ttl_s": None, "hard_max_age_s": None}
         if oldest:
-            spec = oldest["spec"]
             age_s = max(0, int((now - _parse_utc(oldest["fetched_at"])).total_seconds()))
             freshness = {
                 "fetched_at": oldest["fetched_at"],
                 "age_s": age_s,
-                "ttl_s": spec.freshness_ttl_s,
-                "hard_max_age_s": spec.hard_max_age_s,
+                "ttl_s": oldest["ttl_s"],
+                "hard_max_age_s": oldest["hard_s"],
             }
         body = {
             "served_from": "local_stale" if stale else "local",

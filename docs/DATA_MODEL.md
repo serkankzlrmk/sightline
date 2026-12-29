@@ -135,6 +135,11 @@ FTS received rows carry in `meta`: `plan_id`, `plan_name`, `plan_type`, `appeal_
 `sectors_not_specified_usd` and a note that received is paid plus commitments with pledges excluded.
 Shared and unspecified money is never split across sectors.
 
+FTS donors are stored as `fts_funding_donors_usd` (one row per coded plan, `round` = appeal code). The value is
+the plan's donor total, and `meta` holds `plan_id`, `appeal_code`, `donors` (top 10 named donors with
+`amount_usd`), `donor_count`, `others_usd`, `shared_usd` (may be null or negative) and `not_specified_usd`.
+A zero total is stored too, so the weekly rotation advances. The row has its own `fetched_at`.
+
 Year selection (`sightline_read.indicators.appeal_funding`): for each appeal the FTS row wins over HDX
 before any year is chosen. Then the years are chosen once per scope (country or regional) across both
 sources: an explicit `year` returns that year only; otherwise the newest year up to the current

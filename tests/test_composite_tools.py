@@ -307,3 +307,9 @@ def test_default_tool_counts_by_role():
         assert gone not in admin
     assert premium - free == {"sql_query"}
     assert len(admin) - len(premium) == 5
+
+
+def test_get_funding_description_names_top_donors():
+    tools = _tools(_available([]))
+    description = tools["get_funding"].description
+    assert "donors" in description and "top" in description

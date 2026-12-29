@@ -76,6 +76,9 @@ the per-source names.
 - `hdx_get_funding`, `fts_get_funding_plan` and `fts_get_funding_gap` serve per-appeal funding
   (`scope: "per_appeal"`, with `appeals` and `regional_appeals`). OCHA FTS is the primary source and HDX
   HAPI fills in appeals FTS does not answer. Appeals are never summed.
+- An FTS appeal can carry a `donors` block: the top donors (name, amount and `share_pct` of the donor total),
+  the donor count and the remainders (`others_usd`, `shared_usd`, `not_specified_usd`). It has its own
+  `as_of_date` and is usable for 10 days. On a regional plan the donors describe the whole plan.
 - The FTS tools serve locally for the requested `year` (`0` means the current year) and go live when
   nothing is stored for that year. The live path reads the plan list, fetches the flow of at most five
   plans, and stops on a rate limit.

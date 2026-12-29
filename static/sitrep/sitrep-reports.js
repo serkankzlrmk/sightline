@@ -175,11 +175,25 @@ function renderSitrepReport(report, filename) {
   if (hdxSummary.idps_total && hdxSummary.idps_total > 0) {
     html += `<div class="report-kf-card hdx-kf"><div class="report-kf-value">${(hdxSummary.idps_total).toLocaleString()}</div><div class="report-kf-label">IDPs (HDX)</div></div>`;
   }
-  const hdxReq = hdxSummary.funding_required_usd || 0;
-  const hdxFund = hdxSummary.funding_funded_usd || 0;
-  if (hdxReq > 0) {
-    const pct = ((hdxFund / hdxReq) * 100).toFixed(0);
-    html += `<div class="report-kf-card hdx-kf"><div class="report-kf-value">${pct}%</div><div class="report-kf-label">Funded (HDX)</div></div>`;
+  // Appeal funding: up to 3 cards, one per appeal (never summed); older reports keep the summed card
+  const appeals = Array.isArray(hdxData.funding_appeals)
+    ? hdxData.funding_appeals.filter(a => a && typeof a === 'object')
+    : null;
+  if (appeals && appeals.length) {
+    appeals.slice(0, 3).forEach(a => {
+      const cov = a.coverage_pct;
+      const value = typeof cov === 'number' && Number.isFinite(cov) ? `${cov.toFixed(0)}%` : 'n/a';
+      const src = a.source === 'fts' ? 'OCHA FTS' : 'HDX HAPI';
+      const label = ['Funded', a.year, a.appeal_code || a.appeal_name, `(${src})`].filter(Boolean).join(' ');
+      html += `<div class="report-kf-card hdx-kf"><div class="report-kf-value">${esc(value)}</div><div class="report-kf-label">${esc(label)}</div></div>`;
+    });
+  } else {
+    const hdxReq = hdxSummary.funding_required_usd || 0;
+    const hdxFund = hdxSummary.funding_funded_usd || 0;
+    if (hdxReq > 0) {
+      const pct = ((hdxFund / hdxReq) * 100).toFixed(0);
+      html += `<div class="report-kf-card hdx-kf"><div class="report-kf-value">${pct}%</div><div class="report-kf-label">Funded (HDX)</div></div>`;
+    }
   }
   html += `</div>`;
 
