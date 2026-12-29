@@ -45,7 +45,8 @@ READER_VERSION = 2  # raise it when results change: stored reports are then read
 # this reader can accept.
 MAX_PAGE_CHARS = 25_000
 MAX_PAGE_SHAPES = 30_000
-MAX_PAGE_EDGES = 6_000  # finding cells takes long with more lines
+MAX_PAGE_EDGES = 6_000
+MAX_CROSSINGS = 6_000  # of drawn lines on one page: finding cells takes about 1 s for these
 MIN_ROWS = 3
 MAX_LABEL_CHARS = 220
 MAX_LABEL_LINES = 12  # above or below the values of one row
@@ -66,6 +67,23 @@ _CAPTION = re.compile(r"(?:table|tableau|tabla|cuadro|figure|figura|graphique|gr
 _SHARE = re.compile(r"^(?:\(.*\)|[\d.,]+\s*%)$")
 _CONTENTS = re.compile(r"\b(?:contents|sommaire|table des matières|contenido|índice)\b", re.IGNORECASE)
 _UNREADABLE = "\ufffd"
+# Doubts of the first reader that drawn cells do not remove.
+_LASTING_DOUBTS = {
+    "cell outside columns",
+    "header cell between columns",
+    "labels are ambiguous",
+    "numbers in the header",
+    "overprinted text",
+    "row of years",
+    "table of contents",
+    "text rows above the numbers",
+    "two cells in one place",
+    "unclear group header",
+    "unplaced text",
+    "unreadable text",
+    "values on two lines",
+    "values run together",
+}
 
 
 @dataclass
@@ -998,39 +1016,45 @@ def _leaf_columns(grid: list[list[_Box | None]], data: list[list[_Box | None]]) 
     return leaves
 
 
-def _header_rows(grid: list[list[_Box | None]], first: int, columns: list[int]) -> tuple[list[int], int]:
+def _rows_above(grid: list[list[_Box | None]], first: int, columns: list[int]) -> tuple[list[int], int]:
     """(header rows, first body row) above the first data row.
 
-    A second header row exists only below a merged cell or without a label of its own.
-    Any other row there is a row that holds text instead of numbers.
+    A second header row stands below a merged cell or has no label of its own. Only section
+    names may stand between the header and the first data row.
     """
     if not first:
         raise _Reject("no header")
-    rows = [0]
+    start = 0
     for r in range(1, first):
-        above, row = [grid[r - 1][c] for c in columns], [grid[r][c] for c in columns]
-        joined = any(a and a is b for a, b in zip(above, above[1:], strict=False))
-        continues = any(a and a is b for a, b in zip(above, row, strict=True))
-        unnamed = not (row[0] and row[0].text) and any(b and b.text for b in row)
-        if not (joined or continues or unnamed):
-            return rows, r
-        rows.append(r)
-    return rows, first
+        label, above = grid[r][columns[0]], grid[r - 1][columns[0]]
+        if above and above is grid[r - 1][columns[1]]:
+            above = None  # a title over several columns
+        named = bool(label and label.text)
+        others = [b for b in (grid[r][c] for c in columns[1:]) if b and b.text and b is not label]
+        if named and not others and label is not above:
+            start = start or r
+        elif start or (named and label is not above and above and above.text):
+            raise _Reject("text rows above the numbers")
+    head = list(range(start or first))
+    for r in head[:-1]:
+        row = [grid[r][c] for c in columns]
+        for a, b in [*zip(row[1:], row[2:], strict=False), *zip(row[2:], row[1:], strict=False)]:
+            # A name in one cell beside an empty one may be meant for both.
+            if a and b and a is not b and a.text and not b.text and row.count(a) == 1 and b.rows[-1] == a.rows[-1]:
+                if grid[r + 1][columns[row.index(a)]] is not a:
+                    raise _Reject("unclear group header")
+    return head, start or first
 
 
-def _look(box: _Box | None, page) -> tuple:
+def _look(box: _Box | None, fills: list[tuple]) -> tuple:
     """Font and background of a cell."""
     chars = [c for w in box.words for c in w["chars"]] if box else []
     if not box or not chars:
         return ()
     x, y = (box.x0 + box.x1) / 2, (box.top + box.bottom) / 2
-    fills = [
-        str(s.get("non_stroking_color"))
-        for s in page.rects
-        if s.get("fill") and s["x0"] < x < s["x1"] and s["top"] < y < s["bottom"]
-    ]
+    behind = [color for x0, top, x1, bottom, color in fills if x0 < x < x1 and top < y < bottom]
     font = Counter((c["fontname"], str(c.get("non_stroking_color"))) for c in chars).most_common(1)[0][0]
-    return (*font, fills[-1] if fills else "")
+    return (*font, behind[-1] if behind else "")
 
 
 def _box_value(box: _Box) -> str:
@@ -1039,9 +1063,67 @@ def _box_value(box: _Box) -> str:
     numbers = [text for text in found if _NUMBER.match(text)]
     if len(numbers) > 1 and not (len(numbers) == 2 and _only_shares(numbers[1:]) and not _only_shares(numbers[:1])):
         raise _Reject("several values in a cell")
-    if numbers and len(found) > len(numbers) and not _HEADER_WORD.search(" ".join(found)):
+    words = any(_HEADER_WORD.search(text) for text in found if text not in _NO_VALUE)
+    if len(found) > max(len(numbers), 1) and (not words or any(text in _NO_VALUE for text in found)):
+        raise _Reject("several values in a cell")
+    if not words and not numbers and box.text not in _NO_VALUE and re.search(r"\d\s+\d", box.text):
         raise _Reject("several values in a cell")
     return box.text
+
+
+def _check_row(row: list[_Box | None], numeric: list[int]) -> None:
+    """Refuse a row that may be two rows or two columns without a line between them."""
+    label = row[0]
+    if label in row[1:]:
+        raise _Reject("merged value")
+    if any(cell.is_value for box in _distinct(row) for line in box.lines for cell in line.cells[1:]):
+        raise _Reject("several values in a cell")
+    if not label or len(label.lines) < 2:
+        return
+    values = [
+        (box, line.y)
+        for box in _distinct(row[j] for j in numeric)
+        for line in box.lines[:1]
+        if any(cell.is_value for cell in line.cells)
+    ]
+    if any(
+        len(box.lines) > 1 and not _only_shares([line.cells[0].text for line in box.lines[1:]]) for box, _ in values
+    ):
+        raise _Reject("values on two lines")
+    size = label.lines[0].cells[0].size
+    ys = [y for _, y in values]
+    if ys and max(ys) - min(ys) > 0.35 * size:
+        raise _Reject("values on two lines")
+    first, last = label.lines[0].y, label.lines[-1].y
+    for box, y in values:
+        # One value is set on the first line of its label, on the middle of it, or in the middle of the cell.
+        if min(abs(y - m) for m in (first, (first + last) / 2, (box.top + box.bottom) / 2)) > 0.35 * size:
+            raise _Reject("values on two lines")
+
+
+def _check_column(boxes: list[_Box | None]) -> None:
+    """Refuse a column whose numbers do not line up: it may be two columns in one."""
+    cells = [box.lines[0].cells[0] for box in boxes if box and _is_plain_number(box)]
+    size = max(cell.size for cell in cells)
+    if all(
+        max(edge(c) for c in cells) - min(edge(c) for c in cells) > size
+        for edge in (lambda c: c.x0, lambda c: c.x1, lambda c: (c.x0 + c.x1) / 2)
+    ):
+        raise _Reject("numbers do not line up")
+
+
+def _may_be_labels(texts: list[str]) -> bool:
+    """Whether a text column between numbers could name the rows of a second table."""
+    return len(set(texts)) == len(texts) and all(_HEADER_WORD.search(text) for text in texts)
+
+
+def _check_phrases(boxes: list[_Box]) -> None:
+    """Refuse header text that runs over a line from one cell into the next."""
+    words = sorted(((w, box) for box in boxes for w in box.words), key=lambda pair: pair[0]["x0"])
+    for (a, left), (b, right) in zip(words, words[1:], strict=False):
+        size = a["bottom"] - a["top"]
+        if left is not right and abs(a["bottom"] - b["bottom"]) < 0.2 * size and b["x0"] - a["x1"] < 0.33 * size:
+            raise _Reject("text crosses a line")
 
 
 def _distinct(boxes) -> list[_Box]:
@@ -1075,7 +1157,7 @@ def _read_boxes(
     ]
     if not numeric:
         raise _TooSmall("no number column")
-    head, start = _header_rows(grid, data[0], columns)
+    head, start = _rows_above(grid, data[0], columns)
     if any(b and b.rows[-1] >= grid[start][0].rows[0] for b in boxes(head[-1]) if grid[start][0]):
         raise _Reject("no header")  # a cell reaches from the first row into the others
     header: list[list[str]] = []
@@ -1092,24 +1174,69 @@ def _read_boxes(
             else:
                 parts.append(above.text)
         header.append(parts)
-    for box in _distinct(b for r in data for j, b in enumerate(boxes(r)) if j not in numeric):
-        # Columns without a line between them: a number stands apart from the text before it.
-        if any(cell.is_value for line in box.lines for cell in line.cells[1:]):
-            raise _Reject("several values in a cell")
+    if any(
+        b.x0 - a.x1 > 1.5 * a.size
+        for j in numeric
+        for box in _distinct(grid[r][columns[j]] for r in head)
+        for line in box.lines
+        for a, b in zip(line.cells, line.cells[1:], strict=False)
+    ):
+        raise _Reject("header cell between columns")
+    for r in head[:-1]:
+        _check_phrases(_distinct(grid[r]))
+    for r in data:
+        _check_row(boxes(r), numeric)
+    for j in range(1, len(columns)):
+        column = [grid[r][columns[j]] for r in data]
+        if j in numeric:
+            _check_column(column[:-1])  # a total may be set differently
+        elif numeric[0] < j < numeric[-1] and _may_be_labels([box.text if box else "" for box in column]):
+            raise _Reject("text column between values")
     names = [" ".join(parts) for parts in header]
     if any(not names[j] for j in numeric):
         raise _Reject("missing column header")
     if len({names[j] for j in numeric}) < len(numeric):
         raise _Reject("repeated column headers")
-    looks = [(_look(grid[head[-1]][columns[j]], page), _look(data_row[j], page)) for j in numeric]
-    if all(a == b for a, b in looks) and (
-        len(numeric) == 1 or any(re.search(r"\d", re.sub(r"\b(?:19|20)\d\d\b", "", names[j])) for j in numeric)
-    ):
+    x0 = min(b.x0 for row in grid for b in row if b)
+    x1 = max(b.x1 for row in grid for b in row if b)
+    top = min(b.top for row in grid for b in row if b)
+    bottom = max(b.bottom for row in grid for b in row if b)
+    fills = [
+        (f["x0"], f["top"], f["x1"], f["bottom"], str(f.get("non_stroking_color")))
+        for f in page.rects
+        if f.get("fill") and _overlap(f["x0"], f["x1"], x0, x1) > 0 and _overlap(f["top"], f["bottom"], top, bottom) > 0
+    ]
+
+    def looks(r: int) -> list[tuple]:
+        return [_look(grid[r][columns[j]], fills) for j in numeric]
+
+    rows_look = [looks(r) for r in data]
+    alike = min(rows_look.count(looks(r)) for r in head)
+    if alike > len(data) / 3:  # a total may look like the header
         raise _Reject("header looks like a row")
 
     body: list[list[str]] = []
     for r in range(start, len(grid)):
         row = boxes(r)
+        found = _distinct(row)
+        if len(found) == 1 and any(len(line.cells) > 1 for line in found[0].lines):
+            raise _Reject("second header")
+        if (
+            r < data[-1]
+            and any(b in row[1:] for b in found)
+            and not any(
+                b and any(cell.is_value for line in b.lines for cell in line.cells) for b in (row[j] for j in numeric)
+            )
+        ):
+            if len(found) > 1 or found[0] is not row[0]:
+                raise _Reject("second header")
+        if (
+            len(found) == 1
+            and r + 1 in data
+            and (following := grid[r + 1][columns[0]])
+            and following.text[:1].islower()
+        ):
+            raise _Reject("label on two lines")
         if all(b is row[0] for b in row):
             body.append([row[0].text] + [""] * (len(columns) - 1))
             continue
@@ -1125,10 +1252,6 @@ def _read_boxes(
             else:
                 texts.append(box.text)
         body.append(texts)
-    x0 = min(b.x0 for row in grid for b in row if b)
-    x1 = max(b.x1 for row in grid for b in row if b)
-    top = min(b.top for row in grid for b in row if b)
-    bottom = max(b.bottom for row in grid for b in row if b)
     beside = 0
     for line in lines:
         if top < line.y < bottom and any(_overlap(c.x0, c.x1, x0, x1) > 0 for c in line.cells):
@@ -1148,19 +1271,37 @@ def _read_boxes(
     if above:
         i = above[-1]
         near = [c for c in lines[i].cells if _overlap(c.x0, c.x1, x0, x1) > 0]
-        if top - lines[i].bottom < 2.2 * near[0].size:
+        pitch = (bottom - grid[data[0]][columns[0]].top) / (len(grid) - data[0])
+        if top - lines[i].bottom < max(2.2 * near[0].size, pitch):
             if len(near) == 1 or _CAPTION.match(near[0].text):
                 title = title or (_title(lines, i, near[0]) if len(near) == 1 else " ".join(c.text for c in near))
-            elif len(near) > 2 and top - lines[i].bottom < near[0].size:
+            else:
                 raise _Reject("text above the cells")
     _check(names, title, body, numeric[0], drawn=True)
     return PdfTable(number, title, names, body, (round(x0, 1), round(top, 1), round(x1, 1), round(bottom, 1)))
 
 
+def _too_many_crossings(page) -> bool:
+    if len(page.edges) > MAX_PAGE_EDGES:
+        return True
+    across = {(round(e["top"]), round(e["x0"]), round(e["x1"])) for e in page.edges if e["orientation"] == "h"}
+    down = {(round(e["x0"]), round(e["top"]), round(e["bottom"])) for e in page.edges if e["orientation"] == "v"}
+    if len(across) * len(down) > 100 * MAX_CROSSINGS:
+        return True
+    crossings = {
+        (x, y)
+        for y, x0, x1 in across
+        for x, top, bottom in down
+        if x0 - 3 <= x <= x1 + 3 and top - 3 <= y <= bottom + 3
+    }
+    return len(crossings) > MAX_CROSSINGS
+
+
 def _drawn_tables(page, words: list[dict], lines: list[_Line], number: int) -> tuple[list[PdfTable], Counter]:
     tables: list[PdfTable] = []
     rejected: Counter = Counter()
-    if len(page.edges) > MAX_PAGE_EDGES:
+    if _too_many_crossings(page):
+        rejected["too many lines"] += 1
         return tables, rejected
     drawn = page.find_tables()
     for found in drawn:
@@ -1174,16 +1315,18 @@ def _drawn_tables(page, words: list[dict], lines: list[_Line], number: int) -> t
     return tables, rejected
 
 
-def _facts(table: PdfTable) -> set[tuple[str, str]]:
-    """(row label, value) of every number, without spaces and signs in the label."""
-    return {(re.sub(r"\W", "", row[0]), value) for row in table.rows for value in row[1:] if _NUMBER.match(value)}
+def _facts(table: PdfTable) -> Counter:
+    """(row label, column header, value) of every number, without spaces and signs in the names."""
 
+    def name(text: str) -> str:
+        return re.sub(r"\W", "", text)
 
-def _agree(a: PdfTable, b: PdfTable) -> bool:
-    """Whether two readings of one area say the same, apart from rows that only one has."""
-    facts_a, facts_b = _facts(a), _facts(b)
-    labels = {label for label, _ in facts_a} & {label for label, _ in facts_b}
-    return bool(labels) and {f for f in facts_a if f[0] in labels} == {f for f in facts_b if f[0] in labels}
+    return Counter(
+        (name(row[0]), name(header), value)
+        for row in table.rows
+        for header, value in zip(table.header[1:], row[1:], strict=True)
+        if _NUMBER.match(value)
+    )
 
 
 # --- public interface ------------------------------------------------------------
@@ -1195,6 +1338,7 @@ def read_page(page, number: int) -> tuple[list[PdfTable], Counter]:
     tables: list[PdfTable] = []
     rejected: Counter = Counter()
     refused: list[tuple[float, float, float, float]] = []
+    doubtful: list[tuple[float, float, float, float]] = []
     for rows, values in _candidates(lines):
         for part in _split_at_headers(lines, rows, values):
             box = (values[0][0], lines[part[0]].top, values[-1][1], lines[part[-1]].bottom)
@@ -1205,6 +1349,8 @@ def read_page(page, number: int) -> tuple[list[PdfTable], Counter]:
             except _Reject as reason:
                 rejected[str(reason)] += 1
                 refused.append(box)
+                if str(reason) in _LASTING_DOUBTS:
+                    doubtful.append(box)
 
     def touches(a, b) -> bool:
         return _overlap(a[0], a[2], b[0], b[2]) > 0 and _overlap(a[1], a[3], b[1], b[3]) > 0
@@ -1218,14 +1364,19 @@ def read_page(page, number: int) -> tuple[list[PdfTable], Counter]:
             rejected["overlapping candidates"] += 1
         else:
             kept.append(table)
-    # Drawn cells settle what alignment alone cannot. Where both readings exist they must agree.
+    # Drawn cells settle what alignment alone cannot. Where both readings exist, one must hold
+    # all numbers of the other in the same place; that one is returned.
     drawn, refused_cells = _drawn_tables(page, words, lines, number)
     for table in drawn:
         same = [other for other in kept if touches(table.bbox, other.bbox)]
-        kept = [other for other in kept if other not in same]
-        if all(_agree(table, other) for other in same):
+        if any(touches(table.bbox, box) for box in doubtful):
+            rejected["unsettled doubt"] += 1
+        elif not same:
             kept.append(table)
-        else:
+        elif len(same) == 1 and _facts(same[0]) <= _facts(table):
+            kept[kept.index(same[0])] = table
+        elif len(same) > 1 or not _facts(table) <= _facts(same[0]):
+            kept = [other for other in kept if other not in same]
             rejected["readings differ"] += 1
     rejected += refused_cells
     kept.sort(key=lambda t: (t.bbox[1], t.bbox[0]))

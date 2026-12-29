@@ -807,7 +807,7 @@ TEXT_BETWEEN = [
     ["Sector", "Target", "Trend", "Reached"],
     ["Health", "12,000", "rising", "9,000"],
     ["Nutrition", "8,500", "stable", "4,250"],
-    ["Protection", "3,100", "falling", "2,790"],
+    ["Protection", "3,100", "rising", "2,790"],
 ]
 
 
@@ -824,16 +824,13 @@ def test_drawn_group_header_is_given_to_its_columns():
     assert table.rows[0] == ["Health", "12,000", "9,000", "rising"]
 
 
-def test_text_row_below_a_drawn_header_stays_a_row():
-    rows = [TEXT_BETWEEN[0], ["Shelter", "TBD", "none", "TBD"], *TEXT_BETWEEN[1:]]
-    table = _only_table(_pdf(lambda c: _cells(c, rows)))
-    assert table.header == TEXT_BETWEEN[0]
-    assert table.rows[0] == rows[1]
-
-
 def test_drawn_title_row_is_the_title():
-    rows = [[("Results in the north", 4)], *TEXT_BETWEEN]
-    table = _only_table(_pdf(lambda c: _cells(c, rows)))
+    def draw(c):
+        _box(c, 55, 110, 495, 130)
+        _text(c, 59, 123, "Results in the north")
+        _cells(c, TEXT_BETWEEN)
+
+    table = _only_table(_pdf(draw))
     assert (table.title, table.header) == ("Results in the north", TEXT_BETWEEN[0])
 
 
@@ -898,14 +895,126 @@ def test_number_beside_drawn_cells_is_refused():
     _assert_refused(_pdf(draw), "neighbouring column")
 
 
-def test_two_readings_that_differ_are_refused(monkeypatch):
+OTHER_TABLE = [["Aden", "51", "62", "45"], ["Taiz", "72", "81", "47"], ["Ibb", "93", "10", "90"]]
+
+
+@pytest.mark.parametrize(
+    "header", [["District", "Women", "Men", "Boys"], [("District", 1), ("Women and men", 2), "Boys"]]
+)
+def test_second_header_inside_a_drawn_table_is_not_a_row(header):
+    result = extract_tables(_pdf(lambda c: _cells(c, [*PLAIN[:4], header, *OTHER_TABLE])))
+    assert all("Aden" not in [row[0] for row in table.rows] for table in result.tables)
+
+
+def test_second_header_in_one_wide_cell_keeps_both_tables():
+    def draw(c):
+        _cells(c, PLAIN[:4])
+        _box(c, 55, 210, 495, 250)
+        _table(c, [["District", "Women", "Men", "Boys"]], top=238, columns=(59, 259, 339, 419))
+        _cells(c, OTHER_TABLE, top=250, header_fill=None)
+
+    tables = extract_tables(_pdf(draw)).tables
+    assert [t.header for t in tables] == [PLAIN[0], ["District", "Women", "Men", "Boys"]]
+
+
+@pytest.mark.parametrize("top", [105, 115, 125])
+def test_text_row_is_not_the_header_when_the_header_stands_above_the_cells(top):
+    def draw(c):
+        _table(c, TEXT_BETWEEN[:1], top=top, columns=(59, 259, 339, 419))
+        _cells(c, [["Shelter", "TBD", "planned", "ongoing"], *TEXT_BETWEEN[1:]], header_fill=None)
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+def test_text_row_below_a_drawn_group_header_is_refused():
+    rows = [["Sector", ("Reached", 2), "Share"], ["Shelter", "TBD", "planned", "open"], *PLAIN[1:]]
+    _assert_refused(_pdf(lambda c: _cells(c, rows)), "text rows above the numbers")
+
+
+@pytest.mark.parametrize("lines", [(203, 192, 203), (203, 203, 203), (192, 203, 203)])
+def test_two_rows_in_one_drawn_cell_are_refused(lines):
+    def draw(c):
+        _cells(c, [*PLAIN[:2], ["", "", "", ""], *PLAIN[2:4], ["Water", "5", "4", "80%"]], pitch=30)
+        _text(c, 59, 200, "Shelter")
+        _text(c, 59, 211, "Education")
+        for x, y, text in zip((259, 339, 419), lines, ("8,111", "77", "9%"), strict=True):
+            _text(c, x, y + 8, text)
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+def test_two_columns_in_one_drawn_cell_are_refused():
+    def draw(c):
+        rows = [["Sector", "", "All"], ["Health", "", "9"], ["Food", "", "8"], ["Wash", "", "7"], ["Cash", "", "6"]]
+        _cells(c, rows, edges=(55, 255, 415, 495))
+        for x, y, text in ((259, 0, "Women"), (359, 0, "Men"), (259, 1, "12"), (359, 2, "13"), (259, 3, "14")):
+            _text(c, x, 143 + 20 * y, text)
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+def test_group_header_written_over_a_line_is_refused():
+    def draw(c):
+        _cells(c, [["Sector", "", "", ""], ["", "Women", "Trend", "Men"], *TEXT_BETWEEN[1:]])
+        _text(c, 300, 143, "Reached in 2026")
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+def test_group_header_in_one_of_several_empty_cells_is_refused():
+    rows = [["Sector", "", "Reached 2026", ""], ["", "Women", "Girls", "Men"], *PLAIN[1:]]
+    _assert_refused(_pdf(lambda c: _cells(c, rows)), "unclear group header")
+
+
+def test_two_drawn_tables_that_touch_side_by_side_are_refused():
+    def draw(c):
+        _cells(c, [["Sector", "Target"], ["Health", "12"], ["Food", "13"], ["Wash", "14"]], edges=(55, 150, 230))
+        _cells(c, [["District", "Women"], ["Aden", "52"], ["Taiz", "53"], ["Ibb", "54"]], edges=(230, 330, 410))
+
+    _assert_refused(_pdf(draw), "text column between values")
+
+
+def test_label_and_value_in_one_drawn_cell_are_refused():
+    _assert_refused(_pdf(lambda c: _cells(c, [*TEXT_BETWEEN, [("Total 55", 2), "new", "7"]])), "merged value")
+
+
+def test_rows_below_the_drawn_cells_are_kept():
+    def draw(c):
+        _cells(c, PLAIN[:4])
+        _table(c, [["Water", "700", "600", "86%"], ["Cash", "300", "200", "67%"]], top=223, columns=(59, 259, 339, 419))
+
+    assert [row[0] for row in _only_table(_pdf(draw)).rows][-2:] == ["Water", "Cash"]
+
+
+@pytest.mark.parametrize("grid", [(250, 175), (120, 80)])
+def test_page_full_of_lines_is_not_searched_for_cells(grid, monkeypatch):
+    monkeypatch.setattr("pdfplumber.page.Page.find_tables", lambda *args: pytest.fail("searched"))
+
+    def draw(c):
+        for i in range(grid[0]):
+            c.line(10, 10 + 3 * i, 580, 10 + 3 * i)
+        for i in range(grid[1]):
+            c.line(10 + 3 * i, 5, 10 + 3 * i, 830)
+
+    assert extract_tables(_pdf(draw)).tables == []
+
+
+@pytest.mark.parametrize("change", ["value", "headers", "columns", "rows"])
+def test_two_readings_that_differ_are_refused(change, monkeypatch):
     data = _pdf(lambda c: _cells(c, PLAIN))
     assert _only_table(data).rows == PLAIN[1:]
     read = pdf_tables._read_boxes
 
     def altered(*args):
         table = read(*args)
-        table.rows[0][1] = "21,000"
+        if change == "value":
+            table.rows[0][1] = "21,000"
+        elif change == "headers":
+            table.header[1:3] = table.header[2:0:-1]
+        elif change == "columns":
+            table.rows = [[a, c, b, d] for a, b, c, d in table.rows]
+        else:
+            table.rows[:2] = [["Health Nutrition", "x 12", "9,000", "75%"]]
         return table
 
     monkeypatch.setattr(pdf_tables, "_read_boxes", altered)
