@@ -883,7 +883,7 @@ class HDXClient:
                     "availability": self.get_data_availability(location_code=code, limit=100),
                     "refugees": self.get_refugees(location_code=code, limit=200),
                     "idps": self.get_idps(location_code=code, limit=10),
-                    "funding": self.get_funding(location_code=code, limit=10),
+                    "funding": self.get_funding(location_code=code, limit=1000),
                     "conflict": self.get_conflict_events(location_code=code, limit=10),
                     "population": self.get_population(location_code=code, limit=10),
                     "food_security": self.get_food_security(location_code=code, limit=10),
@@ -995,13 +995,11 @@ class HDXClient:
             context["summary"]["idps_total"] = total_idps
             context["data_sources"]["idps"] = overview["idps"].to_sitrep_context()
 
-        # Finansman özeti
-        if overview["funding"].success and overview["funding"].data:
-            total_required = sum(f.get("requirements_usd", 0) or 0 for f in overview["funding"].data)
-            total_funded = sum(f.get("funding_usd", 0) or 0 for f in overview["funding"].data)
-            context["summary"]["funding_required_usd"] = total_required
-            context["summary"]["funding_funded_usd"] = total_funded
-            context["data_sources"]["funding"] = overview["funding"].to_sitrep_context()
+        # Finansman: appeal by appeal, never summed (OCHA FTS first, HDX rows as fallback)
+        from sightline_read.indicators import current_funding
+
+        hdx_funding = overview["funding"].data if overview["funding"].success else None
+        context["funding_appeals"] = current_funding(location_code, hdx_rows=hdx_funding)
 
         # Çatışma özeti
         if overview["conflict"].success:

@@ -30,6 +30,7 @@ def summary_env(tmp_path, monkeypatch):
         raise AssertionError("upstream call in local-only mode")
 
     monkeypatch.setattr(cs, "_fetch_hdx_data", _boom)
+    monkeypatch.setattr("sightline_read.indicators.current_funding", lambda *a, **k: [])
     monkeypatch.setattr(cs, "_fetch_gdacs_alerts", _boom)
     monkeypatch.setattr(cs, "_fetch_worldbank_profile", _boom)
     monkeypatch.setattr(

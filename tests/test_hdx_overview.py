@@ -264,6 +264,10 @@ class TestCompactOverviewToolOutput:
     """Verify hdx_get_country_overview returns compact, cited JSON under 8K chars."""
 
     def test_massive_overview_is_compacted_under_8k_with_citations(self, monkeypatch):
+        from sightline_read import indicators
+
+        # No FTS appeal rows in the store: the HDX rows in this overview are the only funding source
+        monkeypatch.setattr(indicators, "appeal_funding", lambda *a, **k: {"appeals": [], "regional_appeals": []})
         large_overview = {
             "availability": HDXResult(
                 success=True,
@@ -423,9 +427,16 @@ class TestCompactOverviewToolOutput:
         expected_2025_refugees = sum(10000 + i for i in range(100))
         assert parsed["summary"]["refugees_total"] == expected_2025_refugees
         assert parsed["summary"]["refugees_period"] == "2025-01-01"
-        assert parsed["summary"]["funding_required_usd"] == 1_000_000_000
-        assert parsed["summary"]["funding_funded_usd"] == 250_000_000
-        assert parsed["summary"]["funding_pct"] == 25.0
+        # Funding is listed per appeal (never summed): first 5 of the 10 HDX rows, the rest counted as omitted
+        assert "funding_required_usd" not in parsed["summary"]
+        assert "funding_funded_usd" not in parsed["summary"]
+        assert "funding_pct" not in parsed["summary"]
+        assert len(parsed["summary"]["funding_by_appeal"]) == 5
+        assert parsed["summary"]["funding_appeals_omitted"] == 5
+        assert {r["source"] for r in parsed["summary"]["funding_by_appeal"]} == {"hdx"}
+        assert {r["required_usd"] for r in parsed["summary"]["funding_by_appeal"]} == {100_000_000.0}
+        assert parsed["categories"]["funding"]["rows"] == []
+        assert "funding_by_appeal" in parsed["categories"]["funding"]["note"]
         assert parsed["summary"]["conflict_events_total"] == 200
         assert parsed["summary"]["conflict_fatalities_total"] == 500
         assert parsed["summary"]["risk_class"] == "Very High"

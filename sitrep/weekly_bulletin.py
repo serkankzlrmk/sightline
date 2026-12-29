@@ -395,7 +395,8 @@ def generate_crisis_summary(
     # Build HDX context section if available
     hdx_section = ""
     if hdx_context_text:
-        hdx_section = f"\n\n**Quantitative Humanitarian Data (HDX):**\n{hdx_context_text}\n"
+        hdx_section = f"\n\n**Quantitative Humanitarian Data (HDX, OCHA FTS):**\n{hdx_context_text}\n"
+        hdx_section += "Quote each appeal with its plan year and source. Never add appeals or plan years together.\n"
 
     prompt = _CRISIS_SUMMARY_USER.format(
         country=country,

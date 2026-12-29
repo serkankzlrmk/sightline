@@ -142,6 +142,15 @@ def _format_country_overview(
         if not hasattr(val, "success"):
             categories[key] = val
             continue
+        if key == "funding":
+            # Per appeal, never summed; also when the HDX funding call failed (the store may still answer)
+            from sightline_read.indicators import current_funding
+
+            appeals = current_funding(iso3, hdx_rows=val.data if val.success else None)
+            if appeals:
+                summary["funding_by_appeal"] = appeals[:5]
+                if len(appeals) > 5:
+                    summary["funding_appeals_omitted"] = len(appeals) - 5
         total_checked += 1
         if not val.success:
             failed_count += 1
@@ -166,6 +175,8 @@ def _format_country_overview(
             continue
 
         selected = rows
+        if key == "funding":
+            selected = []  # listed per appeal in summary["funding_by_appeal"]
         if key == "refugees" and rows:
             period, latest_rows = _latest_period_rows(rows)
             summary["refugees_total"] = sum(r.get("population") or 0 for r in latest_rows)
@@ -178,14 +189,6 @@ def _format_country_overview(
             if period:
                 summary["idps_period"] = period
             selected = sorted(latest_rows, key=lambda r: r.get("population") or 0, reverse=True)
-        elif key == "funding" and rows:
-            total_req = sum(r.get("requirements_usd") or 0 for r in rows)
-            total_fun = sum(r.get("funding_usd") or 0 for r in rows)
-            summary["funding_required_usd"] = total_req
-            summary["funding_funded_usd"] = total_fun
-            if total_req > 0:
-                summary["funding_pct"] = round((total_fun / total_req) * 100.0, 1)
-            selected = sorted(rows, key=lambda r: r.get("requirements_usd") or 0, reverse=True)
         elif key == "conflict" and rows:
             summary["conflict_events_total"] = sum(r.get("events") or 0 for r in rows)
             summary["conflict_fatalities_total"] = sum(r.get("fatalities") or 0 for r in rows)
@@ -209,6 +212,8 @@ def _format_country_overview(
             "record_count": val.count,
             "rows": compact_rows,
         }
+        if key == "funding":
+            cat_entry["note"] = "Per-appeal funding is in summary.funding_by_appeal (OCHA FTS, or HDX HAPI)."
         if key == "operational_presence" and rows:
             orgs = sorted(
                 {

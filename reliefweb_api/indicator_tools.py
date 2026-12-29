@@ -98,16 +98,19 @@ def query_indicators(
     # A country read without an indicator filter drops shadowed funding rows (one row per appeal).
     country_read = bool(country_iso3.strip()) and not indicator.strip()
     try:
+        from sightline_read.indicators import drop_shadowed_funding, hide_donor_rows
+
         rows = latest_indicators(
             indicator=indicator.strip() or None,
             country_iso3=country_iso3.strip() or None,
             tier=tier.strip() or None,
-            limit=1000 if country_read else cap,
+            limit=cap if indicator.strip() else 1000,
         )
+        # Donor breakdowns are never raw figures: hide them before the cap is applied.
+        rows = hide_donor_rows(rows)
         if country_read:
-            from sightline_read.indicators import drop_shadowed_funding
-
-            rows = drop_shadowed_funding(rows, country_iso3.strip())[:cap]
+            rows = drop_shadowed_funding(rows, country_iso3.strip())
+        rows = rows[:cap]
     except IndicatorValidationError as exc:
         return json.dumps({"ok": False, "error": str(exc)})
     except Exception as exc:  # noqa: BLE001 — a tool must never crash the agent turn

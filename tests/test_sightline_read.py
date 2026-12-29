@@ -7,7 +7,7 @@ Everything runs on fixture databases — no network, no production data.
 
 import json
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -1278,3 +1278,188 @@ def test_next_year_hdx_appeal_in_december_keeps_its_own_year_and_does_not_hide_t
     assert codes() == [("HSDNNEXT", next_year), ("HSDNNOW", this_year)]
     assert codes(year=this_year) == [("HSDNNOW", this_year)]
     assert codes(year=next_year) == [("HSDNNEXT", next_year)]
+
+
+# ── FTS reader windows: closed plan years and the donor breakdown ─────────────
+
+
+@pytest.mark.parametrize(("days", "expected"), [(9, ["HSDN25"]), (11, [])])
+def test_closed_year_fts_row_is_usable_for_ten_days(funding_store, days, expected):
+    store = funding_store
+    fetched = (NOW - timedelta(days=days)).isoformat()
+    store.store_points(
+        [_fts(store, "fts_funding_received_usd", 900.0, code="HSDN25", year=2025, fetched=fetched, required_usd=2000.0)]
+    )
+    found = indicators.appeal_funding("SDN", now=NOW)
+    assert [a["appeal_code"] for a in found["appeals"]] == expected
+
+
+def test_current_year_fts_row_is_dropped_at_seventy_three_hours(funding_store):
+    store = funding_store
+    fetched = (NOW - timedelta(hours=73)).isoformat()
+    store.store_points(_fts_received_set(store, code="HSDN26", fetched=fetched))
+    assert indicators.appeal_funding("SDN", now=NOW)["appeals"] == []
+
+
+def test_current_year_fts_row_is_kept_at_seventy_one_hours(funding_store):
+    store = funding_store
+    fetched = (NOW - timedelta(hours=71)).isoformat()
+    store.store_points(_fts_received_set(store, code="HSDN26", fetched=fetched))
+    assert [a["appeal_code"] for a in indicators.appeal_funding("SDN", now=NOW)["appeals"]] == ["HSDN26"]
+
+
+def test_donor_row_is_absent_from_series_and_from_drop_shadowed_funding(funding_store):
+    store = funding_store
+    store.store_points(
+        _fts_received_set(store, fetched=NOW.isoformat())
+        + [_fts(store, indicators.FTS_DONOR_INDICATOR, 1000.0, fetched=NOW.isoformat(), donors=[])]
+    )
+    names = {p["indicator"] for p in indicators.series(indicators.SeriesQuery(country_iso3="SDN", limit=200))["points"]}
+    assert indicators.FTS_DONOR_INDICATOR not in names
+    assert "fts_funding_received_usd" in names
+
+    only_donor = indicators.series(
+        indicators.SeriesQuery(country_iso3="SDN", indicators=(indicators.FTS_DONOR_INDICATOR,))
+    )
+    assert only_donor["points"] == []
+
+    rows = store.latest(country_iso3="SDN", limit=200)
+    assert indicators.FTS_DONOR_INDICATOR not in {
+        r["indicator"] for r in indicators.drop_shadowed_funding(rows, "SDN", now=NOW)
+    }
+
+
+def test_funding_window_is_eight_and_ten_days_for_donors_and_closed_years():
+    day = 86400
+    assert indicators._funding_window("fts", indicators.FTS_DONOR_INDICATOR, 2026, NOW) == (8 * day, 10 * day)
+    assert indicators._funding_window("fts", "", 2025, NOW) == (8 * day, 10 * day)
+    assert indicators._funding_window("fts", "", 2026, NOW) == (86400, 3 * day)
+    assert indicators._funding_window("hdx", "", 2025, NOW) == (indicators._funding_window("hdx", "", 2026, NOW))
+
+
+def test_funding_window_takes_registry_values_for_an_unreadable_year():
+    assert indicators._funding_window("fts", "", "not a year", NOW) == (86400, 3 * 86400)
+    assert indicators._funding_window("fts", "", None, NOW) == (86400, 3 * 86400)
+
+
+DONORS = [{"name": "Donor A", "amount_usd": 200.0}, {"name": "Donor B", "amount_usd": 100.0}]
+
+
+def _donor(
+    store, total, *, donors=DONORS, code="HSDN26", countries=("SDN",), as_of="2026-12-18", fetched=FRESH, **meta
+):
+    return _fts(
+        store,
+        indicators.FTS_DONOR_INDICATOR,
+        total,
+        code=code,
+        countries=countries,
+        as_of=as_of,
+        fetched=fetched,
+        donors=donors,
+        **meta,
+    )
+
+
+def test_donor_block_shares_use_the_donor_total_not_received(funding_store):
+    store = funding_store
+    store.store_points(
+        _fts_received_set(store, fetched=NOW.isoformat())
+        + [_donor(store, 800.0, fetched=NOW.isoformat(), donor_count=2, others_usd=0.0, shared_usd=-10.0)]
+    )
+    (row,) = indicators.appeal_funding("SDN", now=NOW)["appeals"]
+    assert row["received_usd"] == 1000.0
+    assert row["as_of_date"] == "2026-12-20"
+    donors = row["donors"]
+    assert donors["total_usd"] == 800.0
+    assert donors["as_of_date"] == "2026-12-18"
+    assert donors["fetched_at"]
+    assert donors["top"] == [
+        {"name": "Donor A", "amount_usd": 200.0, "share_pct": 25.0},
+        {"name": "Donor B", "amount_usd": 100.0, "share_pct": 12.5},
+    ]
+    assert donors["donor_count"] == 2
+    assert donors["shared_usd"] == -10.0
+    assert "others_usd" not in donors and "not_specified_usd" not in donors
+
+
+def test_eleven_day_old_donor_point_is_omitted(funding_store):
+    store = funding_store
+    old = (NOW - timedelta(days=11)).isoformat()
+    store.store_points(_fts_received_set(store, fetched=NOW.isoformat()) + [_donor(store, 800.0, fetched=old)])
+    (row,) = indicators.appeal_funding("SDN", now=NOW)["appeals"]
+    assert row["received_usd"] == 1000.0
+    assert "donors" not in row
+
+
+def test_zero_donor_total_adds_no_donor_block(funding_store):
+    store = funding_store
+    store.store_points(
+        _fts_received_set(store, fetched=NOW.isoformat()) + [_donor(store, 0.0, donors=[], fetched=NOW.isoformat())]
+    )
+    (row,) = indicators.appeal_funding("SDN", now=NOW)["appeals"]
+    assert "donors" not in row
+
+
+def test_regional_row_keeps_donors_but_not_sectors(funding_store):
+    store = funding_store
+    both = ("SDN", "YEM")
+    store.store_points(
+        [
+            _fts(
+                store,
+                "fts_funding_received_usd",
+                1000.0,
+                code="RRP26",
+                countries=both,
+                fetched=NOW.isoformat(),
+                required_usd=2000.0,
+                sectors=[{"name": "WASH", "required_usd": 500.0, "received_usd": 100.0, "coverage_pct": 20.0}],
+            ),
+            _donor(store, 800.0, code="RRP26", countries=both, fetched=NOW.isoformat()),
+        ]
+    )
+    (row,) = indicators.appeal_funding("SDN", now=NOW)["regional_appeals"]
+    assert row["country_specific"] is False
+    assert "sectors" not in row
+    assert row["donors"]["top"][0] == {"name": "Donor A", "amount_usd": 200.0, "share_pct": 25.0}
+
+
+def test_hdx_row_never_carries_donors(funding_store):
+    store = funding_store
+    store.store_points(
+        [
+            _hdx(store, "hdx_funding_required_usd", 2000.0, fetched=NOW.isoformat()),
+            _hdx(store, "hdx_funding_received_usd", 500.0, fetched=NOW.isoformat()),
+            _donor(store, 800.0, fetched=NOW.isoformat()),
+        ]
+    )
+    (row,) = indicators.appeal_funding("SDN", now=NOW)["appeals"]
+    assert row["source"] == "hdx"
+    assert "donors" not in row
+
+
+def test_country_brief_keeps_donor_block_and_drops_sectors(monkeypatch):
+    from sightline_read import briefs
+
+    monkeypatch.setattr(
+        "sitrep.country_summary.generate_country_summary",
+        lambda *a, **k: {"country": "Sudan", "iso3": "SDN", "severity": "high"},
+    )
+    monkeypatch.setattr("sightline_read.indicators.series", lambda q: {"points": [], "tier_note": ""})
+    donors = {"total_usd": 800.0, "top": [{"name": "Donor A", "amount_usd": 200.0, "share_pct": 25.0}]}
+    appeal = {
+        "appeal_code": "HSDN26",
+        "source": "fts",
+        "received_usd": 1000.0,
+        "sectors": [{"name": "WASH"}],
+        "donors": donors,
+    }
+    monkeypatch.setattr(
+        "sightline_read.indicators.appeal_funding",
+        lambda iso, **k: {"appeals": [appeal], "regional_appeals": []},
+    )
+    briefs._CACHE.clear()
+    brief = briefs.country_brief("SDN")["brief"]
+    (row,) = brief["funding_by_appeal"]
+    assert row == {"appeal_code": "HSDN26", "source": "fts", "received_usd": 1000.0, "donors": donors}

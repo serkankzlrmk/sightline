@@ -247,17 +247,29 @@ class FTSClient:
         ``report1``..``report4``). A payload without a numeric
         ``report3.fundingTotals.total`` is a ``parse`` failure.
         """
-        cache_key = f"flow:{plan_id}"
+        return self._plan_flow(plan_id, "cluster", "report3", f"flow:{plan_id}", wait)
+
+    def get_plan_donors(self, plan_id: int, wait: bool = True) -> dict:
+        """Fetch one plan's donors (v1 endpoint, grouped by organization).
+
+        The source side of the flow is ``report1``. The grouping is kept apart
+        from the cluster call because a combined call loses per-sector
+        requirements. A payload without a numeric ``report1.fundingTotals.total``
+        is a ``parse`` failure.
+        """
+        return self._plan_flow(plan_id, "organization", "report1", f"donors:{plan_id}", wait)
+
+    def _plan_flow(self, plan_id: int, groupby: str, report: str, cache_key: str, wait: bool) -> dict:
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
-        outcome = self._request(f"{self.v1_base_url}/fts/flow", {"planId": plan_id, "groupby": "cluster"}, wait=wait)
+        outcome = self._request(f"{self.v1_base_url}/fts/flow", {"planId": plan_id, "groupby": groupby}, wait=wait)
         if outcome["ok"]:
-            data = _flow_data(outcome["payload"])
+            data = _flow_data(outcome["payload"], report=report)
             if data is None:
                 result = {
                     "ok": False,
-                    "error": "FTS flow response has no numeric report3 total",
+                    "error": f"FTS flow response has no numeric {report} total",
                     "status_code": 200,
                     "error_class": "parse",
                     "retry_after": None,
@@ -404,6 +416,58 @@ def summarise_flow(data: dict) -> dict:
     }
 
 
+DONOR_TOP_N = 10
+
+
+def summarise_donors(data: dict) -> dict:
+    """Reduce one plan's organization flow to its donors (source side of report1).
+
+    Only ``report1.fundingTotals.objects[]`` entries of type Organization with
+    direction "source" count. Names are merged case-insensitively; "Not specified"
+    or a missing name goes to ``not_specified_usd``. ``donors`` holds the top
+    ``DONOR_TOP_N`` named donors with a positive amount (largest first, then by
+    name). ``donor_count`` counts every named positive donor and ``others_usd``
+    sums the positive named donors beyond the top list. ``shared_usd`` may be
+    null or negative and is kept as reported.
+    """
+    report = _as_dict(_as_dict(data.get("report1")).get("fundingTotals"))
+    names: dict[str, str] = {}  # casefolded key -> display name (first seen)
+    amounts: dict[str, float] = {}
+    not_specified: float | None = None
+    shared: float | None = None
+
+    for block in _as_list(report.get("objects")):
+        block = _as_dict(block)
+        if block.get("type") != "Organization" or block.get("direction") != "source":
+            continue
+        if _is_number(block.get("sharedFundingTotal")):
+            shared = float(block["sharedFundingTotal"]) + (shared or 0.0)
+        for entry in _as_list(block.get("singleFundingObjects")):
+            entry = _as_dict(entry)
+            amount = entry.get("totalFunding")
+            amount = float(amount) if _is_number(amount) else 0.0
+            name = _name(entry)
+            if name is None or name.casefold() == NOT_SPECIFIED:
+                not_specified = amount + (not_specified or 0.0)
+                continue
+            key = name.casefold()
+            names.setdefault(key, name)
+            amounts[key] = amounts.get(key, 0.0) + amount
+
+    ranked = sorted(
+        ((names[key], amount) for key, amount in amounts.items() if amount > 0),
+        key=lambda item: (-item[1], item[0]),
+    )
+    return {
+        "total_usd": _number_or_none(report.get("total")),
+        "donors": [{"name": name, "amount_usd": amount} for name, amount in ranked[:DONOR_TOP_N]],
+        "donor_count": len(ranked),
+        "others_usd": sum(amount for _name_, amount in ranked[DONOR_TOP_N:]),
+        "shared_usd": shared,
+        "not_specified_usd": not_specified,
+    }
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
@@ -426,12 +490,12 @@ def _parse_retry_after(value: Any) -> float | None:
     return seconds if seconds > 0 else None
 
 
-def _flow_data(payload: Any) -> dict | None:
-    """The flow ``data`` object when report3 carries a numeric total, else None."""
+def _flow_data(payload: Any, report: str = "report3") -> dict | None:
+    """The flow ``data`` object when ``report`` carries a numeric total, else None."""
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
         return None
-    funding = _as_dict(_as_dict(data.get("report3")).get("fundingTotals"))
+    funding = _as_dict(_as_dict(data.get(report)).get("fundingTotals"))
     return data if _is_number(funding.get("total")) else None
 
 

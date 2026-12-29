@@ -49,6 +49,9 @@ MEASURE_TYPES = ("stock", "flow", "index", "signal", "rate")
 # date; older stores labelled them `stock`, which `_ensure_schema` corrects.
 FLOW_RETURN_INDICATORS = ("hdx_returnees_total", "unhcr_returned_refugees", "unhcr_returned_idps")
 
+# OCHA FTS donor breakdown of one plan (JSON in meta, not a series): never shown as a figure.
+FTS_DONOR_INDICATOR = "fts_funding_donors_usd"
+
 # Indicators that measure the same quantity in a country but come from
 # different publishers. Each publisher's figure stays tier_1 (it is that
 # publisher's official number), but when the newest national readings disagree

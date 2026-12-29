@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -102,14 +103,36 @@ def _env_countries(name: str, default: str) -> tuple[str, ...]:
 FTS_MAX_RETRY_AFTER_S = 120.0
 
 
-def fts_adapter(year: int | None = None, client=None, sleep=time.sleep) -> SourceAdapter:
+def _fts_previous_cursor(year: int) -> dict[str, Any]:
+    """The last committed FTS cursor of this plan year; {} when unreadable."""
+    from datasources import source_runs
+
+    try:
+        raw = (source_runs.source_state("fts", f"year={year}") or {}).get("cursor") or ""
+        cursor = json.loads(raw) if raw else {}
+    except (sqlite3.Error, TypeError, ValueError):
+        logger.warning("FTS rotation: previous cursor unreadable; treating every plan as new", exc_info=True)
+        return {}
+    return cursor if isinstance(cursor, dict) else {}
+
+
+def _fts_failed_at(previous: dict[str, Any], key: str, listed: set[str]) -> dict[str, str]:
+    """Last failed attempts carried over for the plans that are still listed."""
+    raw = previous.get(key)
+    if not isinstance(raw, dict):
+        return {}
+    return {plan_id: str(when) for plan_id, when in raw.items() if plan_id in listed and when}
+
+
+def fts_adapter(year: int | None = None, client=None, sleep=time.sleep, clock=time.monotonic) -> SourceAdapter:
     from datasources import ingest
+    from datasources.indicators import FTS_DONOR_INDICATOR
 
     year = year or datetime.now(UTC).year
 
     def fetch(window: str) -> FetchedPage:
         # No retry loop here: run_source wraps fetch in call_with_retries.
-        # Only the plan list may raise; per-plan flow failures become rejects.
+        # Only the plan list may raise; per-plan flow and donor failures become rejects or counters.
         result = ingest._fetch_fts_page(year, client)
         error = source_runs.classify_result(result)
         if error is not None:
@@ -117,20 +140,68 @@ def fts_adapter(year: int | None = None, client=None, sleep=time.sleep) -> Sourc
                 error.retryable = False
             raise error
         plans = result.get("data") or []
+        previous = _fts_previous_cursor(year)
+        now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+        listed = {str(plan.get("id")) for plan in plans if plan.get("id")}
         points, plan_rejects = ingest.fts_points_and_rejects(plans, year, anchor_date=window)
+        all_candidates = ingest.fts_flow_candidates(plans, year, window)
+        candidates = all_candidates
+        closing = int(window[:4]) > year
+        if closing:
+            # Closing year: each plan's funding is refreshed on a weekly rotation, not every day.
+            stored = ingest.fts_stored_fetch_times("fts_funding_received_usd")
+            chosen = ingest.fts_rotation(all_candidates, stored, _fts_failed_at(previous, "flow_failed_at", listed))
+            candidates = ingest.fts_flow_candidates([plan for plan, _fields in chosen], year, window)
+        flow_total = len(candidates)
+        started = clock()
         flow_points, flow_failures, flow_class = ingest.fts_flow_points(
-            plans, year, anchor_date=window, client=client, sleep=sleep
+            [plan for plan, _fields in candidates],
+            year,
+            anchor_date=window,
+            client=client,
+            sleep=sleep,
+            clock=clock,
         )
-        points = points + flow_points
-        rejects = list(plan_rejects) + flow_failures
-        flow_total = len(ingest.fts_flow_candidates(plans, year, window))
+        rate_limited = any(failure.endswith("flow rate_limit") for failure in flow_failures)
         failed = len(flow_failures)
+        flow_found = {str(point.meta.get("plan_id") or "") for point in flow_points}
+
+        donor_points: list[Any] = []
+        donor_failed: list[Any] = []
+        if not rate_limited:
+            # Donors only for plans with an appeal code (the rotation key is the code).
+            coded = [(plan, fields) for plan, fields in all_candidates if fields["meta"].get("appeal_code")]
+            donor_stored = ingest.fts_stored_fetch_times(FTS_DONOR_INDICATOR)
+            donor_chosen = ingest.fts_rotation(coded, donor_stored, _fts_failed_at(previous, "donor_failed_at", listed))
+            donor_points, donor_failed = ingest.fts_donor_points(
+                donor_chosen, started=started, client=client, sleep=sleep, clock=clock
+            )
+
+        points = points + flow_points + donor_points
+        rejects = list(plan_rejects) + flow_failures
         reject_class = ""
         if failed:
             # Fewer than half failed: the rest of the country data is still good.
             kind = "country_skipped" if failed * 2 < flow_total else flow_class
             if not plan_rejects or failed * 2 >= flow_total:
                 reject_class = kind
+
+        donor_ok = {str(point.meta.get("plan_id") or "") for point in donor_points}
+        donor_failed_ids = [str(plan_id) for plan_id in donor_failed]
+        donor_failed_at = _fts_failed_at(previous, "donor_failed_at", listed)
+        for plan_id in donor_ok:
+            donor_failed_at.pop(plan_id, None)
+        for plan_id in donor_failed_ids:
+            donor_failed_at[plan_id] = now_iso
+        flow_failed_at = _fts_failed_at(previous, "flow_failed_at", listed)
+        for plan_id in flow_found:
+            flow_failed_at.pop(plan_id, None)
+        if closing and not rate_limited:
+            for plan, _fields in candidates:
+                plan_id = str(plan.get("id"))
+                if plan_id not in flow_found:
+                    flow_failed_at[plan_id] = now_iso
+
         sha = source_runs.payload_sha256(plans)
         truncated = bool(result.get("may_be_truncated"))
         return FetchedPage(
@@ -149,6 +220,10 @@ def fts_adapter(year: int | None = None, client=None, sleep=time.sleep) -> Sourc
                 "payload_sha256": sha,
                 "flow_ok": flow_total - failed,
                 "flow_failed": failed,
+                "donors_ok": len(donor_points),
+                "donors_failed": len(donor_failed_ids),
+                "flow_failed_at": flow_failed_at,
+                "donor_failed_at": donor_failed_at,
             },
             empty_ok=True,
             reject_class=reject_class,

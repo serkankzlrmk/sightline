@@ -15,6 +15,7 @@ Used by:
 """
 
 import logging
+import re
 from typing import Any
 
 logger = logging.getLogger("hdx_enrichment")
@@ -63,8 +64,9 @@ def fetch_hdx_context(country: str) -> dict[str, Any] | None:
         # Check if we got any useful data
         has_summary = bool(context.get("summary"))
         has_data = bool(context.get("data_sources"))
+        has_funding = bool(context.get("funding_appeals"))
 
-        if not has_summary and not has_data:
+        if not has_summary and not has_data and not has_funding:
             logger.info("HDX: No data available for %s (%s)", country, iso_code)
             return None
 
@@ -84,6 +86,90 @@ def fetch_hdx_context(country: str) -> dict[str, Any] | None:
     except Exception as exc:
         logger.warning("HDX: Failed to fetch context for %s: %s", country, exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# Appeal funding: one line per appeal (OCHA FTS first, HDX HAPI fallback)
+# ---------------------------------------------------------------------------
+
+_FUNDING_SOURCE_LABELS = {"fts": "OCHA FTS", "hdx": "HDX HAPI"}
+_FUNDING_KEY_FIGURES = 3
+_FUNDING_SUMMARY_INSTRUCTION = (
+    "Cite HDX as the source for the other figures, and OCHA FTS (or the source named on the line) "
+    "for appeal funding. Do not add up appeals or plan years."
+)
+# Legacy bulletin text ("Humanitarian funding: $1.2M funded of $3.4M required (35%)") and the
+# " Appeal funding: ..." suffix are removed by refresh_bulletin_funding.
+_LEGACY_FUNDING_TEXT = re.compile(r"(; )?Humanitarian funding: \$[\d.,]+M funded of \$[\d.,]+M required \(\d+%\)(; )?")
+_APPEAL_FUNDING_SUFFIX = re.compile(r"(?:^| )Appeal funding: .*$")
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _funding_coverage(row: dict[str, Any]) -> float | None:
+    coverage = row.get("coverage_pct")
+    if _is_number(coverage):
+        return float(coverage)
+    required, received = row.get("required_usd"), row.get("received_usd")
+    if _is_number(required) and _is_number(received) and required > 0:
+        return received / required * 100
+    return None
+
+
+def funding_lines(rows: list[dict[str, Any]] | None) -> list[str]:
+    """One sentence per appeal, naming its source and plan year. Amounts are never summed."""
+    lines: list[str] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("appeal_name") or row.get("appeal_code") or "Appeal").replace(";", ",")
+        code = str(row.get("appeal_code") or "").strip()
+        ident = f"{code}, plan year {row.get('year')}" if code else f"plan year {row.get('year')}"
+        required = row.get("required_usd")
+        received = row.get("received_usd")
+        if _is_number(received):
+            amounts = f"${received:,.0f} received"
+            if _is_number(required):
+                amounts += f" of ${required:,.0f} required"
+                pct = _funding_coverage(row)
+                if pct is not None:
+                    amounts += f" ({pct:.1f}%)"
+        else:
+            amounts = "received not available"
+            if _is_number(required):
+                amounts += f" of ${required:,.0f} required"
+        parts = [f"{name} ({ident}): {amounts}"]
+        parts.append(f"source {_FUNDING_SOURCE_LABELS.get(str(row.get('source') or ''), 'unknown source')}")
+        if row.get("as_of_date"):
+            parts.append(f"as of {row['as_of_date']}")
+        if row.get("fetched_at"):
+            parts.append(f"retrieved {str(row['fetched_at'])[:10]}")
+        lines.append(", ".join(parts))
+    return lines
+
+
+def _funding_key_figures(rows: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """One bulletin key figure per appeal, at most _FUNDING_KEY_FIGURES."""
+    figures: list[dict[str, Any]] = []
+    appeals = [r for r in rows or [] if isinstance(r, dict)][:_FUNDING_KEY_FIGURES]
+    for row in appeals:
+        source = _FUNDING_SOURCE_LABELS.get(str(row.get("source") or ""), "unknown source")
+        ident = " ".join(str(p) for p in (row.get("year"), row.get("appeal_code") or row.get("appeal_name")) if p)
+        pct = _funding_coverage(row)
+        figures.append(
+            {
+                "label": f"Funding {ident} ({source})".replace(";", ","),
+                "value": f"{pct:.0f}% funded" if pct is not None else "received not available",
+                "icon": "attach_money",
+            }
+        )
+    return figures
+
+
+def _appeal_block(hdx_context: dict[str, Any]) -> list[dict[str, Any]]:
+    return [r for r in (hdx_context.get("funding_appeals") or []) if isinstance(r, dict)]
 
 
 # ---------------------------------------------------------------------------
@@ -108,7 +194,8 @@ def format_hdx_summary_for_prompt(hdx_context: dict[str, Any] | None) -> str:
         return ""
 
     summary = hdx_context.get("summary", {})
-    if not summary:
+    appeals = _appeal_block(hdx_context)
+    if not summary and not appeals:
         return ""
 
     lines = []
@@ -130,13 +217,9 @@ def format_hdx_summary_for_prompt(hdx_context: dict[str, Any] | None) -> str:
         if val and val > 0:
             lines.append(f"- **Total IDPs (Internally Displaced)**: {val:,.0f}")
 
-    # Funding
-    if "funding_required_usd" in summary or "funding_funded_usd" in summary:
-        required = summary.get("funding_required_usd", 0) or 0
-        funded = summary.get("funding_funded_usd", 0) or 0
-        if required > 0:
-            pct = (funded / required * 100) if required > 0 else 0
-            lines.append(f"- **Funding**: ${funded:,.0f} funded of ${required:,.0f} required ({pct:.1f}% funded)")
+    # Appeal funding: one line per appeal, never summed
+    for line in funding_lines(appeals):
+        lines.append(f"- **Appeal funding**: {line}")
 
     # Risk
     if "risk_class" in summary:
@@ -145,9 +228,7 @@ def format_hdx_summary_for_prompt(hdx_context: dict[str, Any] | None) -> str:
         lines.append(f"- **INFORM Risk Class**: {risk} (Global Rank: {rank})")
 
     lines.append("")
-    lines.append(
-        "Use these figures to support your analysis. Always cite HDX as the source when referencing these numbers."
-    )
+    lines.append(f"Use these figures to support your analysis. {_FUNDING_SUMMARY_INSTRUCTION}")
     lines.append("")
 
     return "\n".join(lines)
@@ -170,13 +251,19 @@ def format_hdx_for_rag_context(hdx_context: dict[str, Any] | None) -> str:
         return ""
 
     data_sources = hdx_context.get("data_sources", {})
-    if not data_sources:
+    appeals = _appeal_block(hdx_context)
+    if not data_sources and not appeals:
         return ""
 
     lines = []
     lines.append("[HDX Quantitative Data]")
     lines.append(f"Country: {hdx_context.get('country', 'Unknown')} ({hdx_context.get('country_code', '??')})")
     lines.append("")
+
+    if appeals:
+        lines.append("### Appeal funding (one line per appeal, not summed)")
+        lines.extend(f"  - {line}" for line in funding_lines(appeals))
+        lines.append("")
 
     for category, data in data_sources.items():
         if not data or not isinstance(data, dict):
@@ -244,6 +331,8 @@ def format_hdx_for_rag_context(hdx_context: dict[str, Any] | None) -> str:
 
         lines.append("")
 
+    if appeals:
+        lines.append("Appeal funding sources: OCHA FTS, or HDX HAPI where the line says so.")
     lines.append("Source: Humanitarian Data Exchange (HDX) — https://data.humdata.org/")
     return "\n".join(lines)
 
@@ -263,15 +352,16 @@ def format_hdx_for_bulletin(hdx_context: dict[str, Any] | None) -> dict[str, Any
     Returns:
         Dict with key_figures, context_text, data_sources keys.
     """
-    empty_result = {"key_figures": [], "context_text": "", "data_sources": {}}
+    empty_result = {"key_figures": [], "context_text": "", "data_sources": {}, "funding_appeals": []}
 
     if not hdx_context:
         return empty_result
 
     summary = hdx_context.get("summary", {})
     data_sources = hdx_context.get("data_sources", {})
+    appeals = _appeal_block(hdx_context)
 
-    if not summary and not data_sources:
+    if not summary and not data_sources and not appeals:
         return empty_result
 
     key_figures = []
@@ -303,21 +393,8 @@ def format_hdx_for_bulletin(hdx_context: dict[str, Any] | None) -> dict[str, Any
             )
             context_parts.append(f"{val:,.0f} internally displaced persons")
 
-    # Funding
-    required = summary.get("funding_required_usd", 0) or 0
-    funded = summary.get("funding_funded_usd", 0) or 0
-    if required > 0:
-        pct = (funded / required * 100) if required > 0 else 0
-        key_figures.append(
-            {
-                "label": "Funding",
-                "value": f"{pct:.0f}% funded",
-                "icon": "attach_money",
-            }
-        )
-        context_parts.append(
-            f"Humanitarian funding: ${funded / 1e6:.1f}M funded of ${required / 1e6:.1f}M required ({pct:.0f}%)"
-        )
+    # Funding: one key figure per appeal (see funding_lines for the text)
+    key_figures.extend(_funding_key_figures(appeals))
 
     # Risk
     if "risk_class" in summary:
@@ -360,12 +437,61 @@ def format_hdx_for_bulletin(hdx_context: dict[str, Any] | None) -> dict[str, Any
     context_text = ""
     if context_parts:
         context_text = "HDX data: " + "; ".join(context_parts) + "."
+    if appeals:
+        appeal_text = "Appeal funding: " + "; ".join(funding_lines(appeals)) + "."
+        context_text = f"{context_text} {appeal_text}".strip()
 
     return {
         "key_figures": key_figures,
         "context_text": context_text,
         "data_sources": data_sources,
+        "funding_appeals": appeals,
     }
+
+
+def refresh_bulletin_funding(hdx_data: dict[str, Any], iso3: str) -> dict[str, Any]:
+    """Replace the funding part of a bulletin HDX summary with the current per-appeal rows.
+
+    Removes the summed funding figure of older summaries (key figures labelled "Funding...",
+    data_sources["funding"], the legacy "Humanitarian funding" text and the appeal suffix).
+    The rows come from the indicator store (current_funding), else the cached
+    funding_appeals, else none. An empty summary is returned unchanged.
+    """
+    if not hdx_data:
+        return hdx_data
+    from sightline_read.indicators import current_funding
+
+    appeals = list(current_funding(iso3) or hdx_data.get("funding_appeals") or [])
+
+    figures: list[dict[str, Any]] = []
+    insert_at: int | None = None
+    for figure in hdx_data.get("key_figures") or []:
+        if str(figure.get("label", "")).startswith("Funding"):
+            if insert_at is None:
+                insert_at = len(figures)
+            continue
+        figures.append(figure)
+    new_figures = _funding_key_figures(appeals)
+    if insert_at is None:
+        figures.extend(new_figures)
+    else:
+        figures[insert_at:insert_at] = new_figures
+
+    text = _LEGACY_FUNDING_TEXT.sub(
+        lambda m: "; " if m.group(1) and m.group(2) else "", str(hdx_data.get("context_text") or "")
+    )
+    text = _APPEAL_FUNDING_SUFFIX.sub("", text).strip()
+    text = re.sub(r"^HDX data: \.$", "", text).strip()
+    if appeals:
+        appeal_text = "Appeal funding: " + "; ".join(funding_lines(appeals)) + "."
+        text = f"{text} {appeal_text}".strip()
+
+    refreshed = dict(hdx_data)
+    refreshed["key_figures"] = figures
+    refreshed["context_text"] = text
+    refreshed["data_sources"] = {k: v for k, v in (hdx_data.get("data_sources") or {}).items() if k != "funding"}
+    refreshed["funding_appeals"] = appeals
+    return refreshed
 
 
 def format_hdx_for_narrative(hdx_context: dict[str, Any] | None) -> str:
@@ -385,7 +511,8 @@ def format_hdx_for_narrative(hdx_context: dict[str, Any] | None) -> str:
         return ""
 
     summary = hdx_context.get("summary", {})
-    if not summary:
+    appeals = _appeal_block(hdx_context)
+    if not summary and not appeals:
         return ""
 
     lines = []
@@ -406,11 +533,8 @@ def format_hdx_for_narrative(hdx_context: dict[str, Any] | None) -> str:
         if val and val > 0:
             data_items.append(f"- **Total IDPs**: {val:,.0f}")
 
-    required = summary.get("funding_required_usd", 0) or 0
-    funded = summary.get("funding_funded_usd", 0) or 0
-    if required > 0:
-        pct = (funded / required * 100) if required > 0 else 0
-        data_items.append(f"- **Funding**: ${funded:,.0f} of ${required:,.0f} ({pct:.1f}%)")
+    for line in funding_lines(appeals):
+        data_items.append(f"- **Appeal funding**: {line}")
 
     if "risk_class" in summary:
         risk = summary["risk_class"]
@@ -422,7 +546,7 @@ def format_hdx_for_narrative(hdx_context: dict[str, Any] | None) -> str:
 
     lines.extend(data_items)
     lines.append("")
-    lines.append("Incorporate these figures into the report where relevant. Cite HDX as the source.")
+    lines.append(f"Incorporate these figures into the report where relevant. {_FUNDING_SUMMARY_INSTRUCTION}")
     lines.append("")
 
     return "\n".join(lines)

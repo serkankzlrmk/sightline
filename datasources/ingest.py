@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import sqlite3
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 
-from datasources.indicators import FLOW_RETURN_INDICATORS, IndicatorPoint
+from datasources.indicators import FLOW_RETURN_INDICATORS, FTS_DONOR_INDICATOR, IndicatorPoint
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +52,9 @@ FTS_FLOW_BUDGET_S = 420.0  # wall-clock budget for one run's per-plan flow calls
 FTS_FLOW_PAUSE_S = 0.5  # pause between flow calls, well under the hourly cap
 FTS_FLOW_NOTE = "paid + commitments; pledges excluded"
 _FTS_RETRYABLE_FLOW_CLASSES = frozenset({"server", "network", "timeout"})
+FTS_ROTATION_DAYS = 7  # donors, and all funding of a closing year, are refreshed about once a week per plan
+FTS_RETRY_DELAY = timedelta(days=2)  # how far a failed call pushes a plan back while its stored row is usable
+FTS_ROTATED_ROW_LIFE = timedelta(days=10)  # readers drop rotated rows after this
 
 
 def _fts_plan_fields(plan: dict, year: int, anchor: str) -> dict | None:
@@ -221,6 +226,14 @@ def _fetch_fts_flow(plan_id, client=None) -> dict:
     return fetcher.get_plan_flow(plan_id)
 
 
+def _fetch_fts_donors(plan_id, client=None) -> dict:
+    """One classified per-plan donor fetch; injectable client for tests."""
+    fetcher = _fts_fetcher(client)
+    if fetcher is None:
+        return _fts_unavailable()
+    return fetcher.get_plan_donors(plan_id)
+
+
 def fts_flow_candidates(plans: list, year: int, anchor_date: str | None = None) -> list[tuple[dict, dict]]:
     """(plan, shared fields) for every plan that has an id and a location."""
     anchor = anchor_date or datetime.now().date().isoformat()
@@ -355,6 +368,112 @@ def fts_flow_points(
     if failures:
         logger.warning("FTS: %d of %d plan flow(s) failed (%s)", len(failures), len(entries), error_class)
     return points, failures, error_class
+
+
+def _fts_moment(text) -> datetime:
+    """A stored or failed-attempt timestamp as an aware UTC datetime; the minimum when missing or unreadable."""
+    raw = str(text or "").strip()
+    try:
+        moment = datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
+    except ValueError:
+        moment = None
+    if moment is None:
+        return datetime.min.replace(tzinfo=UTC)
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def fts_stored_fetch_times(indicator: str) -> dict[str, str]:
+    """Newest stored fetch time per FTS round (appeal code) of one indicator. Never raises."""
+    try:
+        from datasources.indicators import connect
+
+        conn = connect()
+        try:
+            rows = conn.execute(
+                "SELECT round, MAX(COALESCE(NULLIF(fetched_at, ''), ingested_at)) AS last "
+                "FROM indicator_points WHERE source = 'fts' AND indicator = ? GROUP BY round",
+                (indicator,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        logger.warning("FTS rotation: stored fetch times unavailable for %s", indicator, exc_info=True)
+        return {}
+    return {str(row["round"]): str(row["last"] or "") for row in rows}
+
+
+def fts_rotation(candidates: list[tuple[dict, dict]], stored: dict[str, str], failed_at: dict[str, str]) -> list:
+    """The plans refreshed in this run (donors or closing-year funding): ceil(n / FTS_ROTATION_DAYS), oldest first.
+
+    The order key is the plan's last stored fetch (``stored``, keyed by appeal code).
+    A later failed attempt (``failed_at``, keyed by plan id) moves the plan back by at
+    most FTS_RETRY_DELAY while its stored row is still usable, so it is retried before
+    the row expires; after that, or with nothing stored, the failure time counts in
+    full and a plan that always fails cannot block the others. Plans with neither come
+    first; ties break by the integer plan id.
+    """
+
+    def order(candidate: tuple[dict, dict]) -> tuple[datetime, int]:
+        plan, fields = candidate
+        plan_id = str(plan.get("id") or "")
+        last = _fts_moment(stored.get(fields["round"]))
+        failed = _fts_moment(failed_at.get(plan_id))
+        if failed > last:
+            known = bool(stored.get(fields["round"]))
+            usable = known and failed - last < FTS_ROTATED_ROW_LIFE
+            last = min(failed, last + FTS_RETRY_DELAY) if usable else failed
+        return (last, int(plan_id) if plan_id.isdigit() else 0)
+
+    ranked = sorted(candidates, key=order)
+    return ranked[: math.ceil(len(ranked) / FTS_ROTATION_DAYS)]
+
+
+def fts_donor_points(
+    candidates: list[tuple[dict, dict]],
+    *,
+    started: float,
+    client=None,
+    sleep=time.sleep,
+    clock=time.monotonic,
+) -> tuple[list[IndicatorPoint], list]:
+    """Donor points for the chosen plans. Never raises.
+
+    One call per plan with a pause before each, no retries. Stops when the run's
+    wall-clock budget (counted from ``started``) is spent or on a rate limit; the
+    rate-limited plan is not counted as failed. Returns ``(points, failed plan ids)``.
+    Zero totals are stored too, so the rotation moves on.
+    """
+    from reliefweb_api.fts_client import summarise_donors
+
+    points: list[IndicatorPoint] = []
+    failed: list = []
+    for plan, fields in candidates:
+        plan_id = plan.get("id")
+        if clock() - started >= FTS_FLOW_BUDGET_S:
+            break
+        sleep(FTS_FLOW_PAUSE_S)
+        try:
+            result = _fetch_fts_donors(plan_id, client)
+        except Exception:  # noqa: BLE001 - one broken donor call is one failed plan
+            logger.warning("FTS donor call for plan %s raised", plan_id, exc_info=True)
+            failed.append(plan_id)
+            continue
+        if not result.get("ok"):
+            error_class = str(result.get("error_class") or "unknown")
+            if error_class == "rate_limit":
+                break
+            failed.append(plan_id)
+            continue
+        summary = summarise_donors(result.get("data") or {})
+        total = summary.get("total_usd")
+        if total is None:
+            failed.append(plan_id)
+            continue
+        meta = {**fields["meta"], **{key: value for key, value in summary.items() if key != "total_usd"}}
+        points.append(_fts_point(FTS_DONOR_INDICATOR, float(total), fields, unit="USD", measure_type="flow", meta=meta))
+    if failed:
+        logger.warning("FTS: %d plan donor call(s) failed; the rest of the run is unaffected", len(failed))
+    return points, failed
 
 
 def reconcile_fts_rounds(conn=None) -> int:

@@ -61,8 +61,24 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
   run that stored rows counts as delivered.
 - Optional credentials: `FTS_CLIENT_ID` and `FTS_CLIENT_PASSWORD` are sent as HTTP Basic only when both
   are set. OCHA returns 200 for bad credentials as well, so no log line says "authenticated".
-- From January to March the previous year's plans are refreshed daily (`fts_previous_year`), so the final
-  figures of the closing year stay current.
+- Donors: each daily run also reads the donor breakdown (`/v1/public/fts/flow`, grouped by organization,
+  source side of `report1`) for at most ceil(plans / 7) coded plans, the oldest or never-fetched first,
+  inside the same run budget. The stored indicator is `fts_funding_donors_usd` (`round` = appeal code, value =
+  donor total, top 10 donors and the rest in `meta`). A donor failure never rejects a plan or changes the
+  run status. Donor rows are never returned as figures; they are read only inside a funding answer.
+- Closing year (`window` year after the plan year, from January to March): each run refreshes the cluster
+  flows of ceil(plans / 7) plans, oldest or never-fetched first, instead of every plan. Plans not scheduled
+  that day are not failures. Failed flows and donor calls are remembered in the run cursor
+  (`flow_failed_at`, `donor_failed_at`) so that a failed plan is moved back by at most two days while its stored row is usable, and queues by failure time after that.
+- Reader windows (`sightline_read.indicators._funding_window`): a donor row, and an FTS row of a plan year
+  before the current UTC year, stay usable for 10 days with an 8-day freshness target. Other FTS rows keep
+  the registry values (24 h target, 72 h hard limit).
+
+- SITREP appeal funding (`sightline_read.indicators.current_funding`): one line per appeal, never summed
+  across appeals or plan years. Only plan years up to the current UTC year, country appeals only, without
+  donor or sector detail. When the store has no appeal, the HDX HAPI funding rows of the country are used,
+  newest plan year only, and the line names the source (OCHA FTS or HDX HAPI). The SITREP cites OCHA FTS
+  for these lines and HDX for the other figures.
 
 ## Freshness SLA
 

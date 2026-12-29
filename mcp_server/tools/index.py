@@ -576,7 +576,7 @@ def register(app, settings: Settings) -> None:
         description=(
             "Read authoritative numbers for a country: displacement (IOM DTM caseload), "
             "humanitarian funding requirements and, per appeal, funds received, funding gap and "
-            "coverage (OCHA FTS, HDX HAPI as fallback), and other tiered indicators. "
+            "coverage and top donors (OCHA FTS, HDX HAPI as fallback), and other tiered indicators. "
             "Use this for ANY quantity instead of estimating from prose. Every value carries "
             "its data-quality tier and as_of_date. tier_1_core values may be quoted as facts; "
             "tier_3_telemetry values are unverified signals and must be labelled as such. "
@@ -630,7 +630,10 @@ def register(app, settings: Settings) -> None:
                     "(pledges excluded). Shared sector money is not split across sectors, and regional "
                     "amounts are not the country's share. Each row names its plan year; from January to "
                     "March the closing year can appear beside the new one, so rows of two plan years must "
-                    "not be added together. Appeals can overlap, so never add them into one country total."
+                    "not be added together. Appeals can overlap, so never add them into one country total. "
+                    "Top donors per appeal (donors) carry their own date and are usable for 10 days; donor "
+                    "shares are percentages of the donor total, not of received. On a regional plan the donors "
+                    "describe the whole plan, not the country."
                 )
             found = indicators.discrepancies(extra["country_iso3"])
             if found:

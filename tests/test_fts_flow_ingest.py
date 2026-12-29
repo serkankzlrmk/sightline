@@ -328,3 +328,228 @@ def test_reconcile_removes_legacy_rounds_only_where_a_coded_row_exists():
     assert ingest.reconcile_fts_rounds() == 1
     rows = _fts_row_map()
     assert {key[1] for key in rows} == {"HSDN26", "7"}
+
+
+# ── Donor rotation (weekly, oldest or missing first) ───────────────────────────
+
+
+def _donor_ok(total=100.0):
+    return {
+        "ok": True,
+        "data": {
+            "report1": {
+                "fundingTotals": {
+                    "total": total,
+                    "objects": [
+                        {
+                            "type": "Organization",
+                            "direction": "source",
+                            "singleFundingObjects": [{"id": 1, "name": "UK", "totalFunding": total}],
+                            "sharedFundingTotal": None,
+                        }
+                    ],
+                },
+            }
+        },
+        "status_code": 200,
+        "error_class": "",
+        "retry_after": None,
+    }
+
+
+class FakeDonorClient:
+    """Donor calls per plan; a plan maps to a response, an exception, or nothing (success)."""
+
+    def __init__(self, responses=None):
+        self._responses = responses or {}
+        self.calls = []
+
+    def get_plan_donors(self, plan_id):
+        self.calls.append(plan_id)
+        response = self._responses.get(plan_id, _donor_ok())
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+
+def _coded(plan_id):
+    return _plan(id=plan_id, planVersion={"name": f"Plan {plan_id}", "code": f"H{plan_id}"})
+
+
+def _candidates(plans):
+    return ingest.fts_flow_candidates(plans, 2026, ANCHOR)
+
+
+def _rotation_ids(chosen):
+    return [plan["id"] for plan, _fields in chosen]
+
+
+def test_rotation_size_is_one_seventh_rounded_up():
+    plans = [_coded(i) for i in range(1, 9)]
+    assert ingest.FTS_ROTATION_DAYS == 7
+    assert len(ingest.fts_rotation(_candidates(plans), {}, {})) == 2
+    assert len(ingest.fts_rotation(_candidates(plans[:7]), {}, {})) == 1
+    assert ingest.fts_rotation([], {}, {}) == []
+
+
+def test_missing_plans_come_first_then_the_oldest_fetch():
+    plans = [_coded(i) for i in range(1, 9)]
+    stored = {f"H{i}": f"2026-12-{10 + i:02d} 08:00:00" for i in range(1, 9) if i not in (3, 6)}
+    chosen = ingest.fts_rotation(_candidates(plans), stored, {})
+    assert _rotation_ids(chosen) == [3, 6]
+
+    stored = {f"H{i}": f"2026-12-{10 + i:02d} 08:00:00" for i in range(1, 9)}
+    chosen = ingest.fts_rotation(_candidates(plans), stored, {})
+    assert _rotation_ids(chosen) == [1, 2]
+
+
+def test_ties_are_broken_by_integer_plan_id_not_text():
+    plans = [_coded(i) for i in (10, 9, 2, 3, 4, 5, 6, 7)]
+    chosen = ingest.fts_rotation(_candidates(plans), {}, {})
+    assert _rotation_ids(chosen) == [2, 3]
+
+
+def test_a_recent_failed_attempt_puts_the_plan_behind_older_fetches():
+    plans = [_coded(i) for i in range(1, 9)]
+    stored = {f"H{i}": "2026-12-20 08:00:00" for i in range(1, 9)}
+    stored["H4"] = "2026-12-01 08:00:00"
+    failed_at = {"1": "2026-12-28T09:00:00Z"}
+    chosen = ingest.fts_rotation(_candidates(plans), stored, failed_at)
+    assert _rotation_ids(chosen) == [4, 2]
+
+
+def test_failed_attempt_older_than_the_stored_fetch_does_not_count():
+    plans = [_coded(i) for i in range(1, 9)]
+    stored = {f"H{i}": "2026-12-20 08:00:00" for i in range(1, 9)}
+    stored["H5"] = "2026-12-05 08:00:00"
+    failed_at = {"5": "2026-12-01T00:00:00Z"}
+    chosen = ingest.fts_rotation(_candidates(plans), stored, failed_at)
+    assert _rotation_ids(chosen) == [5, 1]
+
+
+def test_stored_fetch_times_are_the_newest_per_round(monkeypatch):
+    def point(round_, fetched):
+        return IndicatorPoint(
+            source="fts",
+            indicator=indicators.FTS_DONOR_INDICATOR,
+            country_iso3="SDN",
+            as_of_date=fetched[:10],
+            round=round_,
+            value=1.0,
+            unit="USD",
+            measure_type="flow",
+            source_tier="tier_1_core",
+            meta={},
+            fetched_at=fetched,
+        )
+
+    indicators.store_points(
+        [
+            point("H1", "2026-12-01T08:00:00Z"),
+            point("H1", "2026-12-20T08:00:00Z"),
+            point("H2", "2026-12-10T08:00:00Z"),
+        ]
+    )
+    assert ingest.fts_stored_fetch_times(indicators.FTS_DONOR_INDICATOR) == {
+        "H1": "2026-12-20T08:00:00+00:00",  # the store writes UTC in ISO form
+        "H2": "2026-12-10T08:00:00+00:00",
+    }
+    assert ingest.fts_stored_fetch_times("fts_funding_received_usd") == {}
+
+
+def test_stored_fetch_times_degrade_to_empty_on_a_store_error(monkeypatch, caplog):
+    import sqlite3
+
+    def broken():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(indicators, "connect", broken)
+    assert ingest.fts_stored_fetch_times(indicators.FTS_DONOR_INDICATOR) == {}
+    assert "stored fetch times unavailable" in caplog.text
+
+
+def test_donor_points_fetch_every_chosen_plan_with_a_pause_before_each_call():
+    plans = [_coded(1), _coded(2)]
+    client = FakeDonorClient()
+    sleeps, sleep = _sleeps()
+    points, failed = ingest.fts_donor_points(
+        _candidates(plans), started=0.0, client=client, sleep=sleep, clock=lambda: 0.0
+    )
+
+    assert client.calls == [1, 2]
+    assert sleeps == [ingest.FTS_FLOW_PAUSE_S, ingest.FTS_FLOW_PAUSE_S]
+    assert failed == []
+    assert {p.round for p in points} == {"H1", "H2"}
+
+
+def test_donor_point_carries_the_summary_and_plan_meta():
+    plans = [_coded(1)]
+    client = FakeDonorClient({1: _donor_ok(total=0.0)})
+    points, failed = ingest.fts_donor_points(
+        _candidates(plans), started=0.0, client=client, sleep=_no_sleep, clock=lambda: 0.0
+    )
+
+    (point,) = points  # a zero total is still stored so the rotation advances
+    assert point.indicator == indicators.FTS_DONOR_INDICATOR
+    assert point.value == 0.0
+    assert point.unit == "USD" and point.measure_type == "flow"
+    assert point.meta["plan_id"] == "1"
+    assert point.meta["appeal_code"] == "H1"
+    assert point.meta["donor_count"] == 0  # the only donor is zero, so it is not listed
+    assert "total_usd" not in point.meta
+    assert set(point.meta) >= {"donors", "others_usd", "shared_usd", "not_specified_usd"}
+    assert failed == []
+
+
+def test_donor_budget_stops_further_calls_without_failures():
+    now = {"t": 0.0}
+    plans = [_coded(1), _coded(2), _coded(3)]
+    client = FakeDonorClient()
+
+    def on_clock():
+        return now["t"]
+
+    def advance(seconds):
+        now["t"] += ingest.FTS_FLOW_BUDGET_S  # the first pause uses the whole budget
+
+    points, failed = ingest.fts_donor_points(
+        _candidates(plans), started=0.0, client=client, sleep=advance, clock=on_clock
+    )
+    assert client.calls == [1]
+    assert len(points) == 1
+    assert failed == []
+
+
+def test_donor_rate_limit_stops_and_is_not_a_failure():
+    plans = [_coded(1), _coded(2), _coded(3)]
+    client = FakeDonorClient({2: _err("rate_limit", "429")})
+    points, failed = ingest.fts_donor_points(
+        _candidates(plans), started=0.0, client=client, sleep=_no_sleep, clock=lambda: 0.0
+    )
+    assert client.calls == [1, 2]
+    assert failed == []
+    assert [p.round for p in points] == ["H1"]
+
+
+def test_donor_errors_are_recorded_as_failed_and_never_raise():
+    plans = [_coded(1), _coded(2), _coded(3)]
+    client = FakeDonorClient({1: _err("server", "503"), 2: RuntimeError("boom")})
+    points, failed = ingest.fts_donor_points(
+        _candidates(plans), started=0.0, client=client, sleep=_no_sleep, clock=lambda: 0.0
+    )
+    assert failed == [1, 2]
+    assert [p.round for p in points] == ["H3"]
+
+
+def test_failed_closing_year_plan_is_retried_before_its_stored_row_expires():
+    plans = [_plan(id=1000 + i, planVersion={"id": i, "code": f"P{i}"}) for i in range(7)]
+    stored = {f"P{i}": f"2027-01-{i + 1:02d}T00:00:00+00:00" for i in range(7)}
+    # P0 was due and failed on day 8: only the plans fetched up to day 2 go before it.
+    failed_at = {"1000": "2027-01-08T00:00:00+00:00"}
+    assert [p["id"] for p, _ in ingest.fts_rotation(_candidates(plans), stored, failed_at)] == [1001]
+    stored["P1"] = "2027-01-09T00:00:00+00:00"
+    stored["P2"] = "2027-01-10T00:00:00+00:00"
+    assert [p["id"] for p, _ in ingest.fts_rotation(_candidates(plans), stored, failed_at)] == [1000]
+    # Failing past the row's life: it queues by failure time and blocks nobody.
+    failed_at = {"1000": "2027-01-12T00:00:00+00:00"}
+    assert [p["id"] for p, _ in ingest.fts_rotation(_candidates(plans), stored, failed_at)] == [1003]

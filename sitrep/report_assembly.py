@@ -302,6 +302,7 @@ def assemble_report(
             "country": hdx_context.get("country", country),
             "country_code": hdx_context.get("country_code", ""),
             "summary": hdx_context.get("summary", {}),
+            "funding_appeals": hdx_context.get("funding_appeals", []),
         }
 
     # Tier-separated indicator store numbers (figures vs. live signals)
@@ -357,6 +358,8 @@ def generate_markdown(report: dict) -> str:
 
     # HDX quantitative data section
     hdx_data = report.get("hdx_data", {})
+    # Reports saved before per-appeal funding have no funding_appeals key: their summed line is kept.
+    appeals = hdx_data.get("funding_appeals") if hdx_data else None
     if hdx_data and hdx_data.get("summary"):
         md += "## Key Humanitarian Data (HDX)\n\n"
         hdx_summary = hdx_data["summary"]
@@ -364,16 +367,25 @@ def generate_markdown(report: dict) -> str:
             md += f"- **Total Refugees**: {hdx_summary['refugees_total']:,.0f}\n"
         if "idps_total" in hdx_summary and hdx_summary["idps_total"]:
             md += f"- **Total IDPs**: {hdx_summary['idps_total']:,.0f}\n"
-        required = hdx_summary.get("funding_required_usd", 0) or 0
-        funded = hdx_summary.get("funding_funded_usd", 0) or 0
-        if required > 0:
-            pct = (funded / required * 100) if required > 0 else 0
-            md += f"- **Funding**: ${funded:,.0f} of ${required:,.0f} ({pct:.1f}%)\n"
+        if appeals is None:
+            required = hdx_summary.get("funding_required_usd", 0) or 0
+            funded = hdx_summary.get("funding_funded_usd", 0) or 0
+            if required > 0:
+                pct = (funded / required * 100) if required > 0 else 0
+                md += f"- **Funding**: ${funded:,.0f} of ${required:,.0f} ({pct:.1f}%)\n"
         if "risk_class" in hdx_summary:
             md += (
                 f"- **INFORM Risk**: {hdx_summary['risk_class']} (Global Rank #{hdx_summary.get('global_rank', '?')})\n"
             )
         md += "\n*Source: Humanitarian Data Exchange (HDX)*\n\n"
+    if appeals:
+        try:
+            from sitrep.hdx_enrichment import funding_lines
+        except ImportError:  # run as a script with sitrep/ on sys.path
+            from hdx_enrichment import funding_lines
+        md += "## Appeal funding\n\n"
+        md += "".join(f"- {line}\n" for line in funding_lines(appeals))
+        md += "\n*Sources: OCHA Financial Tracking Service (FTS), or HDX HAPI where the line says so*\n\n"
 
     tiered = report.get("tiered_data")
     if tiered:

@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from reliefweb_api import fts_client as fts_client_module
-from reliefweb_api.fts_client import FTSClient, summarise_flow
+from reliefweb_api.fts_client import FTSClient, summarise_donors, summarise_flow
 
 
 class _Response:
@@ -533,3 +533,147 @@ def test_wait_false_still_calls_when_the_window_has_room():
 
     assert result["ok"] is True
     assert transport.calls == 1
+
+
+# ── Donor flow (groupby=organization, report1) ────────────────────────────────
+
+
+def _donor_payload(donors=None, shared=None, not_specified=None, total=1000.0) -> dict:
+    """A groupby=organization flow: report1 holds the source (donor) side."""
+    entries = [{"id": index, "name": name, "totalFunding": amount} for index, (name, amount) in enumerate(donors or [])]
+    if not_specified is not None:
+        entries.append({"id": 900, "name": "Not specified", "totalFunding": not_specified})
+    return {
+        "status": "ok",
+        "data": {
+            "report1": {
+                "fundingTotals": {
+                    "total": total,
+                    "objects": [
+                        {
+                            "type": "Organization",
+                            "direction": "source",
+                            "singleFundingTotal": total,
+                            "singleFundingObjects": entries,
+                            "sharedFundingTotal": shared,
+                            "sharedFundingObjects": [],
+                        }
+                    ],
+                },
+            },
+        },
+    }
+
+
+def test_donor_request_uses_organization_grouping_on_the_v1_endpoint():
+    seen: dict = {}
+
+    class _Recording(_Transport):
+        def get(self, url, params=None):
+            seen["url"] = url
+            seen["params"] = params
+            return super().get(url, params)
+
+    transport = _Recording([_Response(200, _donor_payload(donors=[("UK", 10.0)]))])
+    client = _client(transport)
+    result = client.get_plan_donors(1514)
+
+    assert seen["url"] == "https://api.hpc.tools/v1/public/fts/flow"
+    assert seen["params"] == {"planId": 1514, "groupby": "organization"}
+    assert result["ok"] is True
+    assert result["data"]["report1"]["fundingTotals"]["total"] == 1000.0
+
+
+def test_donor_result_is_cached_under_its_own_key():
+    transport = _Transport([_Response(200, _donor_payload(donors=[("UK", 10.0)])), _Response(200, _flow_payload())])
+    client = _client(transport)
+
+    client.get_plan_donors(1514)
+    client.get_plan_donors(1514)
+    flow = client.get_plan_flow(1514)
+
+    assert flow["ok"] is True
+    assert transport.calls == 2  # donors are cached on their own key; the cluster flow is a separate call
+
+
+def test_donor_missing_report1_total_is_a_parse_error():
+    payload = _donor_payload(donors=[("UK", 10.0)])
+    del payload["data"]["report1"]["fundingTotals"]["total"]
+    transport = _Transport([_Response(200, payload)])
+    result = _client(transport).get_plan_donors(1514)
+
+    assert result["ok"] is False
+    assert result["error_class"] == "parse"
+
+
+def test_donor_http_failure_is_classified_and_not_cached():
+    transport = _Transport([_Response(503, {"status": "error"}, text="down"), _Response(200, _donor_payload())])
+    client = _client(transport)
+
+    first = client.get_plan_donors(1514)
+    second = client.get_plan_donors(1514)
+
+    assert first["ok"] is False and first["error_class"] == "server"
+    assert second["ok"] is True
+    assert transport.calls == 2
+
+
+def test_summarise_donors_merges_names_and_keeps_top_ten_in_order():
+    donors = [("UK", 100.0), ("uk", 50.0), ("Germany", 150.0), ("USA", 20.0)]
+    summary = summarise_donors(_donor_payload(donors=donors, total=320.0)["data"])
+
+    assert summary["total_usd"] == 320.0
+    assert summary["donors"] == [
+        {"name": "Germany", "amount_usd": 150.0},
+        {"name": "UK", "amount_usd": 150.0},
+        {"name": "USA", "amount_usd": 20.0},
+    ]
+    assert summary["donor_count"] == 3
+    assert summary["others_usd"] == 0.0
+    assert summary["shared_usd"] is None
+    assert summary["not_specified_usd"] is None
+
+
+def test_summarise_donors_allows_null_and_negative_shared_money():
+    negative = summarise_donors(_donor_payload(donors=[("UK", 10.0)], shared=-12.5)["data"])
+    assert negative["shared_usd"] == -12.5
+
+    null = summarise_donors(_donor_payload(donors=[("UK", 10.0)], shared=None)["data"])
+    assert null["shared_usd"] is None
+
+
+def test_summarise_donors_reports_not_specified_and_skips_non_positive_donors():
+    donors = [("UK", 30.0), ("Zero Fund", 0.0), ("Refund", -5.0)]
+    summary = summarise_donors(_donor_payload(donors=donors, not_specified=70.0, total=95.0)["data"])
+
+    assert summary["not_specified_usd"] == 70.0
+    assert summary["donors"] == [{"name": "UK", "amount_usd": 30.0}]
+    assert summary["donor_count"] == 1
+
+
+def test_summarise_donors_top_ten_and_others_for_more_than_ten_donors():
+    donors = [(f"Donor {i:02d}", float(100 - i)) for i in range(12)]
+    summary = summarise_donors(_donor_payload(donors=donors)["data"])
+
+    assert len(summary["donors"]) == 10
+    assert summary["donors"][0] == {"name": "Donor 00", "amount_usd": 100.0}
+    assert summary["donor_count"] == 12
+    assert summary["others_usd"] == 90.0 + 89.0
+
+
+def test_summarise_donors_ignores_other_objects_and_tolerates_missing_data():
+    data = _donor_payload(donors=[("UK", 10.0)])["data"]
+    data["report1"]["fundingTotals"]["objects"].append(
+        {
+            "type": "Organization",
+            "direction": "destination",
+            "singleFundingObjects": [{"name": "Other", "totalFunding": 999}],
+        }
+    )
+    summary = summarise_donors(data)
+    assert [d["name"] for d in summary["donors"]] == ["UK"]
+
+    empty = summarise_donors({})
+    assert empty["total_usd"] is None
+    assert empty["donors"] == []
+    assert empty["donor_count"] == 0

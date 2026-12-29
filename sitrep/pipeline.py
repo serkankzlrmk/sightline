@@ -274,7 +274,7 @@ def run_pipeline(
     try:
         from tiered_context import fetch_tiered_context
 
-        tiered_context = fetch_tiered_context(country)
+        tiered_context = fetch_tiered_context(country, exclude_funding=bool((hdx_context or {}).get("funding_appeals")))
         if tiered_context:
             logger.info(
                 "    Tiered context: %d tier-1 figures, %d live signals",

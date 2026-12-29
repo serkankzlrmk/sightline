@@ -2102,3 +2102,54 @@ def test_funding_tool_prefers_fts_and_lists_regional_plans(app_with_corpus, tmp_
         assert "closing year" in payload["funding_note"] and "must not be added" in payload["funding_note"]
     finally:
         indicators.configure("")
+
+
+def test_funding_tool_carries_the_donor_block_and_hides_the_donor_point(app_with_corpus, tmp_path):
+    from datetime import UTC, datetime
+
+    from datasources import indicators
+
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    meta = {"plan_id": "1514", "plan_name": "Sudan HRP 2026", "plan_type": "HRP", "appeal_code": "HSDN26"}
+    common = {
+        "source": "fts",
+        "country_iso3": "SDN",
+        "unit": "USD",
+        "measure_type": "flow",
+        "source_tier": "tier_1_core",
+        "as_of_date": "2026-12-20",
+        "round": "HSDN26",
+        "fetched_at": now,
+        "reference_period_start": "2026-01-01",
+        "reference_period_end": "2026-12-31",
+    }
+    donor_meta = {
+        **meta,
+        "donors": [{"name": "Donor A", "amount_usd": 200.0}],
+        "donor_count": 1,
+        "others_usd": 0.0,
+        "shared_usd": 0.0,
+        "not_specified_usd": None,
+    }
+    indicators.configure(str(tmp_path / "indicators.db"))
+    try:
+        indicators.store_points(
+            [
+                indicators.IndicatorPoint(indicator="fts_funding_received_usd", value=1000.0, meta=meta, **common),
+                indicators.IndicatorPoint(
+                    indicator=indicators.FTS_DONOR_INDICATOR, value=800.0, meta=donor_meta, **common
+                ),
+            ]
+        )
+        payload = _call(app_with_corpus, "get_funding_and_displacement", {"country_iso3": "SDN"})
+        (appeal,) = payload["funding_by_appeal"]
+        assert appeal["received_usd"] == 1000.0
+        assert appeal["donors"]["total_usd"] == 800.0
+        assert appeal["donors"]["top"] == [{"name": "Donor A", "amount_usd": 200.0, "share_pct": 25.0}]
+        assert "shared_usd" not in appeal["donors"] and "others_usd" not in appeal["donors"]
+        assert "own date" in payload["funding_note"]
+        raw = {p["indicator"] for p in payload["data"]}
+        assert "fts_funding_received_usd" in raw
+        assert indicators.FTS_DONOR_INDICATOR not in raw
+    finally:
+        indicators.configure("")
