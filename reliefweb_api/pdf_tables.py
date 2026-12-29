@@ -22,6 +22,8 @@ What it cannot tell, so that a returned table may still need care:
   when it was meant for the next columns too.
 - Without lines, two counts on two lines of one cell, next to a label on two lines, are
   read as two rows.
+- In drawn cells, a shaded first row of text on a page without the real header is read as
+  the header, and region names set only beside the first of several rows are left out.
 - Text drawn in the invisible render mode, or covered by a shape, is read as visible.
 """
 
