@@ -13,9 +13,11 @@ row, population, place, date or unit; the excerpts exist so a reader can judge.
 from __future__ import annotations
 
 import heapq
+import ipaddress
 import logging
 import re
 import sqlite3
+import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -70,12 +72,23 @@ STATUSES = (
     "incomplete",
     "not_found_in_source",
     "citation_not_found",
+    "outside_corpus",
     "no_numbers",
     "invalid",
 )
 _BUDGET_REASON = "scan budget exhausted; cite the chunk_id instead"
 _CAP_REASON = "report has more chunks than one scan covers; cite the chunk_id instead"
 _CONTEXT_RANK = {"consistent": 3, "weak": 2, "unverified": 2, "conflicting": 0}
+_URL_NOT_HELD = "url does not match a report in the corpus; cite the url or chunk_id returned by search_evidence"
+_OUTSIDE_REASON = "outside Sightline, so not checked; neither supported nor false"
+_SOURCE_HELD_REASON = (
+    "a Sightline data source, not a report; compare with get_funding_and_displacement or list_indicators; "
+    "not evidence that the figure is wrong"
+)
+_UNKNOWN_SOURCE_REASON = "could not tell whether Sightline holds this source"
+# Full stops that a browser reads as "." in a host name.
+_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")
+_PRIVATE_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
 
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _IGNORED_SPANS = (
@@ -284,6 +297,63 @@ def _is_reliefweb(url: str) -> bool:
     except ValueError:
         return False
     return host in ("reliefweb.int", "www.reliefweb.int")
+
+
+def _is_ip_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def web_url_problem(url: str) -> str | None:
+    """Why a URL cannot be a public web address, or None when it can. Reads the text only, no network call."""
+    if len(url) > MAX_URL_CHARS:
+        return f"url is longer than {MAX_URL_CHARS} characters"
+    if any(ch.isspace() or ch == "\\" or unicodedata.category(ch).startswith("C") for ch in url):
+        return "url contains a space, control character or backslash"
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return "url is malformed or has an invalid port"
+    if port == 0:
+        return "url is malformed or has an invalid port"
+    if parts.scheme not in ("http", "https"):
+        return "url must start with http:// or https://"
+    if "@" in parts.netloc:
+        return "url must not contain a user name or password"
+    if not host:
+        return "url has no host name"
+    host = host.translate(_DOTS)
+    if "[" in parts.netloc or _is_ip_address(host.rstrip(".")):
+        return "url must use a host name, not an IP address"
+    name = host.rstrip(".")
+    if name == "localhost" or name.endswith(_PRIVATE_HOST_SUFFIXES):
+        return "url must not point to a private or local host name"
+    if "." not in name:
+        return "url host name must contain a dot"
+    last = name.rsplit(".", 1)[-1]
+    if last.isdigit() or last.startswith("0x"):
+        return "url host name must not end in a number"
+    return None
+
+
+def _outside_verdict(url: str, is_outside: Callable[[str], bool | None]) -> tuple[str, str]:
+    """(status, reason) for a URL that matches no report, when the checker of outside sources is given."""
+    problem = web_url_problem(url)
+    if problem is not None:
+        return "citation_not_found", problem
+    verdict = is_outside(url)
+    if verdict is True:
+        return "outside_corpus", _OUTSIDE_REASON
+    if verdict is False:
+        return "citation_not_found", _SOURCE_HELD_REASON
+    if _is_reliefweb(url):
+        return "citation_not_found", _URL_NOT_HELD
+    return "citation_not_found", _UNKNOWN_SOURCE_REASON
 
 
 def url_in_corpus(url: str) -> bool | None:
@@ -530,7 +600,7 @@ def _resolve_citation(conn: sqlite3.Connection, claim: dict, cache: dict) -> tup
             return (
                 None,
                 [],
-                "url does not match a report in the corpus; cite the url or chunk_id returned by search_evidence",
+                _URL_NOT_HELD,
             )
         resolved_by = "url"
     else:
@@ -1097,16 +1167,28 @@ def _check_table_claim(
     return _finish(item, numbers, cited_pages, incomplete=False)
 
 
-def _check_claim_safely(index: int, raw, conn: sqlite3.Connection | None, cache: dict) -> dict:
+def _check_claim_safely(
+    index: int,
+    raw,
+    conn: sqlite3.Connection | None,
+    cache: dict,
+    is_outside: Callable[[str], bool | None] | None = None,
+) -> dict:
     """One claim's failure must not sink the batch: it becomes an invalid item."""
     try:
-        return _check_claim(index, raw, conn, cache)
+        return _check_claim(index, raw, conn, cache, is_outside)
     except Exception as exc:
         logger.warning("verify_claims: claim %d could not be checked (%s)", index, type(exc).__name__)
         return {"index": index, "status": "invalid", "reason": "could not be checked"}
 
 
-def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) -> dict:
+def _check_claim(
+    index: int,
+    raw,
+    conn: sqlite3.Connection | None,
+    cache: dict,
+    is_outside: Callable[[str], bool | None] | None = None,
+) -> dict:
     claim, problem = _parse_claim(raw)
     if claim is None:
         return {"index": index, "status": "invalid", "reason": problem}
@@ -1134,9 +1216,12 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
 
     citation, candidates, failure = _resolve(conn, claim, cache)
     if failure:
+        status, reason = "citation_not_found", failure
+        if is_outside is not None and failure == _URL_NOT_HELD and claim["report_id"] is None:
+            status, reason = _outside_verdict(claim["url"], is_outside)
         item.update(
-            status="citation_not_found",
-            reason=failure,
+            status=status,
+            reason=reason,
             numbers=[{**_base_number(m), "found": None} for m in claim_mentions],
         )
         return item
@@ -1197,33 +1282,43 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
 class ClaimSession:
     """Checks claims against one read-only corpus connection and one shared scan budget."""
 
-    def __init__(self, conn: sqlite3.Connection | None, cache: dict) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection | None,
+        cache: dict,
+        is_outside: Callable[[str], bool | None] | None = None,
+    ) -> None:
         self.available = conn is not None
         self._conn = conn
         self._cache = cache
+        self._is_outside = is_outside
 
     def check(self, index: int, raw) -> dict:
-        return _check_claim_safely(index, raw, self._conn, self._cache)
+        return _check_claim_safely(index, raw, self._conn, self._cache, self._is_outside)
 
 
 @contextmanager
-def claim_session() -> Iterator[ClaimSession]:
-    """Open the corpus once for several checks; the connection closes on exit."""
+def claim_session(is_outside: Callable[[str], bool | None] | None = None) -> Iterator[ClaimSession]:
+    """Open the corpus once for several checks; the connection closes on exit.
+
+    `is_outside` tells a URL outside Sightline (see source_scope) from one Sightline
+    does not hold. Without it, a URL that matches no report keeps citation_not_found.
+    """
     try:
         conn: sqlite3.Connection | None = corpus.connect(readonly=True)
     except sqlite3.OperationalError:
         conn = None
     try:
-        yield ClaimSession(conn, {"scan_budget": MAX_SCAN_CHUNKS_PER_CALL})
+        yield ClaimSession(conn, {"scan_budget": MAX_SCAN_CHUNKS_PER_CALL}, is_outside)
     finally:
         if conn is not None:
             conn.close()
 
 
-def verify_claims(claims: list) -> dict:
+def verify_claims(claims: list, *, is_outside: Callable[[str], bool | None] | None = None) -> dict:
     """Check each claim's figures against the passage it cites. One item per claim, in order."""
     claims = list(claims)
-    with claim_session() as session:
+    with claim_session(is_outside) as session:
         corpus_available = session.available
         items = [session.check(index, raw) for index, raw in enumerate(claims)]
 
@@ -1244,11 +1339,13 @@ def verify_claims(claims: list) -> dict:
         f"{summary['not_found_in_source']} not found in source; "
         f"{summary['incomplete']} could not be fully checked (scan limit reached; cite the chunk_id instead); "
         f"{summary['citation_not_found']} citation not found; "
+        f"{summary['outside_corpus']} outside Sightline, not checked (outside_corpus: neither supported nor false); "
         f"{summary['no_numbers']} without figures; "
         f"{page_note}"
         f"{summary['invalid']} invalid. "
         "Fix or remove every figure cited to Sightline that is not supported before finalising; "
-        "citation_not_found is expected for URLs outside Sightline (items in the outside-context section)."
+        "outside_corpus is expected for items in the outside-context section; "
+        "for citation_not_found read the reason, because an indicator source is checked with the indicator tools."
     )
     return {
         "items": items,

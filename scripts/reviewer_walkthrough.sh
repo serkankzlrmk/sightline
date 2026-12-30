@@ -51,7 +51,7 @@ need = {"search_evidence", "get_country_brief", "build_sitrep_bundle", "check_si
 print(f"      {len(tools)} tools; required present: {need <= names}")
 sys.exit(0 if need <= names else 1)
 PY
-check "17-tool catalogue exposes the required tools" "$tmp/c1.py" "$tmp/tools.json"
+check "tool catalogue exposes the required tools" "$tmp/c1.py" "$tmp/tools.json"
 
 # 2. evidence search with citations
 call search_evidence '{"query":"cholera Sudan","limit":3}' "$tmp/search.json"

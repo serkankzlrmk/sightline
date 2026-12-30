@@ -37,6 +37,7 @@ Public page: **https://sightlinehumanitarian.com/connect**
 | `list_sitreps` / `get_sitrep` | Existing structured situation reports |
 | `get_quota_status` | Remaining daily quota for the connection |
 | `get_proposal_template`, `check_smart_indicators`, `check_section_consistency` | Rule-based proposal help |
+| `add_external_context` | Builds the "Context from outside Sightline" section from web findings; neither fetches nor verifies them |
 
 Resources: `sightline://guides/sitrep-format`, `sightline://guides/smart-rubric`,
 `sightline://templates/<donor>`.

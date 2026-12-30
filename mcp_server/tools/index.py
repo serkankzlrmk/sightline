@@ -36,6 +36,7 @@ from sightline_read import (
     reports,
     response,
     sitrep_bundle,
+    source_scope,
     tables,
 )
 from sightline_read import verify as verify_mod
@@ -516,8 +517,10 @@ def register(app, settings: Settings) -> None:
             "texts), one figure per claim: the figure must then be in that row and column. "
             'Add page (one PDF page) or pages ("12" or "12-13") when you cite a page. '
             "For each claim, returns supported / context_conflict / partially_supported / incomplete / "
-            "not_found_in_source / citation_not_found / no_numbers, with each number found, missing or unknown (null) "
-            "and a short excerpt where it was found. " + PAGE_NOTE + " "
+            "not_found_in_source / citation_not_found / outside_corpus / no_numbers, with each number found, missing "
+            "or unknown (null) and a short excerpt where it was found. "
+            "outside_corpus means the url is a web source outside Sightline: it is not checked, neither supported nor "
+            "false. " + PAGE_NOTE + " "
             "page_match on a found number says whether its passage sits on the cited page (null when pages are "
             "unknown); a page mismatch is a warning, not a failure. "
             "context_conflict means a figure was found next to a different group, sex, quarter or year, or in a "
@@ -558,7 +561,7 @@ def register(app, settings: Settings) -> None:
         args = {"limit": len(parsed)}
 
         def run() -> str:
-            result = verify_mod.verify_claims(parsed)
+            result = verify_mod.verify_claims(parsed, is_outside=source_scope.outside_checker())
             items = result["items"]
             extra = {
                 "summary": result["summary"],
@@ -835,7 +838,8 @@ def register(app, settings: Settings) -> None:
                 "verify_claims with each figure's sentence, the chunk_id or url it cites (and the page when "
                 "you cite one), and fix or remove every figure cited to Sightline that is not supported before delivering the "
                 "report; a context_conflict figure is not supported: check its row. verify_claims returns "
-                "citation_not_found for URLs outside Sightline, which is expected for external_context items only. "
+                "outside_corpus for URLs outside Sightline (not checked, neither supported nor false), which is "
+                "expected for external_context items. Build that section with add_external_context. "
                 "A passage with "
                 "primary_country comes from a report that also covers other countries: check that it is "
                 "about this country before using it. coverage_gaps lists "

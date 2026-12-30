@@ -272,6 +272,7 @@ _LLMS_TOOLS = (
             ("list_sitreps", "published Sightline situation reports"),
             ("get_sitrep", "one situation report"),
             ("score_sitrep_draft", "score a SITREP draft against the methodology"),
+            ("add_external_context", "build the outside-context section from web findings you opened"),
         ),
     ),
     (

@@ -8,12 +8,16 @@ based validation (SMART + consistency). The no-LLM guarantee is asserted.
 
 import asyncio
 import json
+import sqlite3
+from datetime import UTC, datetime
 
 import pytest
 
 from mcp_server.app import create_app
 from mcp_server.settings import Settings
 from mcp_server.tools.checks import check_consistency, check_smart
+from sightline_read.external_context import SECTION_NOTICE, SECTION_TITLE
+from sightline_read.external_draft import check_draft
 
 
 @pytest.fixture()
@@ -278,3 +282,121 @@ def test_draft_proposal_prompt_uses_template_resource(app):
     text = json.dumps(result.model_dump() if hasattr(result, "model_dump") else result)
     assert "sightline://templates/usaid" in text
     assert "check_smart_indicators" in text
+
+
+# ── add_external_context (outside-context section builder) ─────────────────
+
+OUTSIDE_ITEM = {
+    "claim": "Flooding displaced 12,000 people in the district",
+    "url": "https://news.example.org/flood-2026",
+    "publisher": "Example News",
+    "published_at": "2026-05-20",
+    "read_as": "page",
+    "party_claim": False,
+    "conflicts_with_sightline": None,
+}
+
+
+def _is_outside(url):
+    return url.startswith("https://news.example.org")
+
+
+@pytest.fixture()
+def outside_checker(monkeypatch):
+    from sightline_read import source_scope
+
+    monkeypatch.setattr(source_scope, "outside_checker", lambda: _is_outside)
+
+
+def test_add_external_context_searched_round_trips_through_the_gate(app, outside_checker):
+    payload = _call(
+        app,
+        "add_external_context",
+        {"status": "searched", "items_json": json.dumps([OUTSIDE_ITEM]), "first_citation_number": 1},
+    )
+
+    assert payload["ok"] is True
+    assert payload["accepted"] == [{"index": 0, "number": 1}]
+    assert payload["next_citation_number"] == 2
+    assert f"## {SECTION_TITLE}" in payload["section"]
+    report = check_draft(payload["section"], sources=None, is_outside=_is_outside, today=datetime.now(UTC).date())
+    assert report["passed"] is True
+    assert report["items"] == 1
+
+
+@pytest.mark.parametrize("status", ["not_searched", "searched_no_results"])
+def test_add_external_context_empty_statuses_round_trip(app, outside_checker, status):
+    payload = _call(app, "add_external_context", {"status": status})
+
+    assert payload["ok"] is True
+    assert SECTION_NOTICE in payload["section"]
+    assert f"Search status: {status}" in payload["section"]
+    report = check_draft(payload["section"], sources=None, is_outside=_is_outside, today=datetime.now(UTC).date())
+    assert report["passed"] is True
+    assert report["status"] == status
+
+
+def test_add_external_context_rejects_bad_json_and_non_arrays(app, outside_checker):
+    bad = _call(app, "add_external_context", {"status": "searched", "items_json": "[", "first_citation_number": 1})
+    not_array = _call(
+        app,
+        "add_external_context",
+        {"status": "searched", "items_json": '{"claim": "x"}', "first_citation_number": 1},
+    )
+
+    assert bad["ok"] is False
+    assert not_array["ok"] is False
+
+
+def test_add_external_context_refuses_oversized_input_before_quota(app, outside_checker):
+    payload = _call(
+        app,
+        "add_external_context",
+        {"status": "searched", "items_json": "[" + " " * 60_000 + "]", "first_citation_number": 1},
+    )
+
+    assert payload["ok"] is False
+    assert "60000" in payload["error"]
+
+
+def test_add_external_context_too_long_response_asks_for_fewer_items(tmp_path, monkeypatch, outside_checker):
+    from mcp_server import audit, quota
+
+    events = tmp_path / "events.db"
+    monkeypatch.setattr(quota, "db_path", lambda: str(events), raising=False)
+    monkeypatch.setattr(audit, "db_path", lambda: str(events), raising=False)
+    quota.reset_schema_cache()
+    audit.reset_schema_cache()
+    small = create_app(Settings(dev_mode=True, dev_token="test-dev-token", max_response_chars=600))
+    items = [dict(OUTSIDE_ITEM, url=f"https://news.example.org/{n}") for n in range(8)]
+
+    payload = _call(
+        small,
+        "add_external_context",
+        {"status": "searched", "items_json": json.dumps(items), "first_citation_number": 1},
+    )
+
+    assert payload["ok"] is False
+    assert "fewer" in payload["error"]
+    assert "section" not in payload
+
+
+def test_add_external_context_audit_row_holds_no_claim_publisher_or_url(app, outside_checker):
+    from mcp_server import audit
+
+    _call(
+        app,
+        "add_external_context",
+        {"status": "searched", "items_json": json.dumps([OUTSIDE_ITEM]), "first_citation_number": 1},
+    )
+
+    conn = sqlite3.connect(audit.db_path())
+    try:
+        rows = conn.execute("SELECT * FROM mcp_events").fetchall()
+    finally:
+        conn.close()
+    logged = " ".join(str(value) for row in rows for value in row)
+    assert "add_external_context" in logged
+    assert OUTSIDE_ITEM["claim"] not in logged
+    assert OUTSIDE_ITEM["publisher"] not in logged
+    assert OUTSIDE_ITEM["url"] not in logged

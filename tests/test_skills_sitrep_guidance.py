@@ -254,3 +254,43 @@ def test_bundle_doc_pass_rate_wording_and_wrapped_paragraph():
         paragraph.append(line)
     assert len(paragraph) > 1
     assert all(len(line) <= 100 for line in paragraph)
+
+
+OUTSIDE_PHRASE = "not checked, neither supported nor false"
+INDICATOR_PHRASE = "that alone is not a reason to remove its figure"
+
+
+def _outside_guidance_texts() -> dict[str, str]:
+    texts = {label: text for label, text in _guidance_texts().items() if label != "format guide"}
+    texts["app instructions"] = _read("mcp_server/app.py")
+    return texts
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.replace("`", "").split())
+
+
+def test_outside_guidance_names_outside_corpus_and_the_section_tool():
+    for label, text in _outside_guidance_texts().items():
+        flat = _flat(text)
+        assert "outside_corpus" in flat, label
+        assert OUTSIDE_PHRASE in flat, label
+        assert "add_external_context" in flat, label
+
+
+def test_no_guidance_text_expects_citation_not_found_for_outside_urls():
+    for label, text in _outside_guidance_texts().items():
+        assert re.search(r"citation_not_found[^.;]*\bexpected\b", _flat(text)) is None, label
+
+
+def test_indicator_source_citation_not_found_is_explained_to_the_writer():
+    for label, text in (
+        ("draft prompt", prompts._SITREP_PROMPT),
+        ("skill", _skill()),
+        ("bundle doc", _read("docs/MCP_SITREP_BUNDLE.md")),
+        ("clients doc", _read("docs/MCP_CLIENTS.md")),
+    ):
+        flat = _flat(text)
+        assert "citation_not_found" in flat, label
+        assert "indicator Sightline stores" in flat, label
+        assert INDICATOR_PHRASE in flat, label

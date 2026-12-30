@@ -14,10 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-import sqlite3
-from collections.abc import Callable
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Literal
 
 from mcp.server.fastmcp import Context
@@ -27,9 +24,9 @@ from mcp_server import audit, quota
 from mcp_server.identity import context_identity
 from mcp_server.settings import Settings
 from mcp_server.tools._params import describe_params
-from sightline_read import figure_check, verify
+from sightline_read import figure_check, source_scope
 from sightline_read.external_draft import check_draft, strip_external
-from sightline_read.indicator_match import _same_source, _url_key
+from sightline_read.external_section import MAX_ITEMS_JSON_CHARS, build_section
 
 logger = logging.getLogger(__name__)
 
@@ -287,61 +284,6 @@ def citation_audit(text: str) -> dict:
     }
 
 
-# ── Outside-context gate (deterministic, no LLM) ───────────────────────────
-
-
-def _indicator_source_urls() -> list[str] | None:
-    """Distinct source_url values of the indicator store, read-only.
-
-    A missing store holds no rows, so it yields none. The store is not created here.
-    None when the store cannot be read (unreadable file, or an old store without the
-    table): the caller then cannot tell indicator sources apart from other URLs.
-    """
-    from datasources import indicators as indicator_store
-
-    path = Path(indicator_store.db_path())
-    if not path.exists():
-        return []
-    conn = None
-    try:
-        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
-        rows = conn.execute("SELECT DISTINCT source_url FROM indicator_points WHERE source_url != ''").fetchall()
-    except sqlite3.Error:
-        return None
-    finally:
-        if conn is not None:
-            conn.close()
-    return [str(row[0]) for row in rows]
-
-
-def _registry_urls() -> list[str]:
-    from datasources import registry
-
-    return [url for spec in registry.all_sources() for url in (spec.citation_url, spec.docs_url) if url]
-
-
-def make_outside_checker(known_urls: list[str], *, complete: bool = True) -> Callable[[str], bool | None]:
-    """is_outside for check_draft: True for a source outside Sightline, False inside, None when unknown.
-
-    Inside means a report in the corpus has the URL, or the URL equals one of
-    `known_urls` (indicator source_url, registry citation_url or docs_url). When
-    `complete` is False, `known_urls` may be missing some indicator sources, so a URL
-    that is in neither place is unknown rather than outside.
-    """
-    known = [key for key in map(_url_key, known_urls) if key is not None]
-
-    def is_outside(url: str) -> bool | None:
-        in_corpus = verify.url_in_corpus(url)
-        if in_corpus is True:
-            return False
-        key = _url_key(url)
-        if key is not None and any(_same_source(key, stored) for stored in known):
-            return False
-        return None if in_corpus is None or not complete else True
-
-    return is_outside
-
-
 def register(app, settings: Settings) -> None:
     @app.tool(
         annotations=READ_ONLY,
@@ -451,10 +393,7 @@ def register(app, settings: Settings) -> None:
             }
             report = evaluate(artifact)
             audit = citation_audit(body)
-            indicator_urls = _indicator_source_urls()
-            is_outside = make_outside_checker(
-                (indicator_urls or []) + _registry_urls(), complete=indicator_urls is not None
-            )
+            is_outside = source_scope.outside_checker()
             today = datetime.now(UTC).date()
             external = check_draft(text, sources=numbered, is_outside=is_outside, today=today)
             harness_score = round(float(report.score), 1)
@@ -601,3 +540,65 @@ def register(app, settings: Settings) -> None:
             status="ok",
         )
         return json.dumps(result, ensure_ascii=False)
+
+    @app.tool(
+        annotations=READ_ONLY,
+        description=(
+            "Build the SITREP section 'Context from outside Sightline' from web findings you already hold: "
+            "each item's claim, URL, publisher, publication date and how you read the page. Returns the section "
+            "text, the citation number of each item and a sources list to add to sources_json. It neither fetches "
+            "nor verifies any URL or claim; read_as and party_claim are your own statements. Use score_sitrep_draft "
+            "to check the finished draft and verify_claims to check figures from Sightline sources."
+        ),
+    )
+    @describe_params
+    def add_external_context(
+        ctx: Context,
+        status: Literal["searched", "searched_no_results", "not_searched"],
+        items_json: str = "",
+        first_citation_number: int = 0,
+    ) -> str:
+        """Args:
+        status: searched (items required) | searched_no_results | not_searched (no items).
+        items_json: JSON array of items, each with claim, url, publisher, published_at (YYYY-MM-DD), read_as ("page" or "extract"), party_claim (true or false) and conflicts_with_sightline (text or null).
+        first_citation_number: number of the first item, 1 to 999; required when status is searched. Use the first number the draft does not use yet.
+        """
+        uid, _client, tier, _byok = context_identity(ctx, settings)
+        if len(items_json) > MAX_ITEMS_JSON_CHARS:
+            return json.dumps(
+                {"ok": False, "error": f"items_json is longer than {MAX_ITEMS_JSON_CHARS} characters; send fewer items"}
+            )
+        decision = quota.check_and_consume(uid, quota.GROUP_INDEX, tier=tier)
+        if not decision.allowed:
+            return json.dumps({"ok": False, "error": decision.message})
+        try:
+            parsed = json.loads(items_json) if items_json.strip() else []
+        except (ValueError, RecursionError):
+            return json.dumps({"ok": False, "error": "items_json must be a JSON array of items"})
+        if not isinstance(parsed, list):
+            return json.dumps({"ok": False, "error": "items_json must be a JSON array of items"})
+        result = build_section(
+            status,
+            parsed,
+            first_number=first_citation_number,
+            is_outside=source_scope.outside_checker(),
+            today=datetime.now(UTC).date(),
+        )
+        text = json.dumps(result, ensure_ascii=False)
+        too_long = len(text) > settings.max_response_chars
+        audit.log_event(
+            uid=uid,
+            tool="add_external_context",
+            args={"limit": len(parsed)},
+            result_count=len(result.get("accepted", [])),
+            quota_group=quota.GROUP_INDEX,
+            status="ok" if result["ok"] and not too_long else "error",
+        )
+        if too_long:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": "the section is longer than one response allows; send fewer or shorter items",
+                }
+            )
+        return text
