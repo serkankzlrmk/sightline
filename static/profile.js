@@ -1,4 +1,3 @@
-/* global document, window, navigator, fetch, location */
 /* Profile API keys: secrets remain in this dialog until the user dismisses them. */
 (function () {
   'use strict';
@@ -89,12 +88,16 @@
       const data = await request('/api/keys');
       if (version === loadVersion && dialog.open) renderKeys(data.keys || []);
     } catch (error) {
-      if (version === loadVersion && dialog.open) message(error.message || 'Could not load keys.', true);
+      if (version !== loadVersion || !dialog.open) return;
+      list.replaceChildren();
+      message(error.message || 'Could not load keys.', true);
     }
   }
   function open() {
     if (dialog.open) return;
     if (!window.__authReady) {
+      // Keep the target in the URL so the panel opens once sign-in completes.
+      window.history.replaceState(null, '', '#profile');
       if (typeof window.showLoginPanel === 'function') window.showLoginPanel();
       return;
     }
@@ -140,13 +143,15 @@
   });
   window.addEventListener('preview-ready', () => {
     if (dialog.open) close(true);
-    if (location.hash === '#profile' && typeof window.showLoginPanel === 'function') window.showLoginPanel();
+    // Deferred: the app also handles this event by switching tabs, which hides the sign-in panel.
+    window.setTimeout(() => {
+      if (location.hash === '#profile' && !window.__authReady && typeof window.showLoginPanel === 'function') window.showLoginPanel();
+    }, 0);
   });
   window.addEventListener('auth-ready', () => { if (location.hash === '#profile' && !dialog.open) open(); });
-  if (location.hash === '#profile') {
-    if (window.__authReady) open();
-    else if (typeof window.showLoginPanel === 'function') window.showLoginPanel();
-  }
+  // Before auth resolves, wait for auth-ready or preview-ready instead of
+  // showing the sign-in panel to someone who is already signed in.
+  if (location.hash === '#profile' && window.__authReady) open();
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (busy || !newKey.hidden) return;

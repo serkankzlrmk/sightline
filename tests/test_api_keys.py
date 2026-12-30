@@ -113,6 +113,20 @@ def test_list_and_revoke_via_http(store, monkeypatch):
     assert store["keys"].verify_key(key) is None
 
 
+def test_profile_panel_and_connect_guide_are_wired():
+    """The guide must lead to a panel that exists on the app page."""
+    import server
+
+    server.app.config["TESTING"] = True
+    client = server.app.test_client()
+    app_page = client.get("/app").get_data(as_text=True)
+    assert 'id="profile-dialog"' in app_page
+    assert 'id="profile-open"' in app_page
+    assert "data-profile-open" in app_page
+    assert "/static/profile.js" in app_page
+    assert 'href="/app#profile"' in client.get("/connect").get_data(as_text=True)
+
+
 def test_scopes_endpoint(store):
     import server
 

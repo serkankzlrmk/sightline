@@ -15,7 +15,6 @@
           <span class="slc-mock-wintitle">
             {%- if kind == 'consent' -%}sightlinehumanitarian.com/app/consent
             {%- elif kind == 'terminal' -%}zsh · curl
-            {%- elif kind == 'apikey' -%}Sightline · Profile &amp; Keys
             {%- elif kind == 'form' -%}New Custom Connector
             {%- elif kind == 'devmode' -%}Settings / Connectors / Advanced
             {%- elif kind == 'keys' -%}Organisation OAuth Credentials
@@ -95,15 +94,6 @@
             <div class="slc-mock-field">
               <span class="slc-mock-label">OAuth Client Secret</span>
               <span class="slc-mock-input slc-mock-input--mono">••••••••••••••••••••••••</span>
-            </div>
-          {% elif kind == 'apikey' %}
-            <div class="slc-mock-crumb">Sightline / Profile / <strong>API keys</strong></div>
-            <div class="slc-mock-toggle-row">
-              <div>
-                <div class="slc-mock-rowtitle">Personal bearer key</div>
-                <div class="slc-mock-rowsub">Prefix sk_sl_… · shown once on creation</div>
-              </div>
-              <span class="slc-mock-btn slc-ring">Create key</span>
             </div>
           {% elif kind == 'terminal' %}
             <div class="slc-mock-code">

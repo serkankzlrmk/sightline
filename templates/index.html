@@ -170,7 +170,10 @@
         <span id="user-name"></span>
         <div class="user-bar-badges"></div>
       </div>
-      <button type="button" id="profile-open" class="profile-open" title="Profile and API keys" aria-label="Profile and API keys">Profile</button>
+      <button type="button" id="profile-open" class="profile-open" title="Profile and API keys" aria-label="Profile and API keys">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <span>Profile</span>
+      </button>
       <button id="user-logout" title="Logout" aria-label="Logout">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
       </button>
@@ -1238,7 +1241,7 @@
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
     <span>Sign in</span>
   </button>
-  <button class="mobile-tab mobile-user-tab" id="mobile-user-btn" style="display:none">
+  <button class="mobile-tab mobile-user-tab" id="mobile-user-btn" aria-label="Profile and API keys" style="display:none">
     <img id="mobile-user-photo" src="" alt="" width="22" height="22" style="border-radius:50%;">
     <svg class="mobile-user-fallback" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
     <span id="mobile-user-name">User</span>
