@@ -17,7 +17,8 @@ import logging
 import re
 import sqlite3
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -1193,20 +1194,38 @@ def _check_claim(index: int, raw, conn: sqlite3.Connection | None, cache: dict) 
     return _finish(item, numbers, cited, incomplete)
 
 
-def verify_claims(claims: list) -> dict:
-    """Check each claim's figures against the passage it cites. One item per claim, in order."""
-    claims = list(claims)
+class ClaimSession:
+    """Checks claims against one read-only corpus connection and one shared scan budget."""
+
+    def __init__(self, conn: sqlite3.Connection | None, cache: dict) -> None:
+        self.available = conn is not None
+        self._conn = conn
+        self._cache = cache
+
+    def check(self, index: int, raw) -> dict:
+        return _check_claim_safely(index, raw, self._conn, self._cache)
+
+
+@contextmanager
+def claim_session() -> Iterator[ClaimSession]:
+    """Open the corpus once for several checks; the connection closes on exit."""
     try:
         conn: sqlite3.Connection | None = corpus.connect(readonly=True)
     except sqlite3.OperationalError:
         conn = None
-    corpus_available = conn is not None
-    cache: dict = {"scan_budget": MAX_SCAN_CHUNKS_PER_CALL}
     try:
-        items = [_check_claim_safely(index, raw, conn, cache) for index, raw in enumerate(claims)]
+        yield ClaimSession(conn, {"scan_budget": MAX_SCAN_CHUNKS_PER_CALL})
     finally:
         if conn is not None:
             conn.close()
+
+
+def verify_claims(claims: list) -> dict:
+    """Check each claim's figures against the passage it cites. One item per claim, in order."""
+    claims = list(claims)
+    with claim_session() as session:
+        corpus_available = session.available
+        items = [session.check(index, raw) for index, raw in enumerate(claims)]
 
     summary: dict[str, int] = {status: 0 for status in STATUSES}
     for item in items:

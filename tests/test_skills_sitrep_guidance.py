@@ -109,6 +109,22 @@ def test_bundle_doc_names_every_evidence_coverage_column():
         assert f"`{column}`" in doc, column
 
 
+def test_figure_check_is_explained_to_the_writing_model():
+    for label, text in (("draft prompt", prompts._SITREP_PROMPT), ("skill", _skill())):
+        flat = " ".join(text.replace("`", "").split())
+        assert "figure_check" in flat, label
+        assert "not_checked means unknown, not wrong" in flat, label
+
+
+def test_bundle_doc_names_every_figure_check_column():
+    from sightline_read import figure_check
+
+    doc = _read("docs/MCP_SITREP_BUNDLE.md")
+    for column in figure_check._empty_counts():
+        assert f"| `{column}` |" in doc, column
+    assert f"{figure_check.MAX_CHECKS} checks per draft" in doc
+
+
 def test_client_docs_teach_the_gate_in_short_form():
     gemini = _read("GEMINI.md")
     bundle_doc = _read("docs/MCP_SITREP_BUNDLE.md")

@@ -159,6 +159,43 @@ a Publisher and a real Published date (YYYY-MM-DD) not in the future.
 In `sources_json`, item n of the list is [n]. Key Figures may not cite a source outside
 Sightline; a URL the gate cannot check only produces a warning.
 
+### Figures found in their source, per section
+
+`figure_check` shows, for each section of the draft, how many figures were found in the source
+they cite. It uses the rules of `verify_claims`, changes neither the score nor the pass flag, and
+stores nothing.
+
+| Column | Meaning |
+|---|---|
+| `figures` | figures read in the section; years, dates, page numbers, citation markers and labels such as "Phase 3" are not figures |
+| `confirmed` | found as text in at least one cited source |
+| `conflicting` | found, but next to a different group, period or row |
+| `not_found` | not in any cited source, and every one of them was read in full |
+| `outside` | cited to a page outside Sightline |
+| `uncited` | no citation in the sentence, list item or table row |
+| `not_checked` | unknown, not wrong: a limit was reached, the source is not held, or the unit or country is unclear |
+| `page_mismatch` | confirmed figures found on a page other than the cited one |
+
+The columns from `confirmed` to `not_checked` add up to `figures`. `problems` lists up to 15
+sentences to look at, with a `reason`; `totals` covers the whole draft.
+
+- **Sections:** the highest heading level that holds more than one section. Sub-headings count
+  towards the section above them. Sources, outside context and code blocks are left out.
+- **Citations:** a figure takes every citation of its own sentence, list item or table row, so two
+  figures in one sentence with one source each are not told apart. A table row without a citation
+  takes those of the table header, or of a `Source:` line under the table.
+- **Indicator sources:** a figure that cites FTS, DTM, HDX, IDMC or UNHCR is compared with recent
+  stored values from that address. When the address covers many countries, the sentence, or
+  else its paragraph and nearest heading together, must name exactly one. Less common names of a
+  country may not be recognised. A value that is not stored is `not_checked`.
+- **Number formats:** `55 300` is read as one figure in the draft. A source that writes it with a
+  plain space is read as two numbers, so the figure can then be reported as `not_found`. `1.500`
+  can mean 1,500 or 1.5 and is `not_checked`.
+- **Limits:** 150 checks per draft (one sentence and one source each), Key Figures first,
+  8 sources per sentence, and 12 figures per sentence.
+- `numeric_sentences` can differ: it counts sentences by full stops only, while this check also
+  separates list items and table rows.
+
 The pass rate recorded from this version on may fall because of this new rule,
 not because of draft quality, so compare it with earlier periods with care. Scores land in
 `sitrep_quality_scores` and are
