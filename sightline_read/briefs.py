@@ -255,6 +255,7 @@ def proposal_country_context(country_iso3: str, evidence_limit: int = 5) -> dict
                     countries=[country_name],
                     soft_per_report=_corpus.soft_cap_for(lim),
                     boost_primary=True,
+                    defer_references=True,
                 ),
                 limit=lim,
             )

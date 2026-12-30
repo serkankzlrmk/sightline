@@ -1463,3 +1463,50 @@ def test_country_brief_keeps_donor_block_and_drops_sectors(monkeypatch):
     brief = briefs.country_brief("SDN")["brief"]
     (row,) = brief["funding_by_appeal"]
     assert row == {"appeal_code": "HSDN26", "source": "fts", "received_usd": 1000.0, "donors": donors}
+
+
+@pytest.mark.parametrize(
+    ("asked", "found"),
+    [
+        ("Sudan", {"a_report", "d_report"}),
+        ("SDN", {"a_report", "d_report", "f_report"}),
+        ("south sudan", {"b_report"}),
+        ("Turkey", {"c_report"}),
+        ("Sahel", {"e_report"}),
+        ("Chad", set()),
+        ("", {"a_report", "b_report", "c_report", "d_report", "e_report", "f_report"}),
+    ],
+)
+def test_sitrep_list_matches_the_country_exactly(tmp_path, monkeypatch, asked, found):
+    reports_dir = tmp_path / "output" / "reports"
+    reports_dir.mkdir(parents=True)
+    stored = {
+        "a": {"country": "Sudan"},
+        "b": {"country": "South Sudan"},
+        "c": {"country": "Türkiye"},
+        "d": {"title": "SITREP: Sudan, December 2026"},
+        "e": {"title": "Sahel regional overview"},
+        "f": {"title": "SITREP SDN Dec 2026"},
+    }
+    for name, data in stored.items():
+        (reports_dir / f"{name}_report.json").write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv("MCP_OUTPUT_DIR", str(tmp_path / "output"))
+    assert {item["sitrep_id"] for item in reports.list_sitreps(country=asked)["items"]} == found
+
+
+@pytest.mark.parametrize(
+    "stem", ["South Sudan_South Sudan", "Côte d'Ivoire_Abidjan", "Congo (DRC)_Goma", "Sudan_Sudan"]
+)
+def test_every_listed_sitrep_can_be_read(tmp_path, monkeypatch, stem):
+    reports_dir = tmp_path / "output" / "reports"
+    reports_dir.mkdir(parents=True)
+    (reports_dir / f"{stem}_report.json").write_text(json.dumps({"country": "X", "summary": "Text."}), encoding="utf-8")
+    (reports_dir / f"{stem}_chunks_raw.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "output" / "secret_report.json").write_text(json.dumps({"summary": "secret"}), encoding="utf-8")
+    monkeypatch.setenv("MCP_OUTPUT_DIR", str(tmp_path / "output"))
+
+    [listed] = reports.list_sitreps()["items"]
+    assert reports.get_sitrep(listed["sitrep_id"])["sitrep_id"] == f"{stem}_report"
+    assert reports.get_sitrep(stem)["sitrep_id"] == f"{stem}_report"
+    for refused in ("../secret", "../secret_report", f"../reports/{stem}", f"{stem}_chunks_raw", "", "  "):
+        assert reports.get_sitrep(refused) is None
