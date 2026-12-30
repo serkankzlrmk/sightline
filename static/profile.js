@@ -13,6 +13,19 @@
   let lastFocus = null;
   let busy = false;
   let loadVersion = 0;
+  let owner = '';
+  let session = 0;
+
+  // The panel belongs to one account: a key must never outlive its session.
+  function currentOwner() {
+    const token = typeof window.getIdToken === 'function' ? window.getIdToken() : '';
+    try {
+      const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      return JSON.parse(window.atob(payload)).sub || token;
+    } catch {
+      return token;
+    }
+  }
 
   function message(text, error) {
     status.textContent = text;
@@ -27,7 +40,12 @@
     const token = typeof window.getIdToken === 'function' ? window.getIdToken() : '';
     const headers = Object.assign({}, options.headers || {});
     if (token) headers.Authorization = 'Bearer ' + token;
-    const response = await fetch(url, Object.assign({ cache: 'no-store' }, options, { headers }));
+    let response;
+    try {
+      response = await fetch(url, Object.assign({ cache: 'no-store', signal: AbortSignal.timeout(20000) }, options, { headers }));
+    } catch {
+      throw new Error('Could not reach Sightline. Check your connection and try again.');
+    }
     if (response.status === 401 && !refreshed && typeof window.refreshIdToken === 'function') {
       const next = await window.refreshIdToken();
       if (next) return request(url, options, true);
@@ -73,6 +91,7 @@
           await request(`/api/keys/${encodeURIComponent(key.id)}`, { method: 'DELETE' });
           message('Key revoked.');
           await loadKeys();
+          if (dialog.open) label.focus();
         } catch (error) {
           message(error.message || 'Could not revoke the key.', true);
           revoke.disabled = false;
@@ -102,6 +121,7 @@
       return;
     }
     lastFocus = document.activeElement;
+    owner = currentOwner();
     if (location.hash === '#profile') window.history.replaceState(null, '', location.pathname + location.search);
     clearSecret();
     message('');
@@ -110,19 +130,38 @@
     document.getElementById('profile-close').focus();
     loadKeys();
   }
-  function close(force = false) {
-    if (busy && !force) return;
-    if (!force && !newKey.hidden && !window.confirm('Close without saving this key? You will not be able to view it again.')) return;
+  function reset() {
     ++loadVersion;
     clearSecret();
     message('');
     list.replaceChildren();
+  }
+  function close(force = false) {
+    if (busy && !force) return;
+    if (!force && !newKey.hidden && !window.confirm('Close without saving this key? You will not be able to view it again.')) return;
+    reset();
     dialog.close();
-    if (lastFocus && lastFocus.isConnected) lastFocus.focus();
+  }
+  function endSession() {
+    ++session;
+    reset();
+    if (dialog.open) dialog.close();
   }
   document.querySelectorAll('#profile-open, #mobile-user-btn, [data-profile-open]').forEach((button) => button.addEventListener('click', open));
   document.getElementById('profile-close').addEventListener('click', () => close());
+  // Browsers let repeated Escape presses bypass a prevented cancel event, so
+  // handle the key itself and clean up on every close.
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    if (!event.repeat) close();
+  });
   dialog.addEventListener('cancel', (event) => { event.preventDefault(); close(); });
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    reset();
+    if (lastFocus && lastFocus.isConnected) lastFocus.focus();
+  });
   dialog.addEventListener('click', (event) => { if (event.target === dialog) close(); });
   document.getElementById('profile-key-done').addEventListener('click', () => { clearSecret(); message(''); });
   document.getElementById('profile-key-copy').addEventListener('click', async () => {
@@ -141,20 +180,34 @@
     close(true);
     if (typeof window.signOut === 'function') window.signOut();
   });
+  const onDismissed = window.onAuthOverlayDismissed;
+  window.onAuthOverlayDismissed = () => {
+    // Dismissing sign-in also drops the request to open this panel.
+    if (location.hash === '#profile') window.history.replaceState(null, '', location.pathname + location.search);
+    if (typeof onDismissed === 'function') onDismissed();
+  };
   window.addEventListener('preview-ready', () => {
-    if (dialog.open) close(true);
+    endSession();
     // Deferred: the app also handles this event by switching tabs, which hides the sign-in panel.
     window.setTimeout(() => {
       if (location.hash === '#profile' && !window.__authReady && typeof window.showLoginPanel === 'function') window.showLoginPanel();
     }, 0);
   });
-  window.addEventListener('auth-ready', () => { if (location.hash === '#profile' && !dialog.open) open(); });
+  window.addEventListener('auth-ready', () => {
+    if (owner && owner !== currentOwner()) endSession();
+    if (location.hash === '#profile' && !dialog.open) open();
+  });
   // Before auth resolves, wait for auth-ready or preview-ready instead of
   // showing the sign-in panel to someone who is already signed in.
   if (location.hash === '#profile' && window.__authReady) open();
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (busy || !newKey.hidden) return;
+    const startedIn = session;
+    const startedBy = currentOwner();
+    // The account can also change in another tab, which shares the token.
+    const sameAccount = () => startedIn === session && startedBy === currentOwner();
+    if (startedBy !== owner) { endSession(); return; }
     busy = true;
     create.disabled = true;
     message('Creating key…');
@@ -163,19 +216,20 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: label.value.trim(), scopes: ['sightline:read'] }),
       });
+      if (!sameAccount()) return;
       if (!data.key) throw new Error('The server did not return a key. Refresh the list before trying again.');
-      if (!dialog.open) return;
+      if (!dialog.open) open();
       secret.value = data.key;
       newKey.hidden = false;
       label.value = '';
       message('');
       secret.focus();
-      await loadKeys();
     } catch (error) {
-      message(error.message || 'Could not create the key.', true);
+      if (sameAccount()) message(error.message || 'Could not create the key.', true);
     } finally {
       busy = false;
       create.disabled = !newKey.hidden;
     }
+    if (dialog.open && sameAccount()) loadKeys();
   });
 })();

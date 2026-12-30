@@ -103,7 +103,9 @@ def test_list_and_revoke_via_http(store, monkeypatch):
     key = body["key"]
     assert body["usage"]["endpoint"] == "/mcp"
 
-    listed = client.get("/api/keys").get_json()["keys"]
+    listing = client.get("/api/keys")
+    assert listing.headers["Cache-Control"] == "no-store"
+    listed = listing.get_json()["keys"]
     assert len(listed) == 1
     assert listed[0]["label"] == "laptop"
     assert key not in json.dumps(listed)  # secret never leaves creation response
