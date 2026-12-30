@@ -556,6 +556,77 @@ def _resolve(conn: sqlite3.Connection | None, claim: dict, cache: dict) -> tuple
 # ── Matching and excerpts ───────────────────────────────────────────────────
 
 
+# "915 377" grouped with plain spaces. In flattened table text two cells look the same.
+_SPACED_IN_TEXT = re.compile(r"(?<![\w.,:/+-])(?<!\d )\d{1,3}(?: \d{3}){1,3}(?!\w)(?! ?\d)")
+# It is read as one number only inside a sentence, between these, or alone in a "|" cell.
+_PROSE_BEFORE = re.compile(
+    r"(?:(?<![\w-])(?P<word>[^\W\d_]{2,20})(?P<colon>:?)|:|(?<!\w)(?:USD|EUR|US\$|[$€£]))[ ]\(?$|(?:US\$|[$€£])$"
+)
+_PROSE_AFTER = re.compile(r"[ ](?:[^\W\d_]{2,}|USD|EUR|[$€£])|[ ]?%|[ ]?\)|[.,;](?:\s|$)|[.,]\d{1,2}[ ][^\W\d_]{2,}")
+_OPENING_WORDS = frozenset(
+    "about almost approximately around environ estimated nearly over près some total yaklaşık".split()
+)
+# After these the first group is a number of its own: "phase 3 500 people", "under 5 300 children", "12 mars 300".
+_OWN_NUMBER_WORDS = frozenset(
+    "age aged ages annex area below block camp category chapter class cluster day days district figure five grade group level "
+    "moins no note number objective page part phase phases priority round section sector sheet site stage step table tier "
+    "type under unit update ward week year zone "
+    "janvier février mars avril mai juin juillet août septembre octobre novembre décembre "
+    "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split()
+)
+# "aged 5 to 17 300 children", "tables 2 and 3 150 people"
+_LIST_WORDS = frozenset("and et or ou to y ve à".split())
+
+
+def _is_one_number(text: str, start: int, end: int) -> bool:
+    """Whether a run of space-separated digit groups can only be one figure of a sentence or one table cell."""
+    before = text[max(0, start - 24) : start]
+    after = text[end : end + 24]
+    line_before = before.rsplit("\n", 1)[-1].rstrip(" ")
+    line_after = after.split("\n", 1)[0].lstrip(" ")
+    if line_before.endswith("|") and (not line_after or line_after.startswith("|")):
+        return True
+    if line_after.startswith("|") and not line_before and len(before) < 24:
+        return True
+    lead = _PROSE_BEFORE.search(before)
+    tail = _PROSE_AFTER.match(after)
+    if lead is None or tail is None:
+        return False
+    follows = tail.group(0).strip()
+    if follows[:1].isupper() and follows not in ("USD", "EUR", "IDPs"):
+        return False
+    word = lead.group("word")
+    if word is None:
+        return True
+    lowered = word.lower()
+    if not word.islower() and not lead.group("colon") and lowered not in _OPENING_WORDS:
+        return False
+    if lowered in _LIST_WORDS and text.find(" ", start) - start < 3:
+        return False
+    return lowered not in _OWN_NUMBER_WORDS
+
+
+def _spaced_mentions(text: str) -> list[NumberMention]:
+    """The one-number reading of figures a passage groups with plain spaces: "915 377" as 915,377.
+
+    Added to the separate readings 915 and 377, never instead of them. The start is that of the first group.
+    """
+    if _SPACED_IN_TEXT.search(text) is None:
+        return []
+    found = []
+    masked = _context_mask(text)
+    for match in _SPACED_IN_TEXT.finditer(masked):
+        if not _is_one_number(masked, match.start(), match.end()):
+            continue
+        # The tail holds a unit such as "%" or "million".
+        joined = match.group(0).replace(" ", "\u202f") + masked[match.end() : match.end() + 12]
+        number = _NUMBER.match(joined)
+        if number is not None and number.end() >= len(match.group(0)):
+            mention = _mention(number)
+            found.append(replace(mention, start=match.start(), end=match.start() + mention.end))
+    return found
+
+
 def _prepare(candidate: dict, cache: dict) -> dict:
     """Passage text as shown to the reader (header removed, markup neutralised) and its figures.
 
@@ -568,7 +639,10 @@ def _prepare(candidate: dict, cache: dict) -> dict:
         cache["scan_budget"] -= 1
         text = sanitize_passage(strip_chunk_header(str(candidate["content"] or "")))
         mentions, _ = extract_numbers(text)
-        readings = sorted(((value, mention) for mention in mentions for value in mention.values), key=lambda p: p[0])
+        spaced = _spaced_mentions(text)
+        readings = sorted(
+            ((value, mention) for mention in [*mentions, *spaced] for value in mention.values), key=lambda p: p[0]
+        )
         figure_spans = [(mention.start, mention.end) for mention in mentions]
         cache[key] = {
             "chunk_id": candidate["chunk_id"],
@@ -580,6 +654,8 @@ def _prepare(candidate: dict, cache: dict) -> dict:
             "index_by_start": {mention.start: index for index, mention in enumerate(mentions)},
             "figure_spans": figure_spans,
             "context": None,
+            "spaced": {(mention.start, mention.end) for mention in spaced},
+            "spaced_context": None,
             "values": [value for value, _ in readings],
             "by_value": [mention for _, mention in readings],
         }
@@ -593,6 +669,22 @@ def _passage_context(passage: dict) -> claim_context.PassageText:
     return passage["context"]
 
 
+def _spaced_context(passage: dict) -> tuple[claim_context.PassageText, dict[int, int]]:
+    """The passage for the context check with each spaced figure as one figure, and the index of each by start."""
+    if passage["spaced_context"] is None:
+        joined = sorted(passage["spaced"])
+        starts = [start for start, _ in joined]
+        spans = list(joined)
+        for start, end in passage["figure_spans"]:
+            before = bisect_right(starts, start) - 1
+            if before < 0 or start >= joined[before][1]:
+                spans.append((start, end))
+        spans.sort()
+        text = claim_context.passage_text(_context_mask(passage["text"]), spans)
+        passage["spaced_context"] = (text, {start: index for index, (start, _) in enumerate(spans)})
+    return passage["spaced_context"]
+
+
 def _context_mask(text: str) -> str:
     """The text with URLs and dates blanked (length kept), so their digits are never read as years or words."""
     masked = _URL.sub(lambda match: " " * len(match.group(0)), text)
@@ -604,10 +696,14 @@ def _context_mask(text: str) -> str:
 def _context_for(option: _Option, side: claim_context.ClaimSide, cache: dict) -> claim_context.ContextResult:
     """The context result of one candidate figure against one claim figure. The passage side is cached."""
     passage = option.passage
-    key = ("ctx", passage["chunk_id"], option.found.start)
+    span = (option.found.start, option.found.end)
+    key = ("ctx", passage["chunk_id"], *span)
     if key not in cache:
-        index = passage["index_by_start"][option.found.start]
-        cache[key] = claim_context.passage_side(_passage_context(passage), index)
+        if span in passage["spaced"]:
+            context, index_by_start = _spaced_context(passage)
+        else:
+            context, index_by_start = _passage_context(passage), passage["index_by_start"]
+        cache[key] = claim_context.passage_side(context, index_by_start[option.found.start])
     return claim_context.compare(side, cache[key])
 
 
