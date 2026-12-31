@@ -98,11 +98,14 @@ def test_list_and_revoke_via_http(store, monkeypatch):
     client = server.app.test_client()
     created = client.post("/api/keys", json={"label": "laptop"})
     assert created.status_code == 201, created.data
+    assert created.headers["Cache-Control"] == "no-store"
     body = created.get_json()
     key = body["key"]
     assert body["usage"]["endpoint"] == "/mcp"
 
-    listed = client.get("/api/keys").get_json()["keys"]
+    listing = client.get("/api/keys")
+    assert listing.headers["Cache-Control"] == "no-store"
+    listed = listing.get_json()["keys"]
     assert len(listed) == 1
     assert listed[0]["label"] == "laptop"
     assert key not in json.dumps(listed)  # secret never leaves creation response
@@ -110,6 +113,20 @@ def test_list_and_revoke_via_http(store, monkeypatch):
     revoked = client.delete(f"/api/keys/{body['id']}")
     assert revoked.status_code == 200
     assert store["keys"].verify_key(key) is None
+
+
+def test_profile_panel_and_connect_guide_are_wired():
+    """The guide must lead to a panel that exists on the app page."""
+    import server
+
+    server.app.config["TESTING"] = True
+    client = server.app.test_client()
+    app_page = client.get("/app").get_data(as_text=True)
+    assert 'id="profile-dialog"' in app_page
+    assert 'id="profile-open"' in app_page
+    assert "data-profile-open" in app_page
+    assert "/static/profile.js" in app_page
+    assert 'href="/app#profile"' in client.get("/connect").get_data(as_text=True)
 
 
 def test_scopes_endpoint(store):

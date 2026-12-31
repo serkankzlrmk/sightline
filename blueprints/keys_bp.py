@@ -25,6 +25,13 @@ logger = logging.getLogger(__name__)
 keys_bp = Blueprint("keys", __name__)
 
 
+@keys_bp.after_request
+def prevent_key_response_caching(response):
+    """Key creation responses include a one-time secret; never cache them."""
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def _store():
     from mcp_server import api_keys
 

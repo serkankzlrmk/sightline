@@ -258,6 +258,8 @@
   padding-left: 42px;
 }
 
+.slc .slc-step-text:only-child { grid-column: 1 / -1; }
+
 .slc .slc-step-num {
   position: absolute;
   left: 0;

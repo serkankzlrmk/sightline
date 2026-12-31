@@ -44,6 +44,7 @@ export default [
       'static/connect.js',
       'static/consent.js',
       'static/connect-widget.js',
+      'static/profile.js',
       'static/shared.js',
       'static/error-reporter.js',
       'static/lead-form.js',
