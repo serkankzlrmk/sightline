@@ -176,10 +176,12 @@
         <div class="slc-step-text">
           <span class="slc-step-num" aria-hidden="true">1</span>
           <h3 tabindex="-1">Create an API key</h3>
-          <p>Sign in to <a href="/app">the app</a>, open your profile, create a key. It's shown once; store it in a secret manager.</p>
-        </div>
-        <div class="slc-step-media">
-          {{ cm.mock('apikey', 'cli-1', 'Profile API keys panel with Create key highlighted', mcp_url) }}
+          <p>Sign in, open your profile and create a key. It is shown once; store it in a secret manager.</p>
+          {% if ctx == 'modal' %}
+            <button type="button" class="slc-btn slc-btn-ghost" data-conn-close data-profile-open>Open profile</button>
+          {% else %}
+            <a class="slc-btn slc-btn-ghost" href="/app#profile">Open profile</a>
+          {% endif %}
         </div>
       </li>
       <li class="slc-step" data-conn-step="2">

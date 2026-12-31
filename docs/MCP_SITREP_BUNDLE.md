@@ -195,9 +195,10 @@ sentences to look at, with a `reason`; `totals` covers the whole draft.
   stored values from that address. When the address covers many countries, the sentence, or
   else its paragraph and nearest heading together, must name exactly one. Less common names of a
   country may not be recognised. A value that is not stored is `not_checked`.
-- **Number formats:** `55 300` is read as one figure in the draft. A source that writes it with a
-  plain space is read as two numbers, so the figure can then be reported as `not_found`. `1.500`
-  can mean 1,500 or 1.5 and is `not_checked`.
+- **Number formats:** `55 300` is read as one figure in the draft. In a source it is read as one
+  figure between two lower-case words of a sentence, or alone in a `|` cell. Elsewhere, as in a
+  flattened table row, it can be two cells, so it is not joined and the figure can be reported as
+  `not_found`. `1.500` can mean 1,500 or 1.5 and is `not_checked`.
 - **Limits:** 150 checks per draft (one sentence and one source each), Key Figures first,
   8 sources per sentence, and 12 figures per sentence.
 - `numeric_sentences` can differ: it counts sentences by full stops only, while this check also

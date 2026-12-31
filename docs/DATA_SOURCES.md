@@ -176,7 +176,10 @@ hazards, which keep their hourly loop, and the ReliefWeb corpus). The ledger is 
 clock: a feed is due when its last success is older than its cadence (minus one hour of
 slack), a feed with no history is due at once, and a failed feed is retried after
 `SYNC_RETRY_BASE_MINUTES` (default 60) doubling per consecutive failure, capped at the
-cadence. A partial run that stored rows counts as a success for scheduling.
+cadence and at one day. Feeds whose last attempt failed run after the others. Each feed
+runs in its own child process with a time limit (`SYNC_JOB_TIMEOUT_S`, default 2700): a
+feed that hangs is stopped, a feed that is killed is noticed, both are recorded as
+`interrupted` (`job_timeout`, `process_exit`), and the next feed runs. A partial run that stored rows counts as a success for scheduling.
 `scripts/daily_scheduler.sh` runs `python -m datasources.scheduler run-due` every
 `SYNC_INTERVAL_S` seconds (default 900; `0` leaves only the daily cycle's call), and the
 06:00 UTC cycle runs `run-due --wait` before the indicator purge and the Sunday quality

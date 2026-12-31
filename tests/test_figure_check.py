@@ -459,6 +459,12 @@ def test_plain_spaces_between_thousands(stores):
     assert _verdicts("Some 71 640 boys fled [1].", {"1": A}) == {"not_found": 1}
 
 
+def test_plain_spaces_between_thousands_in_the_source(stores):
+    with sqlite3.connect(corpus.db_path()) as conn:
+        conn.execute("UPDATE chunks SET content='Vaccination reached 915 377 people.' WHERE report_id=1")
+    assert _verdicts("Vaccination reached 915,377 people [1].", {"1": A}) == {"confirmed": 1}
+
+
 def test_dot_grouping_is_ambiguous(stores):
     result = _check("Kolera 4.210 kişiyi öldürdü [1].", {"1": A})
     assert result["problems"][0]["reason"] == "ambiguous_number"
