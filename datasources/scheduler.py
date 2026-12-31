@@ -10,13 +10,15 @@ ledger (``datasources/source_runs.py``) is the clock:
   (minus a small slack, so a daily job does not drift later every day);
 * a feed whose last attempt failed is retried with exponential backoff
   (``SYNC_RETRY_BASE_MINUTES`` doubling per consecutive failure, capped at the
-  cadence), instead of waiting for the next fixed slot;
+  cadence and at one day), instead of waiting for the next fixed slot;
 * a feed with no ledger history is due at once;
 * a partial run that still stored rows counts as a success for scheduling
   (the freshness view keeps its error class visible).
 
 ``python -m datasources.scheduler run-due`` runs the due feeds one after
-another (a process lock keeps two schedulers from overlapping; leases in the
+another, each in its own child process with a time limit (``SYNC_JOB_TIMEOUT_S``),
+so a feed that hangs or is killed cannot keep the feeds behind it from running. Feeds
+whose last attempt failed run after the others (a process lock keeps two schedulers from overlapping; leases in the
 ledger protect each feed as well). ``status`` prints every feed's next due
 time. The background loop in ``scripts/daily_scheduler.sh`` calls ``run-due``
 every ``SYNC_INTERVAL_S`` seconds.
@@ -32,7 +34,11 @@ import contextlib
 import json
 import logging
 import os
+import signal
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -46,6 +52,8 @@ logger = logging.getLogger("datasources.scheduler")
 HOUR_H = 1.0
 DAY_H = 24.0
 WEEK_H = 7 * 24.0
+MAX_RETRY_DELAY = timedelta(hours=24)  # a weekly feed is retried at least once a day while it fails
+DEFAULT_JOB_TIMEOUT_S = 2700.0
 
 DEFAULT_WFP_COUNTRIES = "SDN,YEM,SSD,ETH,AFG,SYR,COD,NGA,HTI"
 
@@ -230,9 +238,11 @@ def job_state(job: Job, now: datetime | None = None) -> dict[str, Any]:
         } and (last_success is None or (last_attempt and last_attempt > last_success))
         if failed_last and last_attempt is not None:
             failures = max(1, _consecutive_failures(job.source, job.scope))
-            delay = min(timedelta(minutes=retry_base_minutes() * (2 ** (failures - 1))), cadence)
-            retry_at = last_attempt + delay
-            due_at = min(due_at, retry_at) if last_success else retry_at
+            # The exponent is clamped: a long failure streak would overflow timedelta and
+            # crash the scheduler for every feed, not only the failing one.
+            backoff = timedelta(minutes=retry_base_minutes() * (2 ** min(failures - 1, 20)))
+            # The backoff alone decides: an overdue cadence must not turn it into a retry on every tick.
+            due_at = last_attempt + min(backoff, cadence, MAX_RETRY_DELAY)
             reason = f"retry after {failures} failure(s)"
     return {
         "name": job.name,
@@ -249,15 +259,43 @@ def job_state(job: Job, now: datetime | None = None) -> dict[str, Any]:
     }
 
 
+def _safe_job_state(job: Job, now: datetime | None = None) -> dict[str, Any]:
+    """``job_state`` that never raises: a feed whose state is unreadable is reported, not run."""
+    try:
+        return job_state(job, now)
+    except Exception as exc:  # noqa: BLE001 — one feed's ledger must never stop the others
+        logger.exception("could not read the schedule state of %s", job.name)
+        return {
+            "name": job.name,
+            "source": job.source,
+            "scope": job.scope or "",
+            "cadence_h": job.cadence_h,
+            "last_success_at": "",
+            "last_attempt_at": "",
+            "last_attempt_status": "",
+            "consecutive_failures": 1,
+            "due_at": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
+            "due": False,
+            "reason": f"state unreadable: {type(exc).__name__}",
+        }
+
+
 def due_jobs(now: datetime | None = None) -> list[tuple[Job, dict[str, Any]]]:
     now = now or datetime.now(UTC)
     out = []
     for job in jobs():
-        state = job_state(job, now)
+        state = _safe_job_state(job, now)
         if state["due"]:
             out.append((job, state))
-    # Oldest due first, so a backlog drains fairly; the closing year never delays the running one.
-    out.sort(key=lambda item: (item[0].name == "fts_previous_year", item[1]["due_at"]))
+    # Feeds whose last attempt failed run last, then oldest due first, so a backlog drains
+    # fairly; the closing year never delays the running one.
+    out.sort(
+        key=lambda item: (
+            item[1]["consecutive_failures"] > 0,
+            item[0].name == "fts_previous_year",
+            item[1]["due_at"],
+        )
+    )
     return out
 
 
@@ -286,6 +324,91 @@ def lock_path() -> str:
     return os.getenv("SYNC_LOCK_PATH", "/tmp/sightline-sync.lock")
 
 
+def job_timeout_s() -> float:
+    return max(60.0, _env_float("SYNC_JOB_TIMEOUT_S", DEFAULT_JOB_TIMEOUT_S))
+
+
+def _run_in_process(job: Job) -> dict[str, Any]:
+    with budget.lane("sync"):
+        return job.run()
+
+
+def _close_abandoned_runs(job: Job, pid: int, error_class: str, detail: str) -> None:
+    """Record a killed child's open ledger runs as interrupted, so the retry backoff counts them."""
+    try:
+        for run in source_runs.history(source=job.source, limit=20):
+            # owner_id() is "host:pid:uuid": only the child's own runs, never a manual run beside it.
+            if run.get("status") != source_runs.STATUS_RUNNING or f":{pid}:" not in str(run.get("lease_owner") or ""):
+                continue
+            source_runs.finish_run(
+                run["run_key"],
+                run["attempt"],
+                source_runs.STATUS_INTERRUPTED,
+                error_class=error_class,
+                error_detail=detail,
+            )
+    except sqlite3.Error as exc:
+        logger.warning("could not record the interrupted run of %s: %s", job.name, exc)
+
+
+def _kill_group(process: subprocess.Popen) -> None:
+    """Kill the child and its process group; MCP tool servers have their own session and exit when stdin closes."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def run_isolated(job: Job, *, timeout_s: float | None = None, command: list[str] | None = None) -> dict[str, Any]:
+    """Run one job in a child process; a hang, crash or kill becomes an ``interrupted`` result."""
+    limit = timeout_s if timeout_s is not None else job_timeout_s()
+    with tempfile.TemporaryDirectory(prefix="sightline-sync-") as folder:
+        result_path = os.path.join(folder, "result.json")
+        base = command or [sys.executable, "-m", "datasources.scheduler", "run-job", job.name]
+        process = subprocess.Popen([*base, "--result-file", result_path], start_new_session=True)
+        try:
+            code = process.wait(timeout=limit)
+            error_class, detail = "process_exit", f"job process ended with exit code {code} before reporting a result"
+        except subprocess.TimeoutExpired:
+            error_class, detail = "job_timeout", f"job stopped after {limit:.0f}s"
+        finally:
+            _kill_group(process)
+            process.wait()
+        if error_class == "process_exit":
+            try:
+                with open(result_path, encoding="utf-8") as handle:
+                    return json.load(handle)
+            except (OSError, ValueError):
+                pass
+    logger.error("job %s interrupted: %s", job.name, detail)
+    _close_abandoned_runs(job, process.pid, error_class, detail)
+    return {"status": source_runs.STATUS_INTERRUPTED, "error_class": error_class}
+
+
+def _run_job_command(name: str, result_file: str) -> int:
+    """Child side of ``run_isolated``: run one feed and write its result as JSON."""
+    job = next((item for item in jobs() if item.name == name), None)
+    if job is None:
+        logger.error("unknown or disabled job %s", name)
+        return 2
+    # The parent enforces the limit; this alarm ends a child whose parent was killed.
+    signal.alarm(int(job_timeout_s()) + 60)
+    try:
+        result = _run_in_process(job)
+    except Exception as exc:  # noqa: BLE001 — reported to the parent like any other outcome
+        logger.exception("job %s crashed", name)
+        result = {"status": source_runs.STATUS_INTERRUPTED, "error_class": type(exc).__name__}
+    if result_file:
+        # Written under another name first: the parent must never read half a file.
+        partial = f"{result_file}.partial"
+        with open(partial, "w", encoding="utf-8") as handle:
+            json.dump(result, handle, default=str)
+        os.replace(partial, result_file)
+    # Leave without waiting for library threads or tool servers that were left open.
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
+
+
 def run_due(
     *,
     only: set[str] | None = None,
@@ -293,8 +416,12 @@ def run_due(
     max_runtime_s: float = 0.0,
     wait: bool = False,
     clock: Callable[[], float] = time.monotonic,
+    runner: Callable[[Job], dict[str, Any]] = _run_in_process,
 ) -> dict[str, Any]:
-    """Run every due job (optionally only the named ones); returns a summary."""
+    """Run every due job (optionally only the named ones); returns a summary.
+
+    ``runner`` executes one job; the command line passes ``run_isolated``.
+    """
     started = clock()
     with _process_lock(lock_path(), wait) as acquired:
         if not acquired:
@@ -312,8 +439,7 @@ def run_due(
             logger.info("running %s (%s)", job.name, state["reason"])
             job_started = clock()
             try:
-                with budget.lane("sync"):
-                    result = job.run()
+                result = runner(job)
             except Exception as exc:  # noqa: BLE001 — one feed must never stop the others
                 logger.exception("job %s crashed", job.name)
                 result = {"status": "interrupted", "error_class": type(exc).__name__}
@@ -332,7 +458,7 @@ def run_due(
 
 
 def status(now: datetime | None = None) -> list[dict[str, Any]]:
-    return [job_state(job, now) for job in jobs()]
+    return [_safe_job_state(job, now) for job in jobs()]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -344,10 +470,16 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--max-runtime", type=float, default=0.0, help="stop starting jobs after N seconds")
     run_p.add_argument("--wait", action="store_true", help="wait for another scheduler instead of skipping")
     run_p.add_argument("--json", action="store_true")
+    job_p = sub.add_parser("run-job", help="run one feed now, in this process (used by run-due)")
+    job_p.add_argument("name")
+    job_p.add_argument("--result-file", default="")
     status_p = sub.add_parser("status", help="print each feed's schedule state")
     status_p.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+    if args.command == "run-job":
+        return _run_job_command(args.name, args.result_file)
 
     if args.command == "status":
         rows = status()
@@ -363,7 +495,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     only = {part.strip() for part in args.only.split(",") if part.strip()} or None
-    summary = run_due(only=only, dry_run=args.dry_run, max_runtime_s=args.max_runtime, wait=args.wait)
+    summary = run_due(
+        only=only,
+        dry_run=args.dry_run,
+        max_runtime_s=args.max_runtime,
+        wait=args.wait,
+        runner=run_isolated,
+    )
     if args.json:
         print(json.dumps(summary, indent=2, default=str))
     else:
