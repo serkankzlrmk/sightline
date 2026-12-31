@@ -488,6 +488,25 @@ def _country_matcher(country: str) -> Callable[[str], bool]:
     return matches
 
 
+def sitrep_files_for(country: str, directory: Path) -> list[str]:
+    """Names of the "{country}_{event}_report.json" files of one country, newest first.
+
+    The country is matched as a whole name in any known spelling, so "Sudan" does not
+    find "South Sudan". Files that write the spaces of the country as "_" also match.
+    """
+    wanted = {unicodedata.normalize("NFC", name) for name in corpus.primary_names([country])}
+    if not wanted or not directory.is_dir():
+        return []
+
+    def names_country(path: Path) -> bool:
+        words = unicodedata.normalize("NFC", path.name).lower().split("_")
+        return any(" ".join(words[:end]) in wanted for end in range(1, len(words)))
+
+    files = [path for path in directory.glob("*_report.json") if names_country(path)]
+    files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    return [path.name for path in files]
+
+
 def list_sitreps(*, country: str = "", limit: int = 10) -> dict:
     """List generated SITREP reports (newest first) with country/source counts."""
     limit = max(1, min(int(limit or 10), 25))
