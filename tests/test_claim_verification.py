@@ -225,6 +225,74 @@ def test_neighbouring_chunk_is_searched(corpus_db):
     assert number["chunk_index"] == 3
 
 
+SPACED = "WHO supported campaigns in West Kordofan, reaching 915 377 people. "
+
+
+@pytest.mark.parametrize(
+    ("passage", "claim", "status"),
+    [
+        (SPACED, "Campaigns reached 915,377 people.", "supported"),
+        (SPACED, "Campaigns reached 0.92 million people.", "supported"),
+        (SPACED, "Campaigns reached 915,378 people.", "not_found_in_source"),
+        ("Aid needs 1 234 567 USD this year.", "Aid needs 1,234,567 USD.", "supported"),
+        ("Aid needs 1 234.5 million USD.", "Aid needs 1,234.5 million USD.", "supported"),
+        # Another group's figure is a conflict, as it is with "915,377".
+        ("Reached: 915 377 girls and 412 200 boys.", "It reached 915,377 boys.", "context_conflict"),
+        ("Reached: 915 377 girls and 412 200 boys.", "It reached 412,200 boys.", "supported"),
+        # A row of cells is not one number.
+        ("Kassala 45 120 300 12", "Kassala had 45,120,300 cases.", "not_found_in_source"),
+        ("In 2026 915 377 people were reached.", "Aid reached 2,026,915,377 people.", "not_found_in_source"),
+        ("Published 12/10/2026 300 people came.", "Aid reached 2,026,300 people.", "not_found_in_source"),
+        ("Tents: 1234 567", "Aid gave 1,234,567 tents.", "not_found_in_source"),
+        ("WASH 12 450\nHealth 38% 45 120\nShelter 7 300", "WASH reached 12,450 households.", "not_found_in_source"),
+        ("WASH 12 450 Health 38% 45 120 Shelter 7 300", "Shelter reached 7,300 households.", "not_found_in_source"),
+        ("Kassala 45 120", "Kassala had 45,120 cases.", "not_found_in_source"),
+        ("Kassala 45 120", "Kassala had about 45 thousand cases.", "not_found_in_source"),
+        ("Kassala 38% 45 120", "Kassala had 45,120 cases.", "not_found_in_source"),
+        ("Kassala 45 120 $300", "Kassala had 45,120 cases.", "not_found_in_source"),
+        ("Kassala 45 120 - 12", "Kassala had 45,120 cases.", "not_found_in_source"),
+        ("Kassala 45 120 n/a 7", "Kassala had 45,120 cases.", "not_found_in_source"),
+        ("displaced households 45 120\nsites 3 200", "Displaced: 45,120 households.", "not_found_in_source"),
+        ("Those are in Phase 3 500 people died.", "In all 3,500 people died.", "not_found_in_source"),
+        ("Those are in phase 3 500 people died.", "In all 3,500 people died.", "not_found_in_source"),
+        ("On December 12 300 people fled.", "Some 12,300 people fled.", "not_found_in_source"),
+        ("On 10-12 300 people fled.", "Some 12,300 people fled.", "not_found_in_source"),
+        ("COVID-19 300 cases were found.", "Some 19,300 cases were found.", "not_found_in_source"),
+        ("Among children under 5 300 were treated.", "Some 5,300 children were treated.", "not_found_in_source"),
+        ("Children aged 5 to 17 300 were treated.", "Some 17,300 children were treated.", "not_found_in_source"),
+        ("See Table 2 150 households got kits.", "Some 2,150 households got kits.", "not_found_in_source"),
+        ("DTM Round 22 450 sites were assessed.", "DTM assessed 22,450 sites.", "not_found_in_source"),
+        ("Le 12 mars 300 personnes.", "Some 12,300 people fled.", "not_found_in_source"),
+        ("Crops on 1 234 567ha were lost.", "Crops on 1,234 ha were lost.", "not_found_in_source"),
+        ("Some 915 377 people were reached.", "Aid reached 915,377 people.", "supported"),
+        ("Aid reached many (915 377) in May.", "Aid reached 915,377 people.", "supported"),
+        ("| Kassala | 915 377 |", "Kassala: 915,377 people.", "supported"),
+        ("Funding of US$ 915 377 came.", "Funding was 915,377 USD.", "supported"),
+        ("Environ 915 377 personnes aidées.", "Aid reached 915,377 people.", "supported"),
+        ("The total reached 915 377.", "Aid reached 915,377 people.", "supported"),
+        ("Families in camp 7 300 tents.", "Some 7,300 tents.", "not_found_in_source"),
+        ("In phase: 3 500 people died.", "Some 3,500 people died.", "not_found_in_source"),
+        ("A total of 45 000 IDPs fled.", "Some 45,000 IDPs fled.", "supported"),
+        # The separate readings stay.
+        ("Kassala 45 120", "Kassala had 120 cases.", "supported"),
+    ],
+)
+def test_figures_grouped_with_plain_spaces_in_the_source(tmp_path, passage, claim, status):
+    path = tmp_path / "spaced.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(CORPUS_SCHEMA)
+    conn.execute(REPORT_INSERT, (1, "Update", "2026-12-01", "WHO", "https://rw.test/1", "[]", "[]", "", "en", "x"))
+    chunk_id = conn.execute(CHUNK_INSERT, (1, 0, "html", passage, len(passage))).lastrowid
+    conn.commit()
+    conn.close()
+    corpus.configure(str(path))
+    try:
+        item = _check(claim, chunk_id=chunk_id)
+    finally:
+        corpus.configure("")
+    assert item["status"] == status
+
+
 def test_neighbour_of_other_source_type_is_not_searched(corpus_db):
     item = _check("9,999 households were surveyed.", chunk_id=corpus_db[(7, 3)])
     assert item["status"] == "not_found_in_source"
