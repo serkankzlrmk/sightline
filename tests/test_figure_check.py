@@ -589,3 +589,8 @@ def test_bullet_that_starts_with_its_marker_is_counted(stores):
 def test_source_list_without_a_heading_is_left_out(stores):
     text = f"Cholera killed 4,210 people [1].\n\n[1] OCHA Flash 12, {A}\n[2] OCHA 7,777, {B}\n"
     assert _verdicts(text) == {"confirmed": 1}
+
+
+def test_figure_check_still_sees_outside_web_url_and_stored_indicator_source(stores):
+    assert _verdicts("Some 88,100 people fled [1].", {"1": WEB}) == {"outside": 1}
+    assert _verdicts("Funding received was 1,569,964,075 USD [1].", {"1": FTS}) == {"confirmed": 1}

@@ -35,15 +35,18 @@ Follow this workflow with the Sightline tools (read-only; Sightline never writes
 5. Outside context: the section is always required, even when nothing was searched. If the user has
    not restricted sources and web search is available, search only for the topics in coverage_gaps.
    Open each page before you cite it, and prefer primary sources over news reports. Put web findings
-   only in the section "Context from outside Sightline", never in Key Figures. Never overwrite a
+   only in the section "Context from outside Sightline", never in Key Figures; build that section with
+   `add_external_context` from the pages you opened. Never overwrite a
    Sightline figure with a web figure: if they differ, show both with their dates. Attribute claims
    made by conflict parties. If you did not search, keep the status line "Search status: not_searched".
 6. Draft the report, then run `check_sitrep_citations` on your draft and fix every uncited
    numeric sentence (score >= 80 required). Then run `verify_claims` with every key figure, its
    sentence, the chunk_id (or url) you cite and the page (or pages) when you cite one, and fix or
    remove any figure cited to Sightline that is not `supported`. A `context_conflict` figure is
-   not supported: check its row. `verify_claims` returns `citation_not_found` for URLs outside
-   Sightline; that is expected for items in the outside-context section, so keep those items.
+   not supported: check its row. `verify_claims` returns `outside_corpus` for URLs outside Sightline:
+   not checked, neither supported nor false, so keep those items. The URL of an indicator Sightline stores (such
+   as an OCHA FTS or IDMC page it returned) gives `citation_not_found` with a reason; that alone is
+   not a reason to remove its figure: check it with `get_funding_and_displacement` or `list_indicators`.
 
 Then write the report using the Sightline SITREP format:
 - Sections: situation overview, key figures, needs by sector, response and access, operational signals,

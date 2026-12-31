@@ -17,6 +17,7 @@ required_tools:
   - build_sitrep_bundle
   - check_sitrep_citations
   - verify_claims
+  - add_external_context
   - check_ethics_guardrail
   - score_sitrep_draft
 ---
@@ -30,7 +31,7 @@ Use this workflow whenever drafting a humanitarian Situation Report, flash updat
 1. **Check corpus freshness first:** Call `get_index_status` (or inspect `as_of` dates in `build_sitrep_bundle`) to verify how recent the indexed reports and indicators are.
 2. **Pull baseline & quantitative indicators:** Call `get_country_brief` and `get_funding_and_displacement` (or `build_sitrep_bundle` for a full SITREP draft).
 3. **Fill sector & sub-national gaps:** Call `search_evidence` and `get_report_passages` for each sector (WASH, Health, Food Security, Shelter, Protection, Access) that lacks recent evidence. In a bundle, `evidence_coverage` rates the evidence held per topic by fixed rules: start with topics rated `weak` or `none`, and if they stay thin say in that section that Sightline's evidence is limited. It rates evidence, not severity; do not quote its counts.
-4. **Audit citations & ethics before delivering:** Run `check_sitrep_citations` (must score >= 80), then `verify_claims` on every Key Figure (each figure cited to Sightline must be `supported`; a `context_conflict` figure is not supported, so check its row; `citation_not_found` is expected for URLs outside Sightline; read the excerpt to confirm it is the right row and population), and `check_ethics_guardrail` (must return `risk_level: "clear"`), then `score_sitrep_draft` on the final draft (structure, citations and the outside-context section; it must pass). Its `figure_check` counts, per section, the figures found in the source they cite: correct those listed as `conflicting`, `not_found` or `uncited`; `not_checked` means unknown, not wrong.
+4. **Audit citations & ethics before delivering:** Run `check_sitrep_citations` (must score >= 80), then `verify_claims` on every Key Figure (each figure cited to Sightline must be `supported`; a `context_conflict` figure is not supported, so check its row; `outside_corpus` is expected for URLs outside Sightline: not checked, neither supported nor false; the URL of an indicator Sightline stores (such as an OCHA FTS or IDMC page it returned) gives `citation_not_found` with a reason, and that alone is not a reason to remove its figure: check it with `get_funding_and_displacement` or `list_indicators`; read the excerpt to confirm it is the right row and population), and `check_ethics_guardrail` (must return `risk_level: "clear"`), then `score_sitrep_draft` on the final draft (structure, citations and the outside-context section; it must pass). Its `figure_check` counts, per section, the figures found in the source they cite: correct those listed as `conflicting`, `not_found` or `uncited`; `not_checked` means unknown, not wrong.
 
 ## 2. Non-Negotiable JIAF 2.0 & ACAPS Rules
 
@@ -70,3 +71,4 @@ Use this workflow whenever drafting a humanitarian Situation Report, flash updat
 5. Attribute claims made by conflict parties to the party that made them.
 6. If no search was done, say so with the status line `Search status: not_searched`. An honest `not_searched` section passes the gate; the section itself is always required, even when nothing was searched.
 7. When you call `score_sitrep_draft`, pass `sources_json` with the URLs in the order of your Sources list: item n of the list is [n].
+8. Build the section with `add_external_context` from the pages you opened: pass each finding as an item (claim, url, publisher, published_at, read_as, party_claim, conflicts_with_sightline) and use the returned section, sources and next citation number. It neither fetches nor verifies the findings; `read_as` is your own statement about how you read them.

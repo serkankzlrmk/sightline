@@ -122,3 +122,11 @@ def test_skill_and_client_guides_name_the_new_status():
     assert "context_conflict" in gemini
     assert "page_match" in clients and "context" in clients
     assert "context_conflict" in bundle and "page" in bundle
+
+
+def test_add_external_context_description_names_the_gate_and_says_it_verifies_nothing(tools):
+    by_name = {t.name: t.description for t in tools}
+    text = by_name["add_external_context"]
+    assert "neither fetches nor verifies" in text
+    assert "score_sitrep_draft" in text
+    assert "verify_claims" in text

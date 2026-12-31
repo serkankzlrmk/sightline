@@ -1361,3 +1361,182 @@ def test_claim_session_without_corpus_is_unavailable(tmp_path):
         corpus.configure("")
     assert item["status"] == "citation_not_found"
     assert item["reason"] == "corpus unavailable"
+
+
+# ── Outside Sightline (is_outside checker) ─────────────────────────────────
+
+WEB = "https://news.example/story"
+STORED_SOURCE = "https://fts.unocha.org/plans/1514/summary"
+NOT_HELD = "url does not match a report in the corpus"
+BAD_CHARS = "url contains a space, control character or backslash"
+MALFORMED = "url is malformed or has an invalid port"
+SCHEME = "url must start with http:// or https://"
+USERINFO = "url must not contain a user name or password"
+NO_HOST = "url has no host name"
+IP_LITERAL = "url must use a host name, not an IP address"
+LOCAL_NAME = "url must not point to a private or local host name"
+NO_DOT = "url host name must contain a dot"
+NUMERIC_END = "url host name must not end in a number"
+
+
+def _outside_check(text, url, is_outside, **extra):
+    result = verify.verify_claims([{"text": text, "url": url, **extra}], is_outside=is_outside)
+    return result["items"][0]
+
+
+def test_valid_outside_web_url_is_outside_corpus_and_not_checked(corpus_db):
+    calls = []
+
+    def is_outside(url):
+        calls.append(url)
+        return True
+
+    item = _outside_check("Relief reached 5,000 households.", WEB, is_outside)
+    assert item["status"] == "outside_corpus"
+    assert "outside Sightline" in item["reason"]
+    assert "neither supported nor false" in item["reason"]
+    assert [number["found"] for number in item["numbers"]] == [None]
+    assert calls == [WEB]
+
+
+def test_outside_claim_without_figures_is_outside_corpus(corpus_db):
+    item = _outside_check("Relief reached many households.", WEB, lambda url: True)
+    assert item["status"] == "outside_corpus"
+    assert item["numbers"] == []
+
+
+def test_stored_indicator_source_is_citation_not_found_with_a_reason(corpus_db):
+    item = _outside_check("Funding received was 1,569,964,075 USD.", STORED_SOURCE, lambda url: False)
+    assert item["status"] == "citation_not_found"
+    assert "a Sightline data source, not a report" in item["reason"]
+    assert "get_funding_and_displacement" in item["reason"]
+    assert "not evidence that the figure is wrong" in item["reason"]
+
+
+def test_reliefweb_url_unknown_to_the_corpus_keeps_the_old_text(corpus_db):
+    item = _outside_check("Coverage was 8%.", "https://reliefweb.int/node/99", lambda url: None)
+    assert item["status"] == "citation_not_found"
+    assert item["reason"].startswith(NOT_HELD)
+
+
+def test_other_url_the_checker_cannot_place_is_citation_not_found(corpus_db):
+    item = _outside_check("Coverage was 8%.", WEB, lambda url: None)
+    assert item["status"] == "citation_not_found"
+    assert item["reason"] == "could not tell whether Sightline holds this source"
+
+
+@pytest.mark.parametrize(
+    "url, reason",
+    [
+        ("http://localhost:8000/report", LOCAL_NAME),
+        ("https://app.localhost/x", LOCAL_NAME),
+        ("https://printer.local/x", LOCAL_NAME),
+        ("https://svc.internal./x", LOCAL_NAME),
+        ("https://nas.lan/x", LOCAL_NAME),
+        ("https://router.home.arpa/x", LOCAL_NAME),
+        ("http://10.0.0.1/x", IP_LITERAL),
+        ("https://1.2.3.4/x", IP_LITERAL),
+        ("http://[::1]/x", IP_LITERAL),
+        ("http://[::1", MALFORMED),
+        ("https://news.example:99999/x", MALFORMED),
+        ("https://news.example:abc/x", MALFORMED),
+        ("https://news.example:0/x", MALFORMED),
+        ("ftp://news.example/file", SCHEME),
+        ("javascript:alert(1)", SCHEME),
+        ("https://user:pass@news.example/x", USERINFO),
+        ("https://news/x", NO_DOT),
+        ("https://", NO_HOST),
+        ("https://news.example/a b", BAD_CHARS),
+        ("https://news.example/a\tb", BAD_CHARS),
+        ("https://news.example/a\\b", BAD_CHARS),
+        ("https://news.example.123/x", NUMERIC_END),
+        ("https://1.2.3.256/x", NUMERIC_END),
+        ("https://0x7f.example.0x1/x", NUMERIC_END),
+    ],
+)
+def test_malformed_private_or_non_http_url_is_rejected_before_the_checker(corpus_db, url, reason):
+    calls = []
+
+    def is_outside(value):
+        calls.append(value)
+        return True
+
+    item = _outside_check("Coverage was 8%.", url, is_outside)
+    assert item["status"] == "citation_not_found"
+    assert item["reason"] == reason
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://news.example/story",
+        "https://www.bbc.com/news/x?y=1",
+        "http://news.example./story",
+        "https://a.b/" + "c" * 400,
+    ],
+)
+def test_web_url_problem_accepts_public_web_addresses(url):
+    assert verify.web_url_problem(url) is None
+
+
+def test_web_url_problem_rejects_overlong_url():
+    assert verify.web_url_problem("https://news.example/" + "a" * verify.MAX_URL_CHARS) is not None
+
+
+def test_bad_chunk_table_or_missing_citation_is_unchanged_with_a_checker(corpus_db):
+    def is_outside(url):
+        return True
+
+    claims = [
+        {"text": "5 people", "chunk_id": 999999},
+        {"text": "4,210 people", "table_id": 999},
+        {"text": "Coverage was 8%."},
+    ]
+    items = verify.verify_claims(claims, is_outside=is_outside)["items"]
+    plain = verify.verify_claims(claims)["items"]
+    assert [item["status"] for item in items] == ["citation_not_found"] * 3
+    assert [item["reason"] for item in items] == [item["reason"] for item in plain]
+    assert items[0]["reason"] == "chunk_id not found in the corpus"
+    assert items[2]["reason"] == "no citation given (table_id, chunk_id, url or report_id)"
+
+
+def test_url_with_report_id_is_unchanged_with_a_checker(corpus_db):
+    item = _outside_check("Coverage was 8%.", WEB, lambda url: True, report_id=7)
+    assert item["status"] == "citation_not_found"
+    assert item["reason"].startswith(NOT_HELD)
+
+
+def test_corpus_unavailable_is_unchanged_with_a_checker(tmp_path):
+    corpus.configure(str(tmp_path / "missing.db"))
+    try:
+        item = _outside_check("Coverage was 8%.", WEB, lambda url: True)
+    finally:
+        corpus.configure("")
+    assert item["status"] == "citation_not_found"
+    assert item["reason"] == "corpus unavailable"
+
+
+def test_without_a_checker_outside_url_keeps_the_old_status(corpus_db):
+    item = _check("Coverage was 8%.", url=WEB)
+    assert item["status"] == "citation_not_found"
+    assert item["reason"].startswith(NOT_HELD)
+
+
+def test_summary_counts_outside_corpus_and_adds_up(corpus_db):
+    verdicts = {WEB: True, STORED_SOURCE: False}
+    claims = [
+        {"text": "Relief reached 5,000 households.", "url": WEB},
+        {"text": "Funding received was 1,569,964,075 USD.", "url": STORED_SOURCE},
+        {"text": "Cholera cases rose to 12k.", "url": "https://rw.test/8/"},
+        {"text": "5 people", "url": "http://localhost/x"},
+    ]
+    result = verify.verify_claims(claims, is_outside=verdicts.get)
+    summary = result["summary"]
+    assert summary["outside_corpus"] == 1
+    assert summary["citation_not_found"] == 2
+    assert summary["supported"] == 1
+    assert sum(summary[status] for status in verify.STATUSES) == len(claims)
+    assert "1 outside Sightline, not checked (outside_corpus: neither supported nor false)" in result["overall"]
+    assert "outside_corpus is expected for items in the outside-context section" in result["overall"]
+    assert "read the reason" in result["overall"]

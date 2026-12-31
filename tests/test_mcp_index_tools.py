@@ -147,6 +147,7 @@ def test_tool_catalogue_complete(app_with_corpus):
         "check_sitrep_citations",
         "browse_corpus",
         "list_indicators",
+        "add_external_context",
     }
     assert expected <= names
 
@@ -1001,6 +1002,50 @@ def test_build_sitrep_bundle_evidence_carries_citation_ids(app_with_figures):
     assert "verify_claims" in bundle["instructions"]
 
 
+WEB_SOURCE = "https://news.example/story"
+STORED_FTS = "https://fts.unocha.org/plans/1514/summary"
+
+
+def test_verify_claims_description_explains_outside_corpus(app_with_figures):
+    async def go():
+        return await app_with_figures.list_tools()
+
+    description = next(t.description for t in asyncio.run(go()) if t.name == "verify_claims")
+    assert "outside_corpus" in description
+
+
+def test_verify_claims_round_trip_separates_web_urls_from_stored_sources(app_with_figures, indicator_tmp):
+    from datasources import indicators as ind_store
+
+    ind_store.store_points(
+        [
+            ind_store.IndicatorPoint(
+                source="fts",
+                indicator="fts_funding_received_usd",
+                country_iso3="SDN",
+                value=1569964075,
+                unit="USD",
+                source_url=STORED_FTS,
+                as_of_date="2026-12-20",
+                source_tier="tier_1_core",
+            )
+        ]
+    )
+    payload = _verify(
+        app_with_figures,
+        [
+            {"text": "Relief reached 5,000 households.", "url": WEB_SOURCE},
+            {"text": "Funding received was 1,569,964,075 USD.", "url": STORED_FTS},
+        ],
+    )
+    web, stored = payload["data"]
+    assert web["status"] == "outside_corpus"
+    assert stored["status"] == "citation_not_found"
+    assert "a Sightline data source, not a report" in stored["reason"]
+    assert payload["summary"]["outside_corpus"] == 1
+    assert "1 outside Sightline, not checked" in payload["overall"]
+
+
 def test_search_evidence_snippets_drop_the_chunk_header(app_with_long_report):
     items = _call(app_with_long_report, "search_evidence", {"query": "cholera"})["data"]
     assert items
@@ -1018,7 +1063,7 @@ def test_verify_claims_oversized_first_item_is_still_served(app_with_figures, co
     quota.reset_schema_cache()
     audit.reset_schema_cache()
 
-    def fake_verify(claims):
+    def fake_verify(claims, **_kwargs):
         big = {"index": 0, "status": "invalid", "reason": "x" * 7_000}
         small_item = {"index": 1, "status": "invalid", "reason": "short"}
         return {
@@ -1619,7 +1664,7 @@ def test_gate_internal_error_returns_not_ok(app_with_corpus, indicator_tmp, qual
 
 
 def test_outside_checker_known_urls_and_query_rules(corpus_db, indicator_tmp):
-    from mcp_server.tools.checks import make_outside_checker
+    from sightline_read.source_scope import make_outside_checker
 
     is_outside = make_outside_checker(
         ["https://fts.unocha.org/plans/1/summary", "https://data.humdata.org/organization/wfp?x=1"]
@@ -1635,7 +1680,7 @@ def test_outside_checker_known_urls_and_query_rules(corpus_db, indicator_tmp):
 
 def test_indicator_source_urls_tolerate_missing_store(tmp_path):
     from datasources import indicators as ind_store
-    from mcp_server.tools.checks import _indicator_source_urls
+    from sightline_read.source_scope import _indicator_source_urls
 
     ind_store.configure(str(tmp_path / "never_created.db"))
     try:
@@ -1647,7 +1692,7 @@ def test_indicator_source_urls_tolerate_missing_store(tmp_path):
 
 def test_indicator_source_urls_unreadable_store_is_unknown(tmp_path):
     from datasources import indicators as ind_store
-    from mcp_server.tools.checks import _indicator_source_urls
+    from sightline_read.source_scope import _indicator_source_urls
 
     broken = tmp_path / "broken.db"
     broken.write_bytes(b"this is not a sqlite database" * 64)
@@ -1662,7 +1707,7 @@ def test_indicator_source_urls_store_without_table_is_unknown(tmp_path):
     import sqlite3
 
     from datasources import indicators as ind_store
-    from mcp_server.tools.checks import _indicator_source_urls
+    from sightline_read.source_scope import _indicator_source_urls
 
     old = tmp_path / "old.db"
     sqlite3.connect(old).close()
@@ -1674,7 +1719,7 @@ def test_indicator_source_urls_store_without_table_is_unknown(tmp_path):
 
 
 def test_outside_checker_unknown_store_leaves_non_corpus_urls_unknown(corpus_db):
-    from mcp_server.tools.checks import make_outside_checker
+    from sightline_read.source_scope import make_outside_checker
 
     is_outside = make_outside_checker(["https://fts.unocha.org/plans/1/summary"], complete=False)
     assert is_outside("https://fts.unocha.org/plans/1/summary") is False

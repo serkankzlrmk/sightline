@@ -126,6 +126,7 @@ search, every indicator row — through curated read-only tools:
 `check_sitrep_citations` | deterministic citation audit of a draft |
 `score_sitrep_draft` | the final gate on a finished draft: structure, citations and the outside-context section |
 `verify_claims` | checks that the cited passage or report contains each figure in a claim (textual presence, deterministic), and that the words next to each found figure agree with the claim (context) |
+`add_external_context` | builds the "Context from outside Sightline" section from web findings the client opened; it neither fetches nor verifies them |
 
 Paging: `list_reports`, `get_report_tables` and `get_report_passages` (without a query) continue with `next_cursor`; pass it back as `cursor`, and it is absent on the last page. `browse_corpus` and `list_indicators` continue with `next_offset`; pass it back as `offset`, and it is `null` on the last page. A page can hold fewer rows than `limit` when the response size limit is reached, so follow the position until it is absent or `null` rather than stopping at a short page. The `country` filter of `list_reports` and `browse_corpus` matches exactly: use an ISO3 code (e.g. `SDN`) or the full English country name (e.g. `Sudan`). When a country filter matches no report and the name is not a known country, the response carries a `country_note`, which lists similar names stored in the corpus (e.g. `Mayotte (France)` for `Mayotte`).
 
@@ -135,6 +136,12 @@ its heading and notice verbatim, one `Search status:` line (`searched`, `searche
 `not_searched`) and items as `- Claim [n]. | Publisher: NAME | Published: YYYY-MM-DD | URL: https://...`.
 Web material never goes in Key Figures, and `Search status: not_searched` passes.
 In `sources_json`, item n of the list is [n].
+
+`verify_claims` returns `outside_corpus` for a URL outside Sightline: it is not checked, neither
+supported nor false. The URL of an indicator Sightline stores (such as an OCHA FTS or IDMC page
+it returned) gives `citation_not_found` with a reason; that alone is not a reason to remove its figure:
+check it with `get_funding_and_displacement` or `list_indicators`. Build the outside-context
+section with `add_external_context`.
 
 Passages and figure checks carry `page_start` and `page_end`: the 1-based PDF page
 numbers from text extraction (the page a PDF viewer shows, which can differ from the

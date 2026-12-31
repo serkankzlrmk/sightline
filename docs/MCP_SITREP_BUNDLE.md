@@ -28,7 +28,10 @@ work through the returned `pipeline` array:
    page, when it cites one); the source must contain it (textual presence, rounding
    tolerated) and the words next to it must agree with the claim. A `context_conflict`
    figure is not supported: check its row. Only figures cited to Sightline are checked
-   here: `citation_not_found` is expected for URLs outside Sightline
+   here: `outside_corpus` is expected for URLs outside Sightline (not checked, neither
+   supported nor false). The URL of an indicator Sightline stores (such as an OCHA FTS or IDMC
+   page it returned) gives `citation_not_found` with a reason; that alone is not a reason to
+   remove its figure: check it with `get_funding_and_displacement` or `list_indicators`
 10. **score_sitrep_draft(text, sources_json?)** — the final gate: structure, citations and
    the outside-context section (see below)
 
@@ -158,6 +161,10 @@ one line `Search status:` with the value `searched`, `searched_no_results` or `n
 a Publisher and a real Published date (YYYY-MM-DD) not in the future.
 In `sources_json`, item n of the list is [n]. Key Figures may not cite a source outside
 Sightline; a URL the gate cannot check only produces a warning.
+
+Build the section with `add_external_context`: it takes the findings the client opened
+as items and returns the section text, the sources and the next citation number. It neither
+fetches nor verifies them, and `read_as` is the client's own statement.
 
 ### Figures found in their source, per section
 

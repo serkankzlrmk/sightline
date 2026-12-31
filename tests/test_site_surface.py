@@ -278,3 +278,21 @@ def test_privacy_policy_discloses_retention_and_required_sections(client):
 def test_llms_txt_lists_verify_claims(client):
     body = client.get("/llms.txt").get_data(as_text=True)
     assert "verify_claims" in body
+
+
+def test_llms_txt_lists_add_external_context(client):
+    body = client.get("/llms.txt").get_data(as_text=True)
+    assert "- `add_external_context`" in body
+
+
+def test_landing_tool_counts_match_registered_tools(client, monkeypatch):
+    import asyncio
+
+    from mcp_server.app import create_app
+    from mcp_server.settings import Settings
+
+    monkeypatch.setenv("MCP_DEV_TOKEN", "test-dev-token-for-site-surface")
+    tools = asyncio.run(create_app(Settings(dev_mode=True)).list_tools())
+    html = client.get("/").get_data(as_text=True)
+    counts = {int(n) for n in re.findall(r"(\d+)(?: read-only)? tools\b", html)}
+    assert counts == {len(tools)}, (counts, len(tools))
