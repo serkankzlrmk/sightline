@@ -73,7 +73,11 @@ _NO_TABLES = {
 
 
 def _tier1_coverage(items: list[dict]) -> dict:
-    """Compute tier_1_core source presence/absence for a country's indicator rows."""
+    """Compute tier_1_core source presence/absence from every source a country has in the store.
+
+    `items` must cover the whole country, not one page or one filter: a source that is only
+    outside the page would otherwise be reported as having no data.
+    """
     present_all = {
         str(item.get("source") or "").strip()
         for item in items
@@ -229,6 +233,7 @@ def register(app, settings: Settings) -> None:
                     date_to=date_to,
                     soft_per_report=corpus.soft_cap_for(limit),
                     boost_primary=True,
+                    defer_references=True,
                 ),
                 limit=limit,
                 max_snippet=max_snippet,
@@ -612,6 +617,8 @@ def register(app, settings: Settings) -> None:
         args = {"country_iso3": country_iso3, "indicator": indicators_filter, "tier": tier}
 
         def run() -> str:
+            from datasources import indicators as _store
+
             wanted = tuple(i.strip() for i in (indicators_filter or "").split(",") if i.strip())
             result = indicators.series(
                 indicators.SeriesQuery(
@@ -625,7 +632,7 @@ def register(app, settings: Settings) -> None:
                 "tiers": result["tiers"],
                 "mixed_tiers": result["mixed_tiers"],
                 "tier_note": result["tier_note"],
-                **_tier1_coverage(result["points"]),
+                **_tier1_coverage(_store.country_sources(country_iso3)),
             }
             funding = {"appeals": [], "regional_appeals": []}
             names_funding = not wanted or any(name in indicators.FUNDING_INDICATORS for name in wanted)
@@ -1001,7 +1008,7 @@ def register(app, settings: Settings) -> None:
                 "citation_required": True,
             }
             if (country_iso3 or "").strip():
-                extra.update(_tier1_coverage(data["items"]))
+                extra.update(_tier1_coverage(_store.country_sources(country_iso3)))
             payload, nxt = _page(data["items"], offset=start, total=data["total"], extra=extra)
             payload["next_offset"] = nxt
             return response.as_text(payload)

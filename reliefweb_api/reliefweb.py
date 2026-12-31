@@ -1340,6 +1340,7 @@ def _search_knowledge_base_fts(query: str, n_results: int, country, source_org) 
         sources=[source_org] if source_org else None,
         soft_per_report=corpus.soft_cap_for(limit),
         boost_primary=True,
+        defer_references=True,
     )
     found = corpus.search(query, filters=filters, limit=limit)
     index = found.get("index") or {}

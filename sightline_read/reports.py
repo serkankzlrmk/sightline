@@ -10,10 +10,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
+import unicodedata
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sightline_read import corpus
 from sightline_read.corpus import CHUNK_HEADER_RE, _country_clause, _fts_stages, _json_list, connect, page_columns_sql
 from sightline_read.response import citation, sanitize_passage, snippet
 
@@ -463,11 +467,52 @@ def _report_entry(path: Path, data: dict) -> dict:
     }
 
 
+def _country_matcher(country: str) -> Callable[[str], bool]:
+    """A test for the country text of a stored SITREP: a country name, an ISO3 code or a title.
+
+    A known country matches by name, in any spelling, so "Sudan" does not match "South Sudan".
+    Text that is no known country (a region, for example) matches as part of the text.
+    """
+    wanted = corpus.primary_names([country])
+    if not corpus.known_country(country):
+        return lambda text: country.strip().lower() in text.lower()
+
+    # A code or abbreviation ("SDN", "DRC") also counts as a word of a title.
+    asked = country.strip()
+    code = None if corpus.countries_named(asked) else re.compile(rf"(?<!\w){re.escape(asked)}(?!\w)", re.IGNORECASE)
+
+    def matches(text: str) -> bool:
+        names = [text, *corpus.countries_named(text)]
+        return bool(wanted & corpus.primary_names(names)) or bool(code and code.search(text))
+
+    return matches
+
+
+def sitrep_files_for(country: str, directory: Path) -> list[str]:
+    """Names of the "{country}_{event}_report.json" files of one country, newest first.
+
+    The country is matched as a whole name in any known spelling, so "Sudan" does not
+    find "South Sudan". Files that write the spaces of the country as "_" also match.
+    """
+    wanted = {unicodedata.normalize("NFC", name) for name in corpus.primary_names([country])}
+    if not wanted or not directory.is_dir():
+        return []
+
+    def names_country(path: Path) -> bool:
+        words = unicodedata.normalize("NFC", path.name).lower().split("_")
+        return any(" ".join(words[:end]) in wanted for end in range(1, len(words)))
+
+    files = [path for path in directory.glob("*_report.json") if names_country(path)]
+    files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    return [path.name for path in files]
+
+
 def list_sitreps(*, country: str = "", limit: int = 10) -> dict:
     """List generated SITREP reports (newest first) with country/source counts."""
     limit = max(1, min(int(limit or 10), 25))
     items: list[dict] = []
     skipped = 0
+    matches = _country_matcher(country) if (country or "").strip() else None
     for path in _insight_report_files():
         try:
             if path.stat().st_size > 8_000_000:  # defensive: never parse giant dumps
@@ -481,7 +526,7 @@ def list_sitreps(*, country: str = "", limit: int = 10) -> dict:
             skipped += 1
             continue
         entry = _report_entry(path, data)
-        if country and country.lower() not in entry["country"].lower():
+        if matches is not None and not matches(entry["country"]):
             continue
         items.append(entry)
         if len(items) >= limit:
@@ -489,16 +534,23 @@ def list_sitreps(*, country: str = "", limit: int = 10) -> dict:
     return {"items": items, "total": len(items), "skipped": skipped}
 
 
+def _sitrep_path(sitrep_id: str) -> Path | None:
+    """The stored SITREP with this id, with or without its "_report" ending.
+
+    The id is compared with the names of the listed files and never becomes part of a
+    path, so names with spaces or accents work and "../" finds nothing.
+    """
+    wanted = unicodedata.normalize("NFC", str(sitrep_id or "").strip())
+    if not wanted:
+        return None
+    by_stem = {unicodedata.normalize("NFC", path.stem): path for path in _insight_report_files()}
+    return by_stem.get(f"{wanted}_report") or by_stem.get(wanted)
+
+
 def get_sitrep(sitrep_id: str) -> dict | None:
     """Return one SITREP report (bounded body, citations preserved)."""
-    safe = "".join(ch for ch in str(sitrep_id) if ch.isalnum() or ch in "-_")
-    if not safe:
-        return None
-    stem = safe if safe.endswith("_report") else f"{safe}_report"
-    path = _sitrep_reports_dir() / f"{stem}.json"
-    if not path.exists():
-        path = _sitrep_reports_dir() / f"{safe}.json"
-    if not path.exists():
+    path = _sitrep_path(sitrep_id)
+    if path is None:
         return None
     try:
         if path.stat().st_size > 8_000_000:

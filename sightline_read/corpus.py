@@ -264,6 +264,47 @@ class SearchFilters:
     # Rank chunks from the requested countries' own reports a little higher (needs countries).
     # Ignored when the query itself names another country.
     boost_primary: bool = False
+    # Put reference lists and contents pages after the other matches of the same match stage.
+    # First page only: with an offset the plain order is kept.
+    defer_references: bool = False
+
+
+# Extra chunks read per match stage, so that deferred reference lists can be replaced.
+REFERENCE_SPARE = 10
+# A contents line: dotted leaders, then a page number.
+_CONTENTS_LINE_RE = re.compile(r"(?:(?<!\.)\.{4,}+|(?<!\. )(?:\. ){4,}+)\s*\d{1,3}(?![\d,.])")
+_LINK_RE = re.compile(r"https?://[^\s<>]*")
+_REFERENCE_PHRASE_RE = re.compile(
+    r"\b(?:accessed(?:\s+on)?\s+\d|available\s+(?:at|from)\b|last\s+visited\b|retrieved\s+(?:on|from)\b)", re.IGNORECASE
+)
+_REFERENCE_LINK_SHARE = 0.2
+# With a longer stretch of plain text than this, the links are footnotes to a passage, not a list.
+_REFERENCE_MAX_STRETCH = 0.5
+
+
+def _spread_out(marks: list[re.Match], length: int) -> bool:
+    """True when no stretch between marks (or before the first, or after the last) is half of the text."""
+    edges = [0, *(edge for mark in marks for edge in mark.span()), length]
+    stretches = (edges[k + 1] - edges[k] for k in range(0, len(edges), 2))
+    return max(stretches) < _REFERENCE_MAX_STRETCH * length
+
+
+def is_reference_text(text: str) -> bool:
+    """True for a chunk that is a contents page or a list of references from end to end.
+
+    A passage with evidence can carry footnotes, contact links or a dotted table; its
+    links or leaders then stand together beside a long stretch of text.
+    """
+    body = (text or "").strip()
+    leaders = list(_CONTENTS_LINE_RE.finditer(body))
+    if len(leaders) >= 3 and _spread_out(leaders, len(body)):
+        return True
+    links = list(_LINK_RE.finditer(body))
+    if len(links) < 2 or not _spread_out(links, len(body)):
+        return False
+    if sum(len(link.group(0)) for link in links) >= _REFERENCE_LINK_SHARE * len(body):
+        return True
+    return len(_REFERENCE_PHRASE_RE.findall(body)) >= 2
 
 
 # bm25 ranks are negative, so a factor above 1 ranks the chunk higher. Kept small so that a
@@ -385,6 +426,16 @@ def _country_name_re() -> re.Pattern[str]:
     return re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, ordered))})(?!\w)", re.IGNORECASE)
 
 
+def countries_named(text: str) -> list[str]:
+    """The known country names that a text mentions, as written."""
+    return _country_name_re().findall(text or "")
+
+
+def known_country(country: str) -> bool:
+    """True when the name, code or abbreviation stands for a country Sightline knows."""
+    return any(_country_name_re().fullmatch(name) for name in country_variants(country))
+
+
 def names_other_country(query: str, countries: list[str] | None) -> bool:
     """True when the query names a country outside `countries` ("Sudanese refugees in Chad" for Sudan).
 
@@ -392,7 +443,7 @@ def names_other_country(query: str, countries: list[str] | None) -> bool:
     requested country's own reports get no preference.
     """
     requested = primary_names(countries)
-    return any(found.lower() not in requested for found in _country_name_re().findall(query or ""))
+    return any(found.lower() not in requested for found in countries_named(query))
 
 
 def soft_cap_for(limit: int) -> int:
@@ -628,16 +679,21 @@ def search(
         rows: list = []
         matched: list[str] = []
         seen: set[int] = set()
+        defer = filters.defer_references and offset == 0
+        fetch = limit + REFERENCE_SPARE if defer else limit
         try:
             for stage, stage_query in stages:
                 if len(rows) >= limit:
                     break
-                tail = _tail_params(cap, sorted(seen), per_report, soft_per_report, limit, offset)
+                tail = _tail_params(cap, sorted(seen), per_report, soft_per_report, fetch, offset)
                 if route == "allowed":
                     args = [*primary_params, *filter_params, stage_query, *tail]
                 else:
                     args = [stage_query, *filter_params, *tail]
-                for row in conn.execute(select_fts, args).fetchall():
+                found = conn.execute(select_fts, args).fetchall()
+                if defer:
+                    found.sort(key=lambda row: is_reference_text(strip_chunk_header(row["content"])))
+                for row in found:
                     if row["chunk_id"] in seen or len(rows) >= limit:
                         continue
                     seen.add(row["chunk_id"])

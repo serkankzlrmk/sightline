@@ -772,6 +772,22 @@ def read_points(
         conn.close()
 
 
+def country_sources(country_iso3: str) -> list[dict]:
+    """Every (source, source_tier) pair with at least one row for the country."""
+    iso = (country_iso3 or "").strip().upper()
+    if not iso:
+        return []
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT source, source_tier FROM indicator_points WHERE country_iso3 = ? ORDER BY source, source_tier",
+            (iso,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
 _RAW_PROVENANCE_KEYS = ("source_url", "reference_period_start", "reference_period_end", "fetched_at", "ingested_at")
 
 

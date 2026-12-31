@@ -34,7 +34,9 @@ from config import (
     BULLETIN_CHUNK_LIMIT,
     BULLETIN_MAX_COUNTRIES,
     OUTPUT_BULLETINS_DIR,
+    OUTPUT_REPORTS_DIR,
 )
+from sightline_read.reports import sitrep_files_for
 
 logging.basicConfig(
     level=logging.INFO,
@@ -618,14 +620,7 @@ def generate_weekly_bulletin(
                     summary += f" {hdx_context_text}"
 
         # Check if a SITREP report exists for this country
-        report_dir = Path(_ROOT_DIR) / "output" / "reports"
-        has_sitrep = False
-        sitrep_file = None
-        if report_dir.exists():
-            for f in report_dir.glob(f"{country.replace(' ', '_')}_*_report.json"):
-                has_sitrep = True
-                sitrep_file = f.name
-                break
+        sitrep_files = sitrep_files_for(country, OUTPUT_REPORTS_DIR)
 
         crisis = {
             "country": country,
@@ -635,8 +630,8 @@ def generate_weekly_bulletin(
             "report_count": len(reports),
             "themes": unique_themes,
             "sources": sources[:10],  # Limit to 10 sources
-            "has_sitrep": has_sitrep,
-            "sitrep_file": sitrep_file,
+            "has_sitrep": bool(sitrep_files),
+            "sitrep_file": sitrep_files[0] if sitrep_files else None,
             "coords": COUNTRY_COORDS.get(country, {"lat": 0, "lng": 0}),
             "hdx_key_figures": hdx_key_figures,
         }

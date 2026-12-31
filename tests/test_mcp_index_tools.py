@@ -506,6 +506,15 @@ def test_list_indicators_includes_coverage_transparency_for_country(app_with_cor
             "never interpret missing sources as zero."
         )
 
+        # A page, a source filter or an indicator filter does not change what the country has.
+        for args in ({"limit": 1}, {"limit": 1, "offset": 1}, {"source": "fts"}, {"indicator": "dtm_idp_caseload"}):
+            part = _call(app_with_corpus, "list_indicators", {"country_iso3": "sdn", **args})
+            assert part["returned"] == 1
+            assert part["sources_present"] == ["fts", "iom_dtm"]
+            assert part["sources_without_data"] == payload["sources_without_data"]
+        numbers = {"country_iso3": "SDN", "indicators_filter": "dtm_idp_caseload"}
+        assert _call(app_with_corpus, "get_funding_and_displacement", numbers)["sources_present"] == ["fts", "iom_dtm"]
+
         unfiltered = _call(app_with_corpus, "list_indicators", {})
         assert "sources_present" not in unfiltered
         assert "sources_without_data" not in unfiltered

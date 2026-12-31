@@ -405,12 +405,9 @@ def generate_country_summary(country: str, force_hdx: bool = False, local_only: 
     narrative = _build_data_narrative(country, report_count, top_themes, top_sources, hdx_data, gdacs_alerts, date_str)
 
     # 7. Check for existing SITREP reports
-    sitrep_reports = []
-    reports_dir = OUTPUT_DIR / "reports"
-    if reports_dir.exists():
-        for f in reports_dir.glob("*report.json"):
-            if country.lower().replace(" ", "_") in f.name.lower():
-                sitrep_reports.append(f.name)
+    from sightline_read.reports import sitrep_files_for
+
+    sitrep_reports = sitrep_files_for(country, OUTPUT_DIR / "reports")
 
     # 8. Build summary
     summary = {
