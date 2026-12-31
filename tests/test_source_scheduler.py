@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
+import sys
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -237,3 +240,121 @@ def test_previous_year_scope_keeps_its_own_failure_state(monkeypatch):
     assert previous["consecutive_failures"] == 1
     assert current["consecutive_failures"] == 0
     assert current["due"] is True
+
+
+def _failed_run(days_ago: float, monkeypatch, *, source="idmc"):
+    moment = datetime.now(UTC) - timedelta(days=days_ago)
+    monkeypatch.setattr(source_runs, "utcnow", lambda: moment)
+    begin = source_runs.begin_run(source, "global", moment.date().isoformat())
+    return begin
+
+
+def test_overdue_cadence_does_not_cancel_the_retry_backoff(monkeypatch):
+    begin = _failed_run(9, monkeypatch)
+    source_runs.finish_run(begin["run_key"], begin["attempt"], "ok")
+    begin = _failed_run(0, monkeypatch)
+    source_runs.finish_run(begin["run_key"], begin["attempt"], "failed", error_class="no_data")
+    now = datetime.now(UTC)
+    assert scheduler.job_state(_job(), now + timedelta(minutes=15))["due"] is False
+    assert scheduler.job_state(_job(), now + timedelta(minutes=61))["due"] is True
+
+
+def test_weekly_feed_is_retried_at_least_daily(monkeypatch):
+    monkeypatch.setattr(ingest, "idmc_displacement_points", lambda client=None: [])
+    for _ in range(9):
+        adapters.run_named("idmc", force=True)
+    now = datetime.now(UTC)
+    assert scheduler.job_state(_job(), now + timedelta(hours=23))["due"] is False
+    assert scheduler.job_state(_job(), now + timedelta(hours=24, minutes=1))["due"] is True
+
+
+def test_failing_feed_runs_after_the_others(monkeypatch):
+    monkeypatch.setenv("SYNC_DISABLED", "fts_previous_year")
+    begin = _failed_run(3, monkeypatch)
+    source_runs.finish_run(begin["run_key"], begin["attempt"], "failed", error_class="no_data")
+    names = [job.name for job, _state in scheduler.due_jobs()]
+    assert names[-1] == "idmc"
+    assert "fts" in names
+
+
+def test_a_long_failure_streak_does_not_stop_the_other_feeds(monkeypatch):
+    """36 or more consecutive failures used to overflow the backoff and crash the scheduler."""
+    monkeypatch.setattr(ingest, "idmc_displacement_points", lambda client=None: [])
+    for _ in range(45):
+        adapters.run_named("idmc", force=True)
+    later = datetime.now(UTC) + timedelta(hours=25)
+    due = {job.name: state for job, state in scheduler.due_jobs(later)}
+    assert due["idmc"]["consecutive_failures"] == 45
+    assert {"fts", "gdelt", "wfp_prices"} <= set(due)
+    assert len(scheduler.status(later)) == len(scheduler.jobs())
+
+
+def test_an_unreadable_feed_state_does_not_stop_the_other_feeds(monkeypatch):
+    original = scheduler._last_run
+
+    def broken(source, scope):
+        if source == "iom_dtm":
+            raise sqlite3.OperationalError("database is locked")
+        return original(source, scope)
+
+    monkeypatch.setattr(scheduler, "_last_run", broken)
+    names = [job.name for job, _state in scheduler.due_jobs()]
+    assert "fts" in names and "dtm" not in names
+    row = next(item for item in scheduler.status() if item["name"] == "dtm")
+    assert row["reason"] == "state unreadable: OperationalError"
+
+
+# ── child processes ────────────────────────────────────────────────────────
+
+IDMC = scheduler.Job("idmc", "idmc", "global", 168, lambda: {"status": "ok"})
+OPEN_RUN = "from datasources import source_runs as s; s.begin_run('idmc', 'global', '2026-12-30'); "
+
+
+def _child(code: str) -> list[str]:
+    return [sys.executable, "-c", code]
+
+
+def test_child_result_is_returned():
+    code = "import json, sys; json.dump({'status': 'ok', 'accepted': 3}, open(sys.argv[2], 'w'))"
+    assert scheduler.run_isolated(IDMC, command=_child(code)) == {"status": "ok", "accepted": 3}
+
+
+@pytest.mark.parametrize(
+    ("ending", "timeout_s", "error_class"),
+    [
+        ("import time; time.sleep(60)", 8, "job_timeout"),
+        ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)", 30, "process_exit"),
+    ],
+)
+def test_hung_or_killed_child_is_recorded_and_backs_off(ending, timeout_s, error_class):
+    started = time.monotonic()
+    result = scheduler.run_isolated(IDMC, timeout_s=timeout_s, command=_child(OPEN_RUN + ending))
+    assert result == {"status": "interrupted", "error_class": error_class}
+    assert time.monotonic() - started < 30
+    run = source_runs.history(source="idmc", limit=1)[0]
+    assert (run["status"], run["error_class"]) == ("interrupted", error_class)
+    state = scheduler.job_state(IDMC)
+    assert state["consecutive_failures"] == 1
+    assert state["due"] is False
+
+
+def test_command_line_runs_each_feed_in_a_child_process(monkeypatch, capsys):
+    seen: list[str] = []
+    monkeypatch.setattr(scheduler, "jobs", lambda: [IDMC])
+    monkeypatch.setattr(scheduler, "run_isolated", lambda job: seen.append(job.name) or {"status": "ok"})
+    assert scheduler.main(["run-due"]) == 0
+    assert seen == ["idmc"]
+
+
+def test_run_job_rejects_an_unknown_feed():
+    assert scheduler.main(["run-job", "nope"]) == 2
+
+
+def test_run_job_child_reports_through_the_result_file(tmp_path):
+    """The real child entry point, with a fake feed."""
+    code = (
+        "from datasources import scheduler as s; import sys; "
+        "s.jobs = lambda: [s.Job('idmc', 'idmc', 'global', 168, lambda: {'status': 'ok', 'accepted': 1})]; "
+        "s.main(['run-job', 'idmc', *sys.argv[1:]])"
+    )
+    assert scheduler.run_isolated(IDMC, command=_child(code)) == {"status": "ok", "accepted": 1}
