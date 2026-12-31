@@ -145,6 +145,29 @@ first. Raising `TABLES_DAYS` reads older reports too. It does not take the inges
 - When the reader changes its results, raise `READER_VERSION` in
   `reliefweb_api/pdf_tables.py`: reports inside the window are then read again.
 
+To read older reports once, for example the last 30 days, start a detached run in the ingest
+container. Do not deploy while it runs: a deploy stops it. The same command continues where it
+stopped, and the run is complete when its last log line says `"remaining": 0`.
+
+```bash
+sudo docker exec sightline-daily-ingest sh -c 'nohup nice -n 10 python scripts/ingest_tables.py --days 30 --max-reports 3000 > /app/data/tables_30d.log 2>&1 &'
+```
+
+### Indicator feeds that stop refreshing
+
+```bash
+sudo docker exec sightline-daily-ingest python -m datasources.scheduler status
+sudo docker logs --since 2h sightline-daily-ingest 2>&1 | grep '\[sync\]'
+```
+
+- `status` shows for each feed when it is due and why, and its consecutive failures. The log
+  should show a `run-due` line about every 15 minutes (`SYNC_INTERVAL_S`).
+- One stale feed points to its provider: read its error class in Admin > Data.
+- Several feeds that go stale together point to the scheduler: look for a traceback above the
+  `run-due rc=` line.
+- Force one feed with `python -m datasources.ingest --source <name> --force`; the names, and the
+  own commands of `ipc` and `gdelt`, are in [DATA_SOURCES.md](DATA_SOURCES.md#ingest-run-ledger-a04).
+
 ## Backups
 
 The recovery point is the **nightly host backup**. It runs on the host (not in a
@@ -184,7 +207,7 @@ creates backups.
 - `scripts/alert_check.py` carries two backup rules (local run and offsite age),
   but the deploy installs only the backup cron. Schedule `alert_check.py` (and
   health/monitoring) separately on the host or an external monitor; see
-  [Monitoring](#monitoring).
+  [Backup alerting and checks](#backup-alerting-and-checks).
 - Logs: `/var/log/reliefagent/backup.log` (logrotate daily, 14 kept, compressed).
   A healthy run ends with `Backup complete!`; a failed run ends with
   `Backup FAILED!` and `status: failed` in the manifest.
@@ -575,11 +598,10 @@ personal data. `--fetch` also accepts a run id, does not need
   current. `aging` means past the TTL but within the hard limit; `failing` means
   the most recent attempt failed (the error is reported only as its class);
   `never` means nothing is stored for the source yet, or its store could not be read.
-- Faz 1 TTLs: `fts` 24 h (hard max 72 h); `hdx`, `unhcr_population`, `idmc`,
+- TTLs (`datasources/registry.py`): `fts` 24 h (hard max 72 h); `hdx`, `unhcr_population`, `idmc`,
   `iom_dtm`, `ipc_hapi` 7 d (hard max 30 d); `wfp_vam` 7 d (hard max 21 d).
-  `gdacs`, `eonet` and `reliefweb` use 26 h / 72 h, because `scripts/daily_scheduler.sh`
-  refreshes them once a day. The spec's values (hazards 1 h TTL / 6 h hard max, ReliefWeb 1 h TTL / 24 h hard max) are for the Faz 2 hourly sync;
-  until then, a 1 h TTL would read `stale` permanently and the alert would always fire.
+  The hourly feeds (`gdacs`, `eonet`, `usgs`, `emsc`, `copernicus_ems`, `gdelt`) use
+  3 h / 24 h, and `reliefweb` uses 26 h / 72 h.
 - The alert_check cron runs on the host, so it must have `DB_PATH` /
   `INDICATORS_DB_PATH` pointing at the data volume; otherwise it opens an empty
   `indicators.db` in its cwd and every source reads `never`. A second alert,

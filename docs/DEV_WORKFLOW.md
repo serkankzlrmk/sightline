@@ -11,12 +11,12 @@ subprocesses) for little benefit.
 | Lane | Where | What goes there | Gate |
 |---|---|---|---|
 | **Local** (default) | dev machine / this checkout | All code, clients, parsers, tests, UI, prompt/logic changes | `./scripts/check.sh` |
-| **Checkpoint → prod** | `git push deploy main` | Completed, verified phases only | `./scripts/check.sh` green + live verification after deploy |
+| **Checkpoint → prod** | pull request merged to `main` | Completed, verified changes only | `./scripts/check.sh` green + live verification after deploy |
 
 **Pushing to `main` deploys to production** (`.github/workflows/deploy.yml`:
 test → ARM64 build → SSH deploy → health check → automatic rollback).
-So "stay local" literally means: commit locally, do not push until the
-checkpoint is ready.
+Work on a branch and merge only when the change is ready to go live. Pushes that
+change only Markdown files, `docs/**` or `LICENSES/**` do not deploy.
 
 ## Local commands
 
@@ -33,7 +33,7 @@ SERVER_HOST=127.0.0.1 DESKTOP_MODE=true SERVER_DEBUG=true .venv/bin/python serve
 | Unit tests, clients with mocked HTTP, parsers, tier validation | ✅ | No network needed |
 | Keyless sources end-to-end (IOM DTM MCP, UNHCR Refugees MCP, FTS, GDACS, Overpass, World Bank) | ✅ | No keys required |
 | Keyed sources (ACLED, NewsAPI, ACLED/UNHCR API, ACAPS, IPC, UCDP, FEWS NET, Cloudflare) | ❌ | Real keys live only on prod `.env` |
-| Real corpus / RAG / SITREP quality | ❌ | 5k-report corpus + ChromaDB live on prod |
+| Real corpus / RAG / SITREP quality | ❌ | full report corpus + ChromaDB live on prod |
 | Cron chain, ingest scheduler, volumes, backups | ❌ | Production-only machinery |
 
 Therefore: **keyless work iterates locally**, keyed integrations are validated
@@ -44,7 +44,7 @@ succeeds).
 
 1. `./scripts/check.sh` → all green.
 2. Commit locally (conventional message, English).
-3. Push: `git push deploy main` → watch the deploy in the workflow.
+3. Open a pull request, merge it when CI is green, and watch the Deploy workflow.
 4. Verify on prod: `RELEASE_SHA` matches, `/api/health` ok, the new surface
    responds (`/api/admin/sources`, admin panels, agent tool).
 5. If broken: the workflow auto-rolls back; otherwise

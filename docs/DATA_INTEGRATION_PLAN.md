@@ -78,7 +78,7 @@ writes are idempotent updates, so re-ingesting a feed never duplicates rows.
 |---|---|
 | `reliefweb.db` | Qualitative corpus: reports, chunks (pg. text for RAG) |
 | `chats.db` | Users, chats, rate limits, events, BYOK credentials |
-| `indicators.db` *(new)* | Structured numeric facts, tiered and dated — `indicator_points` + `v_latest_indicator` |
+| `indicators.db` | Structured numeric facts, tiered and dated — `indicator_points` + `v_latest_indicator` |
 | `obs.db` / `errors.db` | Telemetry, evaluation, error monitoring |
 | `output_data` volume | Generated SITREP/bulletin artifacts (content products paused) |
 
@@ -118,29 +118,7 @@ admin view showing it as `integrated`.
 
 ## 6. Status
 
-- [x] Registry with tiers, declared-vs-integrated split (30 sources: 12
-      integrated, 18 declared).
-- [x] `indicators.db` with mandatory metadata validation, idempotent upserts,
-      latest view, tier-conflict + staleness quality report.
-- [x] Admin surfaces: `/api/admin/sources`, `/api/admin/sources/indicators`,
-      `/api/admin/sources/indicators/latest`.
-- [x] **IOM DTM (remote MCP) wired**: streamable-HTTP server enabled by
-      default with a 6-tool allowlist; `datasources/ingest.py` stores
-      `dtm_idp_caseload` as tier_1 stock with the real observation date and
-      round; live-verified AFG 3,061,922 (2026-01-31, round 3) and
-      NGA 2,368,731 (2026-03-31, round 52). "No data" responses are skipped,
-      never stored as zero.
-- [x] **OCHA FTS wired**: 72 plan-level requirement points across 33 countries,
-      tier_1 flow in USD, as-of anchored to the plan period end (edit
-      timestamps are not observation dates); multi-country plans land on REG
-      and are never split per country.
-- [x] **Agent read path**: `query_indicators` + `indicator_availability` tools
-      (tier-aware, warn on mixed tiers).
-- [ ] Wire UNHCR Refugees MCP (needs the published npx package name verified).
-- [x] SITREP prompt: use tier-1 numbers only; separate "live signals" block for
-      tier 3 (2026-12-07, `sitrep/tiered_context.py`): national tier-1 points
-      feed a "Verified figures" block; tier-3 points and active live hazards
-      feed "Live operational signals (awaiting field verification)" in both
-      the executive-summary prompt and the saved report; tier 2 is left out.
-- [x] Agent tool `query_indicators` (tier-aware) so chat can read the store
-      (shipped with the agent read path above; this line was stale).
+The contract above is in force. Which sources are integrated is recorded in
+`datasources/registry.py` and listed in [DATA_SOURCES.md](DATA_SOURCES.md); of the
+sequence in §5, UNHCR Refugees (MCP), IODA, IMF PortWatch, ACAPS, UCDP, FEWS NET, IATI and
+Cloudflare Radar are declared but not connected.
