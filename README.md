@@ -23,7 +23,7 @@ Sightline brings two kinds of evidence together. Displacement figures come from 
 
 The ingest service stores report passages and indicators in SQLite. Full-text search retrieves passages for qualitative questions. Indicator queries return figures with their country, unit, source and date. The Flask app uses LangGraph to choose tools in chat. A separate MCP server exposes read-only tools such as `search_evidence` and `get_funding_and_displacement` to external clients.
 
-[System design](docs/SYSTEM_DESIGN.md) · [Data sources](docs/DATA_SOURCES.md) · [Database schema](docs/DATA_MODEL.md) · [How answers are evaluated](docs/EVALUATION.md)
+[Project status](docs/PROJECT_STATUS.md) · [System design](docs/SYSTEM_DESIGN.md) · [Data sources](docs/DATA_SOURCES.md) · [Database schema](docs/DATA_MODEL.md) · [How answers are evaluated](docs/EVALUATION.md)
 
 <details>
 <summary><strong>Run locally</strong> · Python 3.12+ and Node.js 20+</summary>

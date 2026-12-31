@@ -1,5 +1,7 @@
 # Sightline MCP server — discovery, deviations and delivery plan
 
+> **Historical document.** This is the delivery plan of 1 December 2026; the server is live, and tool lists and quotas below are those of that time. For the current state see [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
 Owner spec: `docs/MCP_SPEC_OWNER.md` (kept out of git, like the other research
 briefs). This document is the engineering answer: what our stack already gives
 us, where the spec must deviate, and how the work splits.

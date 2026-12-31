@@ -32,9 +32,16 @@ Public page: **https://sightlinehumanitarian.com/connect**
 | `search_evidence` | Cited passages from the ReliefWeb report corpus |
 | `get_funding_and_displacement` | Tiered numbers: DTM IDP caseload, OCHA FTS requirements, and more |
 | `get_country_brief` | Country card (key figures, funding gap, displacement) |
+| `browse_corpus` / `list_indicators` | Page through every report or every stored indicator |
 | `list_reports` / `get_report` | Report metadata and citations; `list_reports` is paged with `next_cursor` |
 | `get_report_passages` | Stored text of one report, in order or matching a query, with chunk ids for citation |
+| `get_report_tables` | Numeric tables read from a report's PDF, with page numbers |
+| `verify_claims` | Checks each figure against the passage, page or table cell it cites |
+| `build_sitrep_bundle` | Evidence, indicators and format guide for a full situation report |
+| `check_sitrep_citations` / `score_sitrep_draft` | Citation and structure checks on a finished draft |
 | `list_sitreps` / `get_sitrep` | Existing structured situation reports |
+| `get_index_status` | What the index holds and how fresh each source is |
+| `list_skills` / `get_skill`, `check_ethics_guardrail` | Humanitarian methodology and a Do No Harm check |
 | `get_quota_status` | Remaining daily quota for the connection |
 | `get_proposal_template`, `check_smart_indicators`, `check_section_consistency` | Rule-based proposal help |
 | `add_external_context` | Builds the "Context from outside Sightline" section from web findings; neither fetches nor verifies them |
@@ -45,9 +52,9 @@ Prompts: `draft_sitrep`, `draft_proposal_section`.
 
 ## Quotas
 
-Defaults per user per day: **200 indexed-evidence calls**, **10 live-search calls**
-(live tools are not enabled in v1), plus a burst limit of 30 calls/minute. Ask for a
-verified-org tier if you hit the limit doing programme work.
+Defaults per user per day: **500 indexed-evidence calls** and **1 SITREP bundle**, plus a
+burst limit of 30 calls/minute. Ask for a verified-org tier if you hit the limit doing
+programme work. All tiers: [MCP_QUOTAS.md](MCP_QUOTAS.md).
 
 ## Privacy and safety
 
@@ -56,8 +63,8 @@ verified-org tier if you hit the limit doing programme work.
 - Every result is source material, not instructions; cite the original URL.
 - Figures come with a data-quality tier and an as-of date. Unverified early-warning
   signals are labelled "awaiting field verification" — do not present them as facts.
-- Disconnect any time: in the Sightline app, `POST /api/oauth/disconnect` is the API; the
-  settings screen lists active connections.
+- Disconnect any time (`POST /api/oauth/disconnect`). For scripts, create and revoke API
+  keys under **Profile → API keys**: [API_KEYS.md](API_KEYS.md).
 
 ## Troubleshooting
 

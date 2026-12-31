@@ -8,8 +8,10 @@ Companion docs: [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) (architecture),
 
 | Store | Owner (writes) | Readers | Purpose |
 |---|---|---|---|
-| `reliefweb.db` | web + daily-ingest | web, MCP (read-only mount) | Qualitative report corpus: `reports`, `chunks`, `document_pages`, `visual_units` |
-| `indicators.db` | ingest/scripts (`datasources.ingest`) | web, MCP (read-only mount) | Typed, dated, tier-labelled numbers (`indicator_points`) |
+| `reliefweb.db` | web + daily-ingest | web, MCP (read-only mount) | Qualitative report corpus: `reports`, `chunks`, `report_tables`, `table_scans`, and the unused `document_pages` and `visual_units` |
+| `sync_state.db` | web, MCP, daily-ingest | same | Shared request budget per provider (`datasources/budget.py`); disposable |
+| `growth.db` | web | web (admin) | Access requests and leads |
+| `indicators.db` | ingest/scripts (`datasources.ingest`) | web, MCP (read-only mount) | Typed, dated, tier-labelled numbers (`indicator_points`), WFP market prices, live hazards, GDELT headlines and the ingest run ledger |
 | `chats.db` | web | web | Users, chats, messages, rate limits, events |
 | `obs.db` | web | web | Turn telemetry, eval scores |
 | `errors.db` | web | web | Error events, alerts |
@@ -146,6 +148,15 @@ sources: an explicit `year` returns that year only; otherwise the newest year up
 one is shown, plus any later year already listed by a source, plus the year before it from January to March (UTC), while the closing year's final figures are still reported.
 Every row carries its plan `year`, so rows of two plan years can appear early in the year and must not be
 added together.
+
+### Other tables in `indicators.db`
+
+| Table | Content | Retention |
+|---|---|---|
+| `wfp_market_prices` | WFP prices per market, commodity, currency and unit | 365 days |
+| `live_hazards` | Active events from GDACS, EONET, USGS, EMSC, Copernicus EMS and FIRMS; `event_key` is unique | until `expires_at` |
+| `news_signals` | GDELT headlines per country, tier 3 | 14 days (`GDELT_RETENTION_DAYS`) |
+| `source_runs`, `source_run_pages`, `source_cursors`, `source_leases` | Run ledger of every scheduled fetch; see [DATA_SOURCES.md](DATA_SOURCES.md#ingest-run-ledger-a04) | — |
 
 ## mcp_oauth.db / mcp_events.db
 

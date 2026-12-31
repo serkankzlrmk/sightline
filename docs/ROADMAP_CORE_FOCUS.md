@@ -1,5 +1,7 @@
 # Sightline — Core-Focus Pivot (roadmap)
 
+> **Historical document.** This is the roadmap of the December 2026 pivot; counts and scores below are from that time. For the current state see [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
 Date: 2026-12-01 · Decision owner: project owner · Status: **in progress (Phase 0)**
 
 ## Objective

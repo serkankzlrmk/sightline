@@ -1,5 +1,7 @@
 # Local-first veri omurgası — analiz ve yol haritası
 
+> **Historical document.** This is the draft plan (in Turkish) for the local-first data stores, most of which has since been built. For the current state see [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
 > **Durum:** taslak, onay bekliyor (2026-12-07, `main` @ `0953bc5`).
 > **Kapsam:** Sightline'ın yerel depoları (`reliefweb.db`, `indicators.db`), veri
 > toplama/sync süreçleri, web chat ve MCP okuma yolları.

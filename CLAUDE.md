@@ -31,14 +31,20 @@ work that passes the local quality gate.
 
 ## Data model in brief
 
-See `docs/DATA_MODEL.md` and `docs/DATA_SOURCES.md` for detail.
+Start with `docs/PROJECT_STATUS.md` for the current state and known limits. See
+`docs/DATA_MODEL.md` and `docs/DATA_SOURCES.md` for detail.
 
-- `reliefweb.db`: report corpus and chunks. Rolling retention
-  (`CORPUS_RETENTION_DAYS`, default 180).
+- `reliefweb.db`: report corpus, chunks and the tables read from report PDFs
+  (`report_tables`, `table_scans`). Rolling retention (`CORPUS_RETENTION_DAYS`,
+  default 180).
 - `indicators.db`: `indicator_points` (12-month retention,
   `INDICATOR_RETENTION_DAYS`, the newest reading per series is always kept),
-  `wfp_market_prices`, `live_hazards`, and the run ledger tables
-  (`source_runs`, `source_cursors`, `source_leases`).
+  `wfp_market_prices`, `live_hazards`, `news_signals` (GDELT, 14 days), and the
+  run ledger tables (`source_runs`, `source_cursors`, `source_leases`).
+- `sync_state.db`: the request budget per provider, shared by web, MCP and ingest
+  (`datasources/budget.py`).
+- Appeal funding comes from OCHA FTS first, HDX second. Appeals and plan years are
+  never added together.
 - `datasources/registry.py` is the single list of sources: tier, auth env vars,
   TTLs and whether each is integrated. Freshness (`datasources/freshness.py`)
   and the admin Data tab (`datasources/overview.py`) read from it.
@@ -51,9 +57,16 @@ See `docs/DATA_MODEL.md` and `docs/DATA_SOURCES.md` for detail.
 ## Scheduling
 
 `scripts/daily_scheduler.sh` runs in the `sightline-daily-ingest` container:
-a daily loop (ReliefWeb, indicators, WFP, purges) plus a background hazards
-loop every `HAZARDS_REFRESH_INTERVAL_S` seconds (default 3600). New scheduled
-work goes into this script, with a test in `tests/test_scheduler_ordering.py`.
+
+- a daily cycle at 06:00 UTC (ReliefWeb, due indicator feeds, purges);
+- ReliefWeb-only runs at 12:05 and 18:05 UTC (`RELIEFWEB_EXTRA_INGEST_TIMES`);
+- a hazards loop (`HAZARDS_REFRESH_INTERVAL_S`, default 3600);
+- the indicator sync loop (`SYNC_INTERVAL_S`, default 900), which runs the feeds
+  that `datasources/scheduler.py` finds due, each in its own process;
+- the report table loop (`TABLES_INTERVAL_S`, default 3600).
+
+A new indicator feed is a job in `datasources/scheduler.py`. Other scheduled work
+goes into the script, with a test in `tests/test_scheduler_ordering.py`.
 
 ## Secrets and keyed sources
 
@@ -117,6 +130,11 @@ fixes, typos, config tweaks.
 
 ## Gotchas
 
+- Pushes that change only `**.md`, `docs/**` or `LICENSES/**` do not deploy. This
+  includes `agent/prompts/*.md` and `skills/**/*.md`, which the app does use: after
+  a change to only those files, start the Deploy workflow by hand.
+- A deploy recreates the ingest container and kills one-off jobs running in it
+  (page backfill, table read). Do not merge code while one runs.
 - `.gitattributes` routes `*.png` / `*.webp` to Git LFS, but some files in
   `static/` were committed as plain binaries. They can show up as modified
   right after checkout although their content is unchanged. Never use

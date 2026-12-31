@@ -1,5 +1,7 @@
 # Unconnected sources: what they hold, how good they are, how to wire them
 
+> **Historical document.** These are probe results of 2 December 2026; GDELT, Copernicus EMS and IDMC have been integrated since. For the current state see [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
 Status snapshot for the sources that are declared in the registry but not
 integrated yet, plus the ones that resisted a keyless probe. Each entry says
 what the data actually contains, how trustworthy it is, what Sightline would use

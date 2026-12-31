@@ -1,9 +1,9 @@
 # Sightline — System Design (current)
 
-> **Status:** current implementation (2026-11-10). This document replaces the older
-> `ARCHITECTURE.md`/`docs/CODEMAP.md` claims where they disagree.
+> **Status:** current implementation (2026-12-31). Recent changes and known limits are in
+> [PROJECT_STATUS.md](PROJECT_STATUS.md).
 >
-> Quick links: [README](../README.md) · [Tools](TOOLS.md) · [Evaluation](EVALUATION.md) ·
+> Quick links: [README](../README.md) · [Data model](DATA_MODEL.md) · [Data sources](DATA_SOURCES.md) · [Tools](TOOLS.md) · [Evaluation](EVALUATION.md) ·
 > [Error monitoring](ERROR_MONITORING.md) · [SRE runbook](SRE_RUNBOOK.md)
 
 ---
@@ -18,7 +18,7 @@
 | Onboarding | `/connect` | public | Two-minute MCP setup guide |
 | Retired publications | `/crisis`, `/countries`, `/sitreps`, `/bulletins`, `/digest`, `/deep-dive`, `/solutions/*`, `/demo`, `/map` | public | **410 Gone** (`blueprints/site_bp.py`) |
 | Proposal Studio | `/proposal` | Firebase session | Separate repo embedded through `proposal_bridge.py` |
-| JSON API | `/api/*` | role-dependent | ~120 routes across 14 blueprint modules |
+| JSON API | `/api/*` | role-dependent | about 140 routes across 17 blueprints |
 
 ---
 
@@ -37,7 +37,9 @@ Browser / crawler
         ├── auth.py             Firebase token verification + RBAC
         ├── agent/              LangGraph agent + tools + memory + resilience
         ├── sitrep/             pipeline, country cards, report assembly
-        ├── reliefweb_api/      external clients (13+ sources)
+        ├── reliefweb_api/      external clients and their tool wrappers
+        ├── datasources/        source registry, ingest, run ledger, scheduler, budget
+        ├── sightline_read/     read layer shared by chat, SITREP and MCP
         ├── observability/      obs.db, eval, error tracking
         └── proposal_bridge.py  Proposal Studio blueprints (separate repo)
 
@@ -110,7 +112,10 @@ multiple workers requires Redis/Postgres first (roadmap).
 
 | Store | Content | Notes |
 |---|---|---|
-| `reliefweb.db` | `reports`, `chunks`, pages/visual units | chunk id = `{report_id}_{index}`; 800-char chunks/150 overlap; retrieval source |
+| `reliefweb.db` | `reports`, `chunks` with FTS5 index, `report_tables` | chunk id = `{report_id}_{index}`; 800-char chunks/150 overlap; retrieval source |
+| `indicators.db` | indicators, market prices, live hazards, GDELT headlines, run ledger | see [DATA_MODEL.md](DATA_MODEL.md) |
+| `sync_state.db` | request budget per provider | shared by web, MCP and ingest; disposable |
+| `mcp_oauth.db`, `mcp_events.db` | OAuth state and API keys; quotas and audit | `mcp_state` volume |
 | `chats.db` | chats, chat_messages, users, rate_limits, events | WAL; role source of truth; audit events `audit:*` |
 | `obs.db` | turns, tool_calls, feedback, eval_scores, eval_retrieval, eval tables | separate DB; retention 90d |
 | `errors.db` | error_events, error_stats_minute, alert_state, calibration tables | separate DB; works when `OBS_ENABLED=false` |
@@ -119,8 +124,10 @@ multiple workers requires Redis/Postgres first (roadmap).
 | `proposal.db` | Proposal Studio data | separate DB; never reuse reliefweb.db |
 
 **Retrieval reality:** the SITREP pipeline reads candidate chunks from SQLite
-(`get_chunks_by_country`) and computes similarity in-process with RRF; Chroma is used for
-embeddings/memory, not live chunk search. This avoids ARM64 Chroma segfaults.
+(`get_chunks_by_country`) and computes similarity in-process with RRF. Chat
+(`search_knowledge_base`) and MCP (`search_evidence`) search the FTS5 index through
+`sightline_read/corpus.py`. Chroma is used for agent memory, not for chunk search, which
+avoids ARM64 Chroma segfaults (`CHAT_KB_BACKEND=chroma` reverts chat).
 
 ---
 
@@ -132,7 +139,7 @@ embeddings/memory, not live chunk search. This avoids ARM64 Chroma segfaults.
 - Decorators: `require_auth`, `require_admin`, `require_role(minimum)`, `optional_auth`.
 - Dev bypass (`DESKTOP_MODE`/`DEV_AUTH_BYPASS`) only on loopback; returns mock admin.
 - Content gating: agent chat/database/admin tabs gated in UI; SITREP generation premium;
-  SITREP generation premium; admin routes admin-only.
+  admin routes admin-only.
 - Rate limits: Flask-Limiter per IP (120/min; agent 30/min; admin 60), custom 100/day
   per-IP for `/api/*` (exemptions), per-user daily message quota in SQLite.
 
@@ -146,8 +153,9 @@ embeddings/memory, not live chunk search. This avoids ARM64 Chroma segfaults.
 - System prompt (~26 KB): identity/security, source-routing matrix, per-source tool docs,
   citation rules, behavior rules. Source routing explicitly prefers quantitative tools
   (HDX/ACLED/FTS/UNHCR/World Bank) for numbers over ReliefWeb prose.
-- **46 native tools potential**, 20 MCP tools (arXiv 19 + sequential 1); 60 active in the
-  default local deployment. See [TOOLS.md](TOOLS.md) for key-gated tools.
+- 32 native tools by default (31 for free users, 37 for admins), plus external MCP tools
+  (arXiv 19, sequential thinking 1). Funding, displacement and hazard tools answer from the
+  local stores first. See [TOOLS.md](TOOLS.md) for the inventory and key-gated tools.
 - Tool health: JSON error envelopes (`error_type`, `error:true`) count as errors and are
   stored in `tool_calls.error_class`; per-tool retry/circuit breaker in
   `agent/tool_resilience.py`.
@@ -161,7 +169,7 @@ embeddings/memory, not live chunk search. This avoids ARM64 Chroma segfaults.
 | Pipeline | Trigger | Output |
 |---|---|---|
 | SITREP | Premium UI / API | `output/reports/*.json|.md` |
-| SITREP | Premium UI / API | `output/reports/*.json|.md` |
+| SITREP over MCP | `build_sitrep_bundle` | evidence bundle; the client's own model writes the report and nothing is stored but its scores ([MCP_SITREP_BUNDLE.md](MCP_SITREP_BUNDLE.md)) |
 | Country cards | on demand (MCP `get_country_brief`, cached) | built from local stores only (corpus, indicators, hazards); no upstream calls |
 
 The editorial products (weekly bulletin, daily digest, deep dives, newsletter) were
@@ -194,7 +202,7 @@ Cron entries live in `deploy/setup-crons-docker.sh`/host crontab; see SRE docs.
 - `templates/index.html` + `static/` plain JS; esbuild concatenates modules into
   `static/dist/app.js` and CSS into `static/dist/style.css` (content-hash `version.json`).
 - Auth: Firebase ESM (`static/auth.js`), `localStorage.id_token`, preview mode.
-- Admin: Users / Analytics / Observability / Errors subtabs; calibration, eval, errors.
+- Admin: Users / Analytics / Observability / Errors / Data subtabs; calibration, eval, errors.
 - Chat: SSE reader, tool indicators, observability panel, 👍/👎 feedback.
 - Cache busting: `?v=<hash>` from `version.json`; landing bundle separate.
 
@@ -212,12 +220,12 @@ Cron entries live in `deploy/setup-crons-docker.sh`/host crontab; see SRE docs.
 
 ## 12. Deployment
 
-- CI/CD: push `main` → GitHub Actions test → ARM64 image → GHCR → SSH `docker run` →
+- CI/CD: push `main` (documentation-only pushes are ignored) → GitHub Actions test → ARM64 image → GHCR → SSH `docker run` →
   health check → automatic rollback on failure. `RELEASE_SHA` is passed to the container.
 - **MCP service**: `sightline-mcp` (ASGI, `python -m mcp_server`) serves
   `/mcp` + OAuth endpoints behind Caddy; corpus volume mounted read-only,
   state (OAuth tokens, usage/audit) in the `mcp_state` volume.
-- Production: Hetzner ARM64, Caddy TLS, Docker volumes; TWO containers — `sightline` (gunicorn web) and `sightline-daily-ingest` (daily_scheduler.sh: 06:00 UTC ingest → visual → enrichment → IndexNow; process-based healthcheck) for DB/Chroma/output; 1 gunicorn
+- Production: Hetzner ARM64, Caddy TLS, Docker volumes; three app containers — `sightline` (gunicorn web), `sightline-mcp` and `sightline-daily-ingest` (`daily_scheduler.sh`: daily cycle plus the hazard, indicator, corpus and table loops; process-based healthcheck); 1 gunicorn
   worker/4 threads; MCP cache volumes.
 - `docker-compose.yml` is a current, runnable production+local-dev compose (app + proposal + caddy + daily-ingest scheduler); CI deploys production via `docker run` in `.github/workflows/deploy.yml`.
 - `/api/health` returns booleans + release; deploy uses it as liveness gate.
@@ -253,7 +261,7 @@ restart; no code changes. The previous provider stays configured for rollback.
 
 ## 14. Tests and quality gates
 
-- `pytest tests/` — **480 passed, 21 skipped** (local; 2026-11-29).
+- `./scripts/check.sh` runs the full local gate: ruff, pytest, eslint and the bundle build.
 - CI: `ruff check .`, `ruff format --check .` (ruff pinned), tests; deploy workflow runs
   tests separately then builds/deploys.
 - Frontend: `npm run lint`, `npm run build`, `node --check static/dist/app.js`.

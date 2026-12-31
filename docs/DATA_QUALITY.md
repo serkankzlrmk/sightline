@@ -85,6 +85,6 @@ Grades: **A** ≥ 85, **B** ≥ 70, **C** ≥ 50, **D** below. The CLI exits 1 b
   double-counted total.
 - 18 of 35 countries have two or more independent sources; the scorecard
   reports the exact overlap so the limitation is visible, not implied.
-- Current production scorecard: FTS 89.5 (A), HDX 86.0 (A), IOM DTM 79.0 (B),
+- Production scorecard, measured early December 2026: FTS 89.5 (A), HDX 86.0 (A), IOM DTM 79.0 (B),
   UNHCR population 77.8 (B) — overall 83.1 (B). HDX displacement now requests
   30 priority countries weekly (backfill runs after deploy).

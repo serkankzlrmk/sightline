@@ -16,7 +16,7 @@ Studio, country intelligence cards, and LLM evaluation/observability.
 must sign the CLA (Section 5 below).
 
 **Governance:** BDFL (Benevolent Dictator For Life) — the maintainer
-(Serkan Kizilirmak) makes final decisions. See [`GOVERNANCE.md`](./GOVERNANCE.md).
+(Serkan Kizilirmak) makes final decisions.
 
 ---
 
@@ -47,7 +47,7 @@ SERVER_HOST=127.0.0.1 DESKTOP_MODE=true .venv/bin/python server.py
 ### Running Tests
 
 ```bash
-pytest tests/ -v   # 480 passed, 21 skipped (current suite)
+pytest tests/ -v
 ```
 
 ### Linting
@@ -237,8 +237,9 @@ scripts/                   — Ingest, bulletin, eval, alerts, canary, load test
 
 ## 8. Documentation and release policy
 
-Public documentation is limited to the files tracked in git: `README.md`,
-`docs/SYSTEM_DESIGN.md`, `docs/TOOLS.md`, `docs/EVALUATION.md`,
+Public documentation is limited to the files tracked in git. The main ones are
+`README.md`, `docs/PROJECT_STATUS.md` (start here), `docs/SYSTEM_DESIGN.md`,
+`docs/DATA_MODEL.md`, `docs/DATA_SOURCES.md`, `docs/TOOLS.md`, `docs/EVALUATION.md`,
 `docs/CALIBRATION.md`, `docs/ERROR_MONITORING.md`, `docs/LOAD_TESTING.md`,
 `docs/SRE_RUNBOOK.md`, `tests/README.md`, and this file. Internal notes
 (`AGENTS.md`, `docs/CODEMAP.md`, `docs/DEVELOPMENT.md`, `docs/DEPLOYMENT.md`,
@@ -247,7 +248,9 @@ git; they are not part of the public repository.
 
 Documentation changes are committed separately from code changes. The deploy workflow
 ignores documentation-only pushes (`**.md`, `docs/**`, `LICENSES/**`), so documentation can
-be published through CI checks without rebuilding the production image.
+be published through CI checks without rebuilding the production image. The same rule skips
+`agent/prompts/*.md` and `skills/**/*.md`: after a change to only those files, start the
+Deploy workflow by hand.
 
 ## 9. Reporting Security Issues
 

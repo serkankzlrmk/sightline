@@ -40,7 +40,10 @@ curl -s https://sightlinehumanitarian.com/api/admin/sources \
 | `ipc_hapi` | IPC (via HDX HAPI) | statistics | `HDX_APP_IDENTIFIER` | 60 req/min client limit (HDX HAPI) | IPC food-insecurity phase populations (tier_1 stock) from HDX HAPI; the direct `ipc` API stays declared |
 | `frankfurter` | Frankfurter FX | statistics | keyless | — (1 h cache) | ECB reference FX for MPCA/procurement; aggregated keyless fallback for currencies the ECB does not cover (SDG, SOS, AFN…), labelled tier_2 |
 | `eonet` | NASA EONET | context | keyless | — (15 min cache) | Satellite natural events — tier_3 early warning only |
-| `gdelt` | GDELT 2.0 DOC | media | keyless | ~1 req / 5 s (client spaces requests 6 s) | Hourly news headlines for `GDELT_COUNTRIES` matched to humanitarian terms, stored 14 days in `news_signals` (indicators.db) — tier_3 media signal only |
+| `gdelt` | GDELT 2.0 DOC | media | keyless | ~1 req / 5 s (client spaces requests 10 s) | Hourly news headlines for `GDELT_COUNTRIES` matched to humanitarian terms, stored 14 days in `news_signals` (indicators.db) — tier_3 media signal only |
+| `usgs` | USGS Earthquakes | context | keyless | — (hourly) | Earthquakes of magnitude 5.0 and above — tier_3 |
+| `emsc` | EMSC Earthquakes | context | keyless | — (hourly) | Earthquakes from magnitude 4.5, strongest for Türkiye and the Mediterranean; duplicates of USGS events are dropped — tier_3 |
+| `copernicus_ems` | Copernicus EMS Rapid Mapping | context | keyless | — (hourly) | Emergency satellite-mapping activations with links to their damage maps — tier_2 |
 | `imf_datamapper` | IMF DataMapper | statistics | keyless | — (24 h cache) | GDP growth, GDP, inflation, population (projections separated); IMF's WAF requires a contact-URL bot user agent |
 
 
@@ -89,7 +92,7 @@ Every locally stored source gets a freshness verdict from its **sync clock** (`f
 | `fts` | 86400 (24 h) | 259200 (72 h) |
 | `hdx`, `unhcr_population`, `idmc`, `iom_dtm`, `ipc_hapi` | 604800 (7 d) | 2592000 (30 d) |
 | `wfp_vam` | 604800 (7 d) | 1814400 (21 d) |
-| `gdacs`, `eonet` | 93600 (26 h) | 259200 (72 h) |
+| `gdacs`, `eonet`, `usgs`, `emsc`, `copernicus_ems` | 10800 (3 h) | 86400 (24 h) |
 | `gdelt` | 10800 (3 h) | 86400 (24 h) |
 | `reliefweb` | 93600 (26 h) | 259200 (72 h) |
 
@@ -101,7 +104,7 @@ Statuses, in precedence order:
 4. `aging` - `age_s < hard_max_age_s`.
 5. `stale` - otherwise.
 
-Cadence note: live hazards (GDACS, NASA EONET, USGS, and NASA FIRMS when `FIRMS_MAP_KEY` is set) refresh hourly on their own loop in `scripts/daily_scheduler.sh` (`HAZARDS_REFRESH_INTERVAL_S`, default 3600; `0` moves the refresh back into the daily run). Their TTLs are 3 h fresh / 24 h hard max, so a stopped loop shows as `aging` within hours. ReliefWeb refreshes three times a day: in the 06:00 UTC daily cycle and in corpus-only runs at 12:05 and 18:05 UTC (`RELIEFWEB_EXTRA_INGEST_TIMES`); its TTLs stay 26 h / 72 h. Each hazard refresh is recorded per feed in the run ledger (scope `global`, one window per UTC hour): a fetch error is `failed` (so the feed reads `failing`), and zero events is `empty`, a successful check whose `last_success_at` keeps the feed fresh even though no rows are written.
+Cadence note: live hazards (GDACS, NASA EONET, USGS, EMSC, Copernicus EMS, and NASA FIRMS when `FIRMS_MAP_KEY` is set) refresh hourly on their own loop in `scripts/daily_scheduler.sh` (`HAZARDS_REFRESH_INTERVAL_S`, default 3600; `0` moves the refresh back into the daily run). Their TTLs are 3 h fresh / 24 h hard max, so a stopped loop shows as `aging` within hours. ReliefWeb refreshes three times a day: in the 06:00 UTC daily cycle and in corpus-only runs at 12:05 and 18:05 UTC (`RELIEFWEB_EXTRA_INGEST_TIMES`); its TTLs stay 26 h / 72 h. Each hazard refresh is recorded per feed in the run ledger (scope `global`, one window per UTC hour): a fetch error is `failed` (so the feed reads `failing`), and zero events is `empty`, a successful check whose `last_success_at` keeps the feed fresh even though no rows are written.
 
 GDELT media signals run as the `gdelt` job of the per-source scheduler (`datasources/scheduler.py`, hourly cadence, ledger source `gdelt`, scope `global`). One run queries each country in `GDELT_COUNTRIES` (default `SDN,SSD,COD,SOM,ETH,YEM,SYR,AFG,HTI,MMR`) for the last `GDELT_WINDOW_HOURS` (default 3) with at most `GDELT_MAX_RECORDS` (default 25) articles, waiting `GDELT_MIN_INTERVAL_S` (default 10, minimum 5) between requests and retrying a 429 or a dropped connection up to twice with a longer wait. GDELT resets connections whose User-Agent contains "bot", so the client sends a neutral one. A run that loses some countries is `partial` with error class `country_skipped`; rows older than `GDELT_RETENTION_DAYS` (default 14) are purged. Manual run: `python -m datasources.gdelt --refresh`.
 
@@ -114,7 +117,6 @@ Declared in the registry so the admin view and docs show the target shape; each 
 | `unhcr_refugees_mcp` | tier_1_core | mcp | keyless (open-source MCP) |
 | `ipc` | tier_1_core | rest | `IPC_API_KEY` (application) |
 | `ucdp` | tier_1_core | rest | `UCDP_API_TOKEN` |
-| `copernicus_ems` | tier_1_core | rest | keyless |
 | `acaps` | tier_2_context | rest | `ACAPS_API_KEY` |
 | `imf_portwatch` | tier_2_context | rest | keyless (ArcGIS) |
 | `iati` | tier_2_context | rest | `IATI_API_KEY` |
@@ -168,6 +170,7 @@ and `datasources/adapters.py` holds one adapter per feed plus the generic runner
 | `idmc` | `idmc` / `global` | weekly |
 | `dtm` | `iom_dtm` / `global` | weekly |
 | `ipc` (`python -m datasources.ipc_hapi --refresh`) | `ipc_hapi` / `global` | weekly |
+| `gdelt` (`python -m datasources.gdelt --refresh`) | `gdelt` / `global` | hourly |
 | `wfp_prices` (own runner, one page per country) | `wfp_vam` / per run | weekly |
 | hazards (`python -m datasources.hazards --refresh`) | one source per feed / `global` | hourly |
 
@@ -239,10 +242,9 @@ use the registry key as the adapter `key` so freshness overlays the run outcome.
 |---|---|---|---|
 | OCHA 3W / Who-does-What-Where | response mapping | API/CSV | Who operates where — pairs well with SITREP |
 | ACAPS severity / CrisisInSight | severity scoring | licensed | May require agreement; check redistribution terms |
-| IPC / FSIN | food-security phases | API/CSV | Complements HDX food data |
+| IPC / FSIN (direct) | food-security phases | API/CSV | IPC phases already arrive through HDX HAPI (`ipc_hapi`) |
 | INFORM Risk/Index | composite risk | CSV/API | Country risk baseline |
-| IOM DTM | displacement | API | More granular than HDX IDP rollups |
-| WFP VAM / HungerMap | food access | API/CSV | Food consumption scores |
+| WFP HungerMap | food access | API/CSV | Food consumption scores; market prices already arrive through HDX HAPI (`wfp_vam`) |
 | UNHCR deeper endpoints | demographics | API | Extend beyond current summary calls |
 | HDX dataset search | discovery | API | Find datasets the agent cannot see yet |
 
@@ -257,7 +259,7 @@ scraping last (fragile and often disallowed).
 | **Geography & grain** | Country-level (`country_iso3`, e.g. `SDN`) median across reporting sub-national markets (`admin1`/`admin2`/`market_name` retained in `meta.markets`, `meta.markets_reporting`, `meta.observations`). |
 | **Series identity & tier** | `tier_1_core`, `measure_type="index"`, canonical key `wfp_price_<commodity>_<currency>_<unit>` (e.g. `wfp_price_sorghum_sdg_3_kg`). Currency and unit are part of the key so `SDG/KG`, `USD/KG`, `SDG/3 KG`, and `SDG/90 KG` never collide on `indicator_points.UNIQUE`. |
 | **Dates & pagination** | Readers follow HDX HAPI offsets in pages of 10,000 and keep each series' rows at its own newest `reference_period_end`. At most 10 series per country become indicators, chosen across commodity categories so staples and fuel are covered (`wfp_prices.select_series`); every market row stays available in `wfp_market_prices`. A failed continuation leaves stored observations intact and marks the run partial (`period_start` and `period_end` stored in `meta`). |
-| **Cadence & budget** | Upstream WFP Market Monitor updates monthly; recommended scheduled ingest is **weekly** (not daily) within the HDX client's rate limit (`HDX_RATE_LIMIT_REQUESTS`, default 60/min) and 30s request timeout. Enabled weekly in `scripts/daily_scheduler.sh` (`--source wfp_prices`); reads are bounded by a 365-day `start_date` window and market-level rows are kept 12 months in `wfp_market_prices`. |
+| **Cadence & budget** | Upstream WFP Market Monitor updates monthly; recommended scheduled ingest is **weekly** (not daily) within the HDX client's rate limit (`HDX_RATE_LIMIT_REQUESTS`, default 60/min) and 30s request timeout. Scheduled weekly by `datasources/scheduler.py` (`wfp_prices`); reads are bounded by a 365-day `start_date` window and market-level rows are kept 12 months in `wfp_market_prices`. |
 | **Credentials & rollback** | Reuses `HDX_APP_IDENTIFIER` (no secrets logged). Missing credentials or upstream outage record `status="failed"` in A04 `source_runs` while preserving the **last good observation** with its original `as_of_date`. Rollback disables `wfp_prices` independently without affecting FTS/HDX/UNHCR. |
 | **Revision & missing data** | Corrected upstream prices update the matching `(source, indicator, country_iso3, as_of_date)` row idempotently; rows with `price is None` or `price <= 0` are skipped (never coerced to `0`). Legacy `wfp_price_<commodity>` rows are migrated by `reconcile_wfp_price_series()`. |
 | **Read paths & citation** | Internal Chat tool `hdx_get_wfp_food_prices` and indicator store reader `query_indicators` (both surface `period_start`, `period_end`, `currency`, `unit`, `aggregation`, `markets_reporting`, `markets`, `resource_hdx_id`, and resolvable `source_url`). |
